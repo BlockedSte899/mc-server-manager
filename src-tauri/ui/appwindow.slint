@@ -1,0 +1,25 @@
+export component AppWindow inherits Window {
+    title: "MC Server Manager";
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 940px;
+    min-height: 620px;
+    background: #1e1e2e;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        Text {
+            text: "MC Server Manager";
+            font-size: 28px;
+            color: #cdd6f4;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "Slint scaffold";
+            font-size: 14px;
+            color: #6c7086;
+            horizontal-alignment: center;
+        }
+    }
+}

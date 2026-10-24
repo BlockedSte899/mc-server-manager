@@ -143,6 +143,60 @@ impl EventSink for ChannelSink {
     }
 }
 
+/// A fallback [`EventSink`] that logs every event as a single line on stderr.
+/// Used by the background loops while no UI event bus exists yet (Slint
+/// stage 2 will swap it for a channel into the event loop).
+#[derive(Clone, Default)]
+pub struct StderrSink;
+
+impl StderrSink {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl EventSink for StderrSink {
+    fn status(&self, id: &str, state: &str, code: Option<i32>) {
+        eprintln!("[event] status id={id} state={state} code={code:?}");
+    }
+
+    fn console_line(&self, id: &str, line: String) {
+        eprintln!("[event] console id={id} line={line}");
+    }
+
+    fn players(&self, id: &str, names: Vec<String>, max: i32) {
+        eprintln!("[event] players id={id} online={} max={max}", names.len());
+    }
+
+    fn exit(&self, id: &str, code: Option<i32>) {
+        eprintln!("[event] exit id={id} code={code:?}");
+    }
+
+    fn metrics(&self, metrics: ServerMetrics) {
+        eprintln!(
+            "[event] metrics id={} cpu={:?} mem={:?} sys-cpu={} sys-mem={}/{}",
+            metrics.id,
+            metrics.cpu_percent,
+            metrics.mem_bytes,
+            metrics.system_cpu_percent,
+            metrics.system_mem_used,
+            metrics.system_mem_total
+        );
+    }
+
+    fn stage(&self, id: &str, stage: &str) {
+        eprintln!("[event] stage id={id} stage={stage}");
+    }
+
+    fn import_stage(&self, id: &str, stage: &str) {
+        eprintln!("[event] import id={id} stage={stage}");
+    }
+
+    fn progress(&self, key: &str, received: u64, total: u64, percent: f64) {
+        eprintln!("[event] progress key={key} {received}/{total} ({percent:.1}%)");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
