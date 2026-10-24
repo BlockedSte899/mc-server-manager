@@ -9,3 +9,5 @@ releases/
 *.swp
 *.log
 result*
+# opencode runtime artifacts
+.opencode/tmp/
