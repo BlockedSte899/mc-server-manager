@@ -1,24 +1,119 @@
-mod api;
-mod importer;
-mod notify;
-mod server;
-mod settings;
+// The service layer is exposed so a future Slint frontend crate (and tests)
+// can reuse it; the tauri layer here only wires commands + the event adapter.
+pub mod services;
 #[cfg(target_os = "linux")]
 mod tray_ksni;
-mod utils;
 
+use base64::Engine as _;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use services::events::{EventSink, SharedSink};
+
+/// Bridges service-layer events into the tauri webview. Event names and
+/// payload shapes are kept identical to the pre-refactor `emit` calls.
+struct TauriSink {
+    app: AppHandle,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct StageEvent {
+    id: String,
+    stage: String,
+}
+
+impl EventSink for TauriSink {
+    fn status(&self, id: &str, state: &str, code: Option<i32>) {
+        let _ = self.app.emit(
+            "server-status",
+            services::server::process::StatusEvent {
+                id: id.into(),
+                state: state.into(),
+                code,
+            },
+        );
+    }
+
+    fn console_line(&self, id: &str, line: String) {
+        let _ = self.app.emit(
+            &format!("server:{id}:console"),
+            services::server::process::ConsoleLine { line },
+        );
+    }
+
+    fn players(&self, id: &str, names: Vec<String>, max: i32) {
+        let _ = self.app.emit(
+            "server-players",
+            services::server::players::PlayersEvent {
+                id: id.into(),
+                names,
+                max,
+            },
+        );
+    }
+
+    fn exit(&self, id: &str, code: Option<i32>) {
+        let _ = self.app.emit(
+            "server-exit",
+            services::server::process::ExitEvent {
+                id: id.into(),
+                code,
+                expected: false,
+            },
+        );
+    }
+
+    fn metrics(&self, metrics: services::server::metrics::ServerMetrics) {
+        let _ = self.app.emit("server-metrics", metrics);
+    }
+
+    fn stage(&self, id: &str, stage: &str) {
+        let _ = self.app.emit(
+            "server-stage",
+            StageEvent {
+                id: id.into(),
+                stage: stage.into(),
+            },
+        );
+    }
+
+    fn import_stage(&self, id: &str, stage: &str) {
+        let _ = self.app.emit(
+            "imp:progress",
+            StageEvent {
+                id: id.into(),
+                stage: stage.into(),
+            },
+        );
+    }
+
+    fn progress(&self, key: &str, received: u64, total: u64, percent: f64) {
+        let _ = self.app.emit(
+            "download:progress",
+            services::utils::download::DownloadProgress {
+                key: key.into(),
+                received,
+                total,
+                percent,
+            },
+        );
+    }
+}
+
+/// Builds a sink that forwards service events to the webview.
+fn tauri_sink(app: &AppHandle) -> SharedSink {
+    Arc::new(TauriSink { app: app.clone() })
+}
 
 pub struct AppState {
-    pub process: server::process::ProcessManager,
-    pub settings: tokio::sync::Mutex<settings::Settings>,
+    pub process: services::server::process::ProcessManager,
+    pub settings: tokio::sync::Mutex<services::settings::Settings>,
     pub system: Arc<tokio::sync::Mutex<sysinfo::System>>,
-    pub players: server::process::PlayersCache,
+    pub players: services::server::process::PlayersCache,
     pub icons: tokio::sync::Mutex<std::collections::HashMap<String, String>>,
     pub tray: std::sync::Mutex<Option<tauri::tray::TrayIcon>>,
     pub quitting: Arc<AtomicBool>,
@@ -32,8 +127,8 @@ pub struct AppState {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerListItem {
-    pub meta: server::manager::ServerMeta,
-    pub status: server::process::StatusInfo,
+    pub meta: services::server::manager::ServerMeta,
+    pub status: services::server::process::StatusInfo,
     pub players: Option<i32>,
 }
 
@@ -77,12 +172,14 @@ pub struct LogInfo {
 async fn boot_autostart(app: AppHandle) {
     let st = app.state::<AppState>();
     let settings = st.settings.lock().await.clone();
-    for meta in server::manager::list_servers(&settings) {
+    let sink = tauri_sink(&app);
+    for meta in services::server::manager::list_servers(&settings) {
         if !meta.auto_start_on_boot {
             continue;
         }
-        match server::process::start(
-            &app,
+        match services::server::process::start(
+            sink.clone(),
+            st.ui_visible.clone(),
             &st.process,
             st.system.clone(),
             &settings,
@@ -108,6 +205,7 @@ async fn scheduler_tick(
     use chrono::Timelike;
     let st = app.state::<AppState>();
     let settings = st.settings.lock().await.clone();
+    let sink = tauri_sink(&app);
     let today = now.weekday().number_from_monday(); // 1=mon .. 7=sun
     let today_name = match today {
         1 => "mon",
@@ -120,7 +218,7 @@ async fn scheduler_tick(
     };
     let (hour, minute) = (now.hour(), now.minute());
 
-    for meta in server::manager::list_servers(&settings) {
+    for meta in services::server::manager::list_servers(&settings) {
         for (idx, rule) in meta.schedule.iter().enumerate() {
             if rule.hour != hour || rule.minute != minute {
                 continue;
@@ -132,12 +230,16 @@ async fn scheduler_tick(
             if !fired.insert(key) {
                 continue;
             }
-            let running = server::process::status(&st.process, &meta.id).await.state == "running";
+            let running = services::server::process::status(&st.process, &meta.id)
+                .await
+                .state
+                == "running";
             match rule.action.as_str() {
                 "start" if !running => {
                     eprintln!("[scheduler] starting {}", meta.id);
-                    if let Err(e) = server::process::start(
-                        &app,
+                    if let Err(e) = services::server::process::start(
+                        sink.clone(),
+                        st.ui_visible.clone(),
                         &st.process,
                         st.system.clone(),
                         &settings,
@@ -151,7 +253,9 @@ async fn scheduler_tick(
                 }
                 "stop" if running => {
                     eprintln!("[scheduler] stopping {}", meta.id);
-                    if let Err(e) = server::process::stop(&app, &st.process, &meta.id).await {
+                    if let Err(e) =
+                        services::server::process::stop(sink.as_ref(), &st.process, &meta.id).await
+                    {
                         eprintln!("[scheduler] stop {} failed: {e}", meta.id);
                     }
                 }
@@ -163,15 +267,15 @@ async fn scheduler_tick(
 }
 
 #[tauri::command]
-async fn get_settings(state: State<'_, AppState>) -> Result<settings::Settings, String> {
+async fn get_settings(state: State<'_, AppState>) -> Result<services::settings::Settings, String> {
     Ok(state.settings.lock().await.clone())
 }
 
 #[tauri::command]
 async fn set_settings(
     state: State<'_, AppState>,
-    new_settings: settings::Settings,
-) -> Result<settings::Settings, String> {
+    new_settings: services::settings::Settings,
+) -> Result<services::settings::Settings, String> {
     let mut guard = state.settings.lock().await;
     *guard = new_settings.clone();
     guard.save()?;
@@ -179,8 +283,8 @@ async fn set_settings(
 }
 
 #[tauri::command]
-async fn detect_java() -> Result<Vec<server::java::JavaInstall>, String> {
-    Ok(server::java::detect().await)
+async fn detect_java() -> Result<Vec<services::server::java::JavaInstall>, String> {
+    Ok(services::server::java::detect().await)
 }
 
 // ---------------------------------------------------------------------------
@@ -190,17 +294,18 @@ async fn detect_java() -> Result<Vec<server::java::JavaInstall>, String> {
 #[tauri::command]
 async fn list_servers(state: State<'_, AppState>) -> Result<Vec<ServerListItem>, String> {
     let settings = state.settings.lock().await.clone();
-    let metas = server::manager::list_servers(&settings);
+    let metas = services::server::manager::list_servers(&settings);
     let mut out = Vec::new();
     for meta in metas {
-        let status = server::process::status(&state.process, &meta.id).await;
+        let status = services::server::process::status(&state.process, &meta.id).await;
         let players = if status.state == "running" {
             let online = state.players.lock().await.get(&meta.id).cloned();
             match online {
-                Some((names, max)) => Some(names.len() as i32).filter(|_| max > 0),
+                Some((names, max)) => (max > 0).then_some(names.len() as i32),
                 None => {
-                    let log = server::process::console_tail(&state.process, &meta.id).await;
-                    let (names, max) = server::players::parse_online(&log);
+                    let log =
+                        services::server::process::console_tail(&state.process, &meta.id).await;
+                    let (names, max) = services::server::players::parse_online(&log);
                     if max > 0 {
                         Some(names.len() as i32)
                     } else {
@@ -224,17 +329,17 @@ async fn list_servers(state: State<'_, AppState>) -> Result<Vec<ServerListItem>,
 async fn get_server(
     state: State<'_, AppState>,
     id: String,
-) -> Result<server::manager::ServerMeta, String> {
+) -> Result<services::server::manager::ServerMeta, String> {
     let settings = state.settings.lock().await.clone();
-    server::manager::find_server(&settings, &id)
+    services::server::manager::find_server(&settings, &id)
 }
 
 #[tauri::command]
 async fn server_status(
     state: State<'_, AppState>,
     id: String,
-) -> Result<server::process::StatusInfo, String> {
-    Ok(server::process::status(&state.process, &id).await)
+) -> Result<services::server::process::StatusInfo, String> {
+    Ok(services::server::process::status(&state.process, &id).await)
 }
 
 #[tauri::command]
@@ -244,9 +349,10 @@ async fn start_server(
     id: String,
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
-    server::process::start(
-        &app,
+    let meta = services::server::manager::find_server(&settings, &id)?;
+    services::server::process::start(
+        tauri_sink(&app),
+        state.ui_visible.clone(),
         &state.process,
         state.system.clone(),
         &settings,
@@ -258,10 +364,11 @@ async fn start_server(
 
 #[tauri::command]
 async fn stop_server(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
-    server::process::stop(&app, &state.process, &id).await?;
+    let sink = tauri_sink(&app);
+    services::server::process::stop(sink.as_ref(), &state.process, &id).await?;
     let settings = state.settings.lock().await.clone();
-    if let Ok(meta) = server::manager::find_server(&settings, &id) {
-        notify::notify(&settings, &meta.name, notify::Event::Stop).await;
+    if let Ok(meta) = services::server::manager::find_server(&settings, &id) {
+        services::notify::notify(&settings, &meta.name, services::notify::Event::Stop).await;
     }
     Ok(())
 }
@@ -272,11 +379,13 @@ async fn restart_server(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    server::process::stop(&app, &state.process, &id).await?;
+    let sink = tauri_sink(&app);
+    services::server::process::stop(sink.as_ref(), &state.process, &id).await?;
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
-    server::process::start(
-        &app,
+    let meta = services::server::manager::find_server(&settings, &id)?;
+    services::server::process::start(
+        sink,
+        state.ui_visible.clone(),
         &state.process,
         state.system.clone(),
         &settings,
@@ -288,22 +397,23 @@ async fn restart_server(
 
 #[tauri::command]
 async fn kill_server(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
-    server::process::kill(&app, &state.process, &id).await
+    let sink = tauri_sink(&app);
+    services::server::process::kill(sink.as_ref(), &state.process, &id).await
 }
 
 #[tauri::command]
 async fn console_send(state: State<'_, AppState>, id: String, line: String) -> Result<(), String> {
-    server::process::send_input(&state.process, &id, &line).await
+    services::server::process::send_input(&state.process, &id, &line).await
 }
 
 #[tauri::command]
 async fn console_tail(state: State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
-    Ok(server::process::console_tail(&state.process, &id).await)
+    Ok(services::server::process::console_tail(&state.process, &id).await)
 }
 
 #[tauri::command]
 async fn console_clear(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    server::process::clear_console(&state.process, &id).await;
+    services::server::process::clear_console(&state.process, &id).await;
     Ok(())
 }
 
@@ -378,27 +488,31 @@ async fn server_logs(
 }
 
 #[tauri::command]
-async fn server_ping(state: State<'_, AppState>, id: String) -> Result<utils::ServerPing, String> {
+async fn server_ping(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<services::utils::ServerPing, String> {
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
     let folder = settings.server_folder(&id);
-    let props =
-        utils::props::read_properties(&folder.join("server.properties")).unwrap_or_default();
+    let props = services::utils::props::read_properties(&folder.join("server.properties"))
+        .unwrap_or_default();
     let port: u16 = props
         .get("server-port")
         .and_then(|p| p.parse().ok())
         .unwrap_or(if meta.is_proxy() { 25577 } else { 25565 });
-    utils::ping::ping("127.0.0.1", port).await
+    services::utils::ping::ping("127.0.0.1", port).await
 }
 
 #[tauri::command]
 async fn create_server(
     app: AppHandle,
     state: State<'_, AppState>,
-    req: server::manager::CreateServerRequest,
-) -> Result<server::manager::ServerMeta, String> {
+    req: services::server::manager::CreateServerRequest,
+) -> Result<services::server::manager::ServerMeta, String> {
     let settings = state.settings.lock().await.clone();
-    server::manager::create_server(&app, &settings, req).await
+    let sink = tauri_sink(&app);
+    services::server::manager::create_server(sink.as_ref(), &settings, req).await
 }
 
 #[tauri::command]
@@ -407,7 +521,8 @@ async fn delete_server(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    let _ = server::process::stop(&app, &state.process, &id).await;
+    let sink = tauri_sink(&app);
+    let _ = services::server::process::stop(sink.as_ref(), &state.process, &id).await;
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
     if folder.is_dir() {
@@ -423,26 +538,28 @@ async fn delete_server(
 #[tauri::command]
 async fn fetch_core_versions(core: String, include_snapshots: bool) -> Result<Vec<String>, String> {
     let versions = match core.as_str() {
-        "paper" | "purpur" | "spigot" | "bukkit" => api::paper::versions("paper").await?,
-        "vanilla" | "fabric" | "quilt" => api::vanilla::versions(include_snapshots).await?,
-        "velocity" => api::paper::versions("velocity").await?,
-        "forge" => api::forge::forge_minecraft_versions().await?,
-        "neoforge" => api::forge::neoforge_minecraft_versions().await?,
+        "paper" | "purpur" | "spigot" | "bukkit" => services::api::paper::versions("paper").await?,
+        "vanilla" | "fabric" | "quilt" => {
+            services::api::vanilla::versions(include_snapshots).await?
+        }
+        "velocity" => services::api::paper::versions("velocity").await?,
+        "forge" => services::api::forge::forge_minecraft_versions().await?,
+        "neoforge" => services::api::forge::neoforge_minecraft_versions().await?,
         _ => return Err(format!("unknown core {core}")),
     };
-    Ok(crate::utils::mcver::newest_first(versions))
+    Ok(crate::services::utils::mcver::newest_first(versions))
 }
 
 #[tauri::command]
 async fn fetch_loaders(core: String, mc: String) -> Result<Vec<String>, String> {
     match core.as_str() {
-        "forge" => api::forge::forge_loaders(&mc).await,
+        "forge" => services::api::forge::forge_loaders(&mc).await,
         "neoforge" => {
-            let all = api::forge::neoforge_versions().await?;
-            Ok(api::forge::neoforge_loaders_for_mc(&mc, &all))
+            let all = services::api::forge::neoforge_versions().await?;
+            Ok(services::api::forge::neoforge_loaders_for_mc(&mc, &all))
         }
-        "fabric" => api::fabric::fabric_loaders_for(&mc).await,
-        "quilt" => api::fabric::quilt_loaders_for(&mc).await,
+        "fabric" => services::api::fabric::fabric_loaders_for(&mc).await,
+        "quilt" => services::api::fabric::quilt_loaders_for(&mc).await,
         _ => Ok(Vec::new()),
     }
 }
@@ -458,7 +575,7 @@ async fn server_properties_get(
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    server::properties::read(&folder.join("server.properties"))
+    services::server::properties::read(&folder.join("server.properties"))
 }
 
 #[tauri::command]
@@ -470,8 +587,8 @@ async fn server_properties_set(
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
     let path = folder.join("server.properties");
-    server::properties::write(&path, &values)?;
-    server::properties::read(&path)
+    services::server::properties::write(&path, &values)?;
+    services::server::properties::read(&path)
 }
 
 // ---------------------------------------------------------------------------
@@ -482,10 +599,10 @@ async fn server_properties_set(
 async fn get_players(
     state: State<'_, AppState>,
     id: String,
-) -> Result<server::players::PlayersView, String> {
+) -> Result<services::server::players::PlayersView, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    let mut view = server::players::read_view(&folder);
+    let mut view = services::server::players::read_view(&folder);
     let cached = state.players.lock().await.get(&id).cloned();
     if let Some((names, max)) = cached {
         view.online = names;
@@ -494,10 +611,10 @@ async fn get_players(
         }
         return Ok(view);
     }
-    let log = server::process::console_tail(&state.process, &id).await;
-    let (mut online, mut max) = server::players::parse_online(&log);
+    let log = services::server::process::console_tail(&state.process, &id).await;
+    let (mut online, mut max) = services::server::players::parse_online(&log);
     if max == 0 {
-        let (o, m) = server::players::read_online_from_logs(&folder);
+        let (o, m) = services::server::players::read_online_from_logs(&folder);
         if m > 0 {
             online = o;
             max = m;
@@ -516,7 +633,7 @@ async fn run_command(
     id: String,
     command: String,
 ) -> Result<(), String> {
-    server::process::send_input(&state.process, &id, &command).await
+    services::server::process::send_input(&state.process, &id, &command).await
 }
 
 // ---------------------------------------------------------------------------
@@ -533,7 +650,7 @@ async fn server_icon_get(state: State<'_, AppState>, id: String) -> Result<Optio
         return Ok(None);
     }
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let b64 = base64::encode(&bytes);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(Some(format!("data:image/png;base64,{b64}")))
 }
 
@@ -553,7 +670,7 @@ async fn server_icon_set(
     let dest = settings.server_folder(&id).join("server-icon.png");
     std::fs::copy(src, &dest).map_err(|e| e.to_string())?;
     let bytes = std::fs::read(&dest).map_err(|e| e.to_string())?;
-    let b64 = base64::encode(&bytes);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(Some(format!("data:image/png;base64,{b64}")))
 }
 
@@ -567,14 +684,14 @@ async fn modrinth_search(
     core: String,
     mc: String,
     limit: i64,
-) -> Result<Vec<api::modrinth::ModrinthProject>, String> {
-    let (loader, proj_type) = api::modrinth::loader_for_core(&core);
+) -> Result<Vec<services::api::modrinth::ModrinthProject>, String> {
+    let (loader, proj_type) = services::api::modrinth::loader_for_core(&core);
     let loaders = if loader.is_empty() {
         Vec::new()
     } else {
         vec![loader.to_string()]
     };
-    api::modrinth::search(&query, proj_type, &loaders, Some(&mc), limit).await
+    services::api::modrinth::search(&query, proj_type, &loaders, Some(&mc), limit).await
 }
 
 #[tauri::command]
@@ -587,7 +704,7 @@ async fn modrinth_icon(state: State<'_, AppState>, url: String) -> Result<Option
             return Ok(Some(hit.clone()));
         }
     }
-    let data = api::modrinth::icon_data_url(&url).await?;
+    let data = services::api::modrinth::icon_data_url(&url).await?;
     if let Some(data) = data.clone() {
         state.icons.lock().await.insert(url, data);
     }
@@ -599,14 +716,14 @@ async fn modrinth_project_versions(
     project_id: String,
     core: String,
     mc: String,
-) -> Result<Vec<api::modrinth::ModrinthVersion>, String> {
-    let (loader, _) = api::modrinth::loader_for_core(&core);
+) -> Result<Vec<services::api::modrinth::ModrinthVersion>, String> {
+    let (loader, _) = services::api::modrinth::loader_for_core(&core);
     let loader = if loader.is_empty() {
         None
     } else {
         Some(loader)
     };
-    api::modrinth::project_versions(&project_id, Some(&mc), loader).await
+    services::api::modrinth::project_versions(&project_id, Some(&mc), loader).await
 }
 
 #[tauri::command]
@@ -618,14 +735,15 @@ async fn install_mod(
     mc: String,
 ) -> Result<ModInstallResult, String> {
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
-    let (loader, _) = api::modrinth::loader_for_core(&meta.core);
+    let meta = services::server::manager::find_server(&settings, &id)?;
+    let (loader, _) = services::api::modrinth::loader_for_core(&meta.core);
     let loader = if loader.is_empty() {
         None
     } else {
         Some(loader)
     };
-    let versions = api::modrinth::project_versions(&project_id, Some(&mc), loader).await?;
+    let versions =
+        services::api::modrinth::project_versions(&project_id, Some(&mc), loader).await?;
     let ver = versions
         .into_iter()
         .next()
@@ -645,12 +763,20 @@ async fn install_mod(
         .or_else(|| ver.files.first())
         .ok_or("no downloadable file")?;
     let folder = meta.mod_folder().to_string();
-    let filename = utils::paths::sane_filename(&file.filename);
+    let filename = services::utils::paths::sane_filename(&file.filename);
     let dest = settings.server_folder(&id).join(&folder).join(&filename);
     let key = format!("server:{id}:mod:{}", filename);
-    utils::download::download_file(&api::client(), &file.url, &dest, &app, &key).await?;
+    let sink = tauri_sink(&app);
+    services::utils::download::download_file(
+        &services::api::client(),
+        &file.url,
+        &dest,
+        Some(sink.as_ref()),
+        &key,
+    )
+    .await?;
     if let Some(sha1) = file.hashes.get("sha1") {
-        if let Ok(actual) = utils::download::file_sha1(&dest) {
+        if let Ok(actual) = services::utils::download::file_sha1(&dest) {
             if !actual.eq_ignore_ascii_case(sha1) {
                 return Err(format!("sha1 mismatch for {filename}"));
             }
@@ -666,7 +792,7 @@ async fn install_mod(
 #[tauri::command]
 async fn list_mods(state: State<'_, AppState>, id: String) -> Result<Vec<FileItem>, String> {
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
     let folder = settings.server_folder(&id).join(meta.mod_folder());
     let mut items = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&folder) {
@@ -705,7 +831,7 @@ async fn set_mod_enabled(
         return Err("invalid filename".into());
     }
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
     let folder = settings.server_folder(&id).join(meta.mod_folder());
     let target = if enabled {
         // enable: strip .disabled
@@ -738,14 +864,14 @@ async fn install_local_mod(
     path: String,
 ) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
     let src = Path::new(&path);
     if !src.is_file() {
         return Err("file not found".into());
     }
     let filename = src
         .file_name()
-        .map(|f| utils::paths::sane_filename(&f.to_string_lossy()))
+        .map(|f| services::utils::paths::sane_filename(&f.to_string_lossy()))
         .unwrap_or_else(|| "mod.jar".to_string());
     let dest = settings
         .server_folder(&id)
@@ -766,7 +892,7 @@ async fn delete_mod(
         return Err("invalid filename".into());
     }
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
     let target = settings
         .server_folder(&id)
         .join(meta.mod_folder())
@@ -789,7 +915,7 @@ async fn mod_icon(
         return Err("invalid filename".into());
     }
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
     let target = settings
         .server_folder(&id)
         .join(meta.mod_folder())
@@ -797,9 +923,11 @@ async fn mod_icon(
     if !target.exists() {
         return Err("file not found".into());
     }
-    let result = tauri::async_runtime::spawn_blocking(move || server::mod_icons::mod_icon(&target))
-        .await
-        .map_err(|e| e.to_string())?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        services::server::mod_icons::mod_icon(&target)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(result)
 }
 
@@ -817,13 +945,13 @@ async fn update_mod(
         return Err("invalid filename".into());
     }
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
     let folder = settings.server_folder(&id).join(meta.mod_folder());
     let old = folder.join(&filename);
     if !old.exists() {
         return Err("file not found".into());
     }
-    let (loader, _) = api::modrinth::loader_for_core(&meta.core);
+    let (loader, _) = services::api::modrinth::loader_for_core(&meta.core);
     let loader_opt = if loader.is_empty() {
         None
     } else {
@@ -838,14 +966,18 @@ async fn update_mod(
         .filter(|p| !p.is_empty() && p.chars().any(|c| c.is_alphabetic()))
         .collect::<Vec<_>>()
         .join("+");
-    let projects = api::modrinth::search(&query, "mod", &[loader.to_string()], Some(mc), 3).await?;
+    let projects =
+        services::api::modrinth::search(&query, "mod", &[loader.to_string()], Some(mc), 3).await?;
     let project = projects
         .into_iter()
         .next()
         .ok_or("could not find a matching project on Modrinth")?;
-    let versions =
-        api::modrinth::project_versions(&project.project_id, Some(mc), loader_opt.as_deref())
-            .await?;
+    let versions = services::api::modrinth::project_versions(
+        &project.project_id,
+        Some(mc),
+        loader_opt.as_deref(),
+    )
+    .await?;
     let ver = versions
         .into_iter()
         .next()
@@ -864,12 +996,20 @@ async fn update_mod(
         })
         .or_else(|| ver.files.first())
         .ok_or("no downloadable file")?;
-    let new_filename = utils::paths::sane_filename(&file.filename);
+    let new_filename = services::utils::paths::sane_filename(&file.filename);
     let dest = folder.join(&new_filename);
     let key = format!("server:{id}:mod:{}", new_filename);
-    utils::download::download_file(&api::client(), &file.url, &dest, &app, &key).await?;
+    let sink = tauri_sink(&app);
+    services::utils::download::download_file(
+        &services::api::client(),
+        &file.url,
+        &dest,
+        Some(sink.as_ref()),
+        &key,
+    )
+    .await?;
     if let Some(sha1) = file.hashes.get("sha1") {
-        if let Ok(actual) = utils::download::file_sha1(&dest) {
+        if let Ok(actual) = services::utils::download::file_sha1(&dest) {
             if !actual.eq_ignore_ascii_case(sha1) {
                 return Err(format!("sha1 mismatch for {new_filename}"));
             }
@@ -896,10 +1036,10 @@ async fn curseforge_search(
     mc: String,
     core: String,
     limit: i64,
-) -> Result<Vec<api::curseforge::CfMod>, String> {
+) -> Result<Vec<services::api::curseforge::CfMod>, String> {
     let settings = state.settings.lock().await.clone();
     let key = settings.curseforge_api_key.clone().unwrap_or_default();
-    api::curseforge::search(&key, &query, &mc, &core, limit).await
+    services::api::curseforge::search(&key, &query, &mc, &core, limit).await
 }
 
 /// Screenshot galleries for search results: Modrinth via the bulk projects
@@ -914,7 +1054,7 @@ async fn mods_gallery(
     if source == "curseforge" {
         let settings = state.settings.lock().await.clone();
         let key = settings.curseforge_api_key.clone().unwrap_or_default();
-        let mods = api::curseforge::mods_bulk(&key, &ids)
+        let mods = services::api::curseforge::mods_bulk(&key, &ids)
             .await
             .map_err(|e| e.to_string())?;
         for m in mods {
@@ -928,7 +1068,7 @@ async fn mods_gallery(
             out.insert(m.id.to_string(), urls);
         }
     } else {
-        for p in api::modrinth::projects_bulk(&ids).await? {
+        for p in services::api::modrinth::projects_bulk(&ids).await? {
             let urls: Vec<String> = p
                 .gallery
                 .iter()
@@ -950,18 +1090,16 @@ async fn mods_gallery(
 async fn worlds_list(
     state: State<'_, AppState>,
     id: String,
-) -> Result<Vec<server::worlds::WorldInfo>, String> {
+) -> Result<Vec<services::server::worlds::WorldInfo>, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    let props =
-        utils::props::read_properties(&folder.join("server.properties")).unwrap_or_default();
+    let props = services::utils::props::read_properties(&folder.join("server.properties"))
+        .unwrap_or_default();
     let level = props.get("level-name").map(|s| s.to_string());
     let folder2 = folder.clone();
-    Ok(
-        tokio::task::spawn_blocking(move || server::worlds::list(&folder2, level.as_deref()))
-            .await
-            .map_err(|e| e.to_string())?,
-    )
+    tokio::task::spawn_blocking(move || services::server::worlds::list(&folder2, level.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -972,7 +1110,7 @@ async fn worlds_backup(
 ) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::worlds::backup(&folder, &world))
+    tokio::task::spawn_blocking(move || services::server::worlds::backup(&folder, &world))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -984,7 +1122,7 @@ async fn worlds_list_backups(
 ) -> Result<Vec<String>, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    Ok(server::worlds::list_backups(&folder))
+    Ok(services::server::worlds::list_backups(&folder))
 }
 
 #[tauri::command]
@@ -995,7 +1133,7 @@ async fn worlds_restore(
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::worlds::restore(&folder, &zipfile))
+    tokio::task::spawn_blocking(move || services::server::worlds::restore(&folder, &zipfile))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1008,7 +1146,7 @@ async fn worlds_delete_backup(
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::worlds::delete_backup(&folder, &zipfile))
+    tokio::task::spawn_blocking(move || services::server::worlds::delete_backup(&folder, &zipfile))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1022,9 +1160,11 @@ async fn worlds_rename_backup(
 ) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::worlds::rename_backup(&folder, &from, &to))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::worlds::rename_backup(&folder, &from, &to)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1035,11 +1175,11 @@ async fn server_backup_config_set(
     auto_backup_keep: i64,
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
-    let mut meta = server::manager::find_server(&settings, &id)?;
+    let mut meta = services::server::manager::find_server(&settings, &id)?;
     meta.auto_backup_days = auto_backup_days.max(0);
     meta.auto_backup_keep = auto_backup_keep.max(0);
     let folder = settings.server_folder(&id);
-    server::manager::save_meta(&folder, &meta)
+    services::server::manager::save_meta(&folder, &meta)
 }
 
 #[tauri::command]
@@ -1047,12 +1187,12 @@ async fn server_set_java(
     state: State<'_, AppState>,
     id: String,
     java_path: Option<String>,
-) -> Result<server::manager::ServerMeta, String> {
+) -> Result<services::server::manager::ServerMeta, String> {
     let settings = state.settings.lock().await.clone();
-    let mut meta = server::manager::find_server(&settings, &id)?;
+    let mut meta = services::server::manager::find_server(&settings, &id)?;
     meta.java_path = java_path.filter(|p| !p.trim().is_empty());
     let folder = settings.server_folder(&id);
-    server::manager::save_meta(&folder, &meta)?;
+    services::server::manager::save_meta(&folder, &meta)?;
     Ok(meta)
 }
 
@@ -1069,7 +1209,7 @@ struct ServerRuntimeConfig {
     #[serde(default)]
     auto_restart_on_crash: Option<bool>,
     #[serde(default)]
-    schedule: Option<Vec<server::manager::ScheduleRule>>,
+    schedule: Option<Vec<services::server::manager::ScheduleRule>>,
     #[serde(default)]
     min_ram: Option<i64>,
     #[serde(default)]
@@ -1083,9 +1223,9 @@ async fn server_update_config(
     state: State<'_, AppState>,
     id: String,
     config: ServerRuntimeConfig,
-) -> Result<server::manager::ServerMeta, String> {
+) -> Result<services::server::manager::ServerMeta, String> {
     let settings = state.settings.lock().await.clone();
-    let mut meta = server::manager::find_server(&settings, &id)?;
+    let mut meta = services::server::manager::find_server(&settings, &id)?;
     if let Some(p) = config.jvm_preset {
         meta.jvm_preset = p;
     }
@@ -1108,7 +1248,7 @@ async fn server_update_config(
         meta.max_ram = v.max(meta.min_ram).max(256);
     }
     let folder = settings.server_folder(&id);
-    server::manager::save_meta(&folder, &meta)?;
+    services::server::manager::save_meta(&folder, &meta)?;
     Ok(meta)
 }
 
@@ -1116,10 +1256,11 @@ async fn server_update_config(
 #[tauri::command]
 async fn server_launch_command(state: State<'_, AppState>, id: String) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
-    let java = server::java::server_java(&settings, meta.java_path.as_deref(), meta.java).await?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
+    let java = services::server::java::server_java(&settings, meta.java_path.as_deref(), meta.java)
+        .await?;
     let folder = settings.server_folder(&id);
-    Ok(server::jvm::full_command(
+    Ok(services::server::jvm::full_command(
         &java.to_string_lossy(),
         &meta,
         &folder,
@@ -1135,14 +1276,25 @@ async fn server_change_version(
     id: String,
     mc_version: String,
     loader_version: Option<String>,
-) -> Result<server::manager::ServerMeta, String> {
+) -> Result<services::server::manager::ServerMeta, String> {
     let settings = state.settings.lock().await.clone();
-    let running = server::process::status(&state.process, &id).await.state == "running";
+    let running = services::server::process::status(&state.process, &id)
+        .await
+        .state
+        == "running";
     if running {
         return Err("stop the server before changing its version".into());
     }
-    let meta = server::manager::find_server(&settings, &id)?;
-    server::manager::change_version(&app, &settings, &meta, &mc_version, &loader_version).await
+    let meta = services::server::manager::find_server(&settings, &id)?;
+    let sink = tauri_sink(&app);
+    services::server::manager::change_version(
+        sink.as_ref(),
+        &settings,
+        &meta,
+        &mc_version,
+        &loader_version,
+    )
+    .await
 }
 
 /// Resolves the exact java executable a server will use (custom path or the
@@ -1150,8 +1302,8 @@ async fn server_change_version(
 #[tauri::command]
 async fn server_java_resolve(state: State<'_, AppState>, id: String) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
-    server::java::server_java(&settings, meta.java_path.as_deref(), meta.java)
+    let meta = services::server::manager::find_server(&settings, &id)?;
+    services::server::java::server_java(&settings, meta.java_path.as_deref(), meta.java)
         .await
         .map(|p| p.to_string_lossy().to_string())
 }
@@ -1164,25 +1316,25 @@ async fn server_java_resolve(state: State<'_, AppState>, id: String) -> Result<S
 async fn auto_backup_tick(app: AppHandle) -> Result<(), String> {
     let st = app.state::<AppState>();
     let settings = st.settings.lock().await.clone();
-    for meta in server::manager::list_servers(&settings) {
+    for meta in services::server::manager::list_servers(&settings) {
         let folder = settings.server_folder(&meta.id);
-        let level_name = server::players::read_prop(&folder, "level-name")
+        let level_name = services::server::players::read_prop(&folder, "level-name")
             .filter(|l| !l.is_empty())
             .unwrap_or_else(|| "world".to_string());
 
         if meta.auto_backup_days > 0 {
-            let status = server::process::status(&st.process, &meta.id).await;
+            let status = services::server::process::status(&st.process, &meta.id).await;
             if status.state == "running" {
                 continue;
             }
-            let worlds: Vec<String> = server::worlds::list(&folder, Some(&level_name))
+            let worlds: Vec<String> = services::server::worlds::list(&folder, Some(&level_name))
                 .into_iter()
                 .map(|w| w.name)
                 .collect();
             if worlds.is_empty() {
                 continue;
             }
-            let recent = server::worlds::newest_backup(&folder);
+            let recent = services::server::worlds::newest_backup(&folder);
             let due = match recent {
                 None => true,
                 Some((_, mt)) => std::time::SystemTime::now()
@@ -1195,21 +1347,22 @@ async fn auto_backup_tick(app: AppHandle) -> Result<(), String> {
                 let created = tokio::task::spawn_blocking(move || {
                     let mut names = Vec::new();
                     for w in worlds {
-                        names.push(server::worlds::backup(&f, &w)?);
+                        names.push(services::server::worlds::backup(&f, &w)?);
                     }
                     Ok::<Vec<String>, String>(names)
                 })
                 .await
                 .map_err(|e| e.to_string())??;
                 eprintln!("[autobackup] {} created {:?}", meta.id, created);
-                notify::notify(&settings, &meta.name, notify::Event::Backup).await;
+                services::notify::notify(&settings, &meta.name, services::notify::Event::Backup)
+                    .await;
             }
         }
 
         if meta.auto_backup_keep > 0 {
             let f = folder.clone();
             let removed = tokio::task::spawn_blocking(move || {
-                server::worlds::delete_old_backups(&f, meta.auto_backup_keep)
+                services::server::worlds::delete_old_backups(&f, meta.auto_backup_keep)
             })
             .await
             .map_err(|e| e.to_string())??;
@@ -1232,7 +1385,7 @@ async fn worlds_delete(
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::worlds::delete(&folder, &world))
+    tokio::task::spawn_blocking(move || services::server::worlds::delete(&folder, &world))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1242,10 +1395,10 @@ async fn worlds_datapacks(
     state: State<'_, AppState>,
     id: String,
     world: String,
-) -> Result<Vec<server::worlds::DatapackInfo>, String> {
+) -> Result<Vec<services::server::worlds::DatapackInfo>, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::worlds::list_datapacks(&folder, &world))
+    tokio::task::spawn_blocking(move || services::server::worlds::list_datapacks(&folder, &world))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1259,9 +1412,11 @@ async fn worlds_install_datapack(
 ) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::worlds::install_datapack(&folder, &world, &source))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::worlds::install_datapack(&folder, &world, &source)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1273,7 +1428,7 @@ async fn worlds_download_datapack(
 ) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    server::worlds::download_datapack(&folder, &world, &url).await
+    services::server::worlds::download_datapack(&folder, &world, &url).await
 }
 
 #[tauri::command]
@@ -1287,7 +1442,7 @@ async fn worlds_toggle_datapack(
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
     tokio::task::spawn_blocking(move || {
-        server::worlds::toggle_datapack(&folder, &world, &name, enabled)
+        services::server::worlds::toggle_datapack(&folder, &world, &name, enabled)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1302,9 +1457,11 @@ async fn worlds_delete_datapack(
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::worlds::delete_datapack(&folder, &world, &name))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::worlds::delete_datapack(&folder, &world, &name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1312,12 +1469,14 @@ async fn worlds_settings(
     state: State<'_, AppState>,
     id: String,
     world: String,
-) -> Result<server::world_config::WorldSettings, String> {
+) -> Result<services::server::world_config::WorldSettings, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::world_config::read_settings(&folder, &world))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::world_config::read_settings(&folder, &world)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1335,7 +1494,8 @@ async fn worlds_install_datapack_modrinth(
     } else {
         Some(mc)
     };
-    server::worlds::install_modrinth_datapack(&folder, &world, &project_id, mc.as_deref()).await
+    services::server::worlds::install_modrinth_datapack(&folder, &world, &project_id, mc.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -1343,14 +1503,14 @@ async fn worlds_datapack_search(
     query: String,
     mc: String,
     limit: i64,
-) -> Result<Vec<api::modrinth::ModrinthProject>, String> {
+) -> Result<Vec<services::api::modrinth::ModrinthProject>, String> {
     let mc = if mc.is_empty() || mc == ".*" {
         None
     } else {
         Some(mc)
     };
     let loaders = vec!["datapack".to_string()];
-    api::modrinth::search(&query, "datapack", &loaders, mc.as_deref(), limit).await
+    services::api::modrinth::search(&query, "datapack", &loaders, mc.as_deref(), limit).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1361,10 +1521,11 @@ async fn worlds_datapack_search(
 async fn import_pack(
     app: AppHandle,
     state: State<'_, AppState>,
-    req: importer::ImportRequest,
-) -> Result<server::manager::ServerMeta, String> {
+    req: services::importer::ImportRequest,
+) -> Result<services::server::manager::ServerMeta, String> {
     let settings = state.settings.lock().await.clone();
-    importer::import(&app, &settings, req).await
+    let sink = tauri_sink(&app);
+    services::importer::import(sink.as_ref(), &settings, req).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1376,10 +1537,10 @@ async fn files_list(
     state: State<'_, AppState>,
     id: String,
     path: String,
-) -> Result<Vec<server::files::FileEntry>, String> {
+) -> Result<Vec<services::server::files::FileEntry>, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::files::list(&folder, &path))
+    tokio::task::spawn_blocking(move || services::server::files::list(&folder, &path))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1392,7 +1553,7 @@ async fn files_read(
 ) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::files::read_text(&folder, &path))
+    tokio::task::spawn_blocking(move || services::server::files::read_text(&folder, &path))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1406,7 +1567,7 @@ async fn files_read_data_url(
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
     tokio::task::spawn_blocking(move || {
-        server::files::read_data_url(&folder, &path, 12 * 1024 * 1024)
+        services::server::files::read_data_url(&folder, &path, 12 * 1024 * 1024)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1421,9 +1582,11 @@ async fn files_upload(
 ) -> Result<usize, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::files::upload_many(&folder, &path, &sources))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::files::upload_many(&folder, &path, &sources)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1435,9 +1598,11 @@ async fn files_write(
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::files::write_text(&folder, &path, &content))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::files::write_text(&folder, &path, &content)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1449,9 +1614,11 @@ async fn files_create(
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::files::create_entry(&folder, &path, is_dir))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::files::create_entry(&folder, &path, is_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1462,7 +1629,7 @@ async fn files_delete(
 ) -> Result<usize, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::files::delete_many(&folder, &paths))
+    tokio::task::spawn_blocking(move || services::server::files::delete_many(&folder, &paths))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1476,7 +1643,7 @@ async fn files_rename(
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::files::rename(&folder, &path, &new_name))
+    tokio::task::spawn_blocking(move || services::server::files::rename(&folder, &path, &new_name))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1492,7 +1659,7 @@ async fn files_copy_move(
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
     tokio::task::spawn_blocking(move || {
-        server::files::copy_move(&folder, &sources, &dest_dir, is_move)
+        services::server::files::copy_move(&folder, &sources, &dest_dir, is_move)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1509,7 +1676,7 @@ async fn files_zip(
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
     tokio::task::spawn_blocking(move || {
-        server::files::make_archive(&folder, &sources, &base_dir, name)
+        services::server::files::make_archive(&folder, &sources, &base_dir, name)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1524,23 +1691,27 @@ async fn files_unzip(
 ) -> Result<(), String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    tokio::task::spawn_blocking(move || server::files::extract_archive(&folder, &path, &dest_dir))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::files::extract_archive(&folder, &path, &dest_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn export_server(
     state: State<'_, AppState>,
     id: String,
-) -> Result<server::export::ExportResult, String> {
+) -> Result<services::server::export::ExportResult, String> {
     let settings = state.settings.lock().await.clone();
-    let meta = server::manager::find_server(&settings, &id)?;
+    let meta = services::server::manager::find_server(&settings, &id)?;
     let folder = settings.server_folder(&id);
     let servers_dir = settings.servers_dir();
-    tokio::task::spawn_blocking(move || server::export::export_mrpack(&folder, &meta, &servers_dir))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        services::server::export::export_mrpack(&folder, &meta, &servers_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------------------
@@ -1551,21 +1722,21 @@ async fn export_server(
 async fn velocity_get(
     state: State<'_, AppState>,
     id: String,
-) -> Result<server::velocity::VelocityConfig, String> {
+) -> Result<services::server::velocity::VelocityConfig, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    server::velocity::read(&folder)
+    services::server::velocity::read(&folder)
 }
 
 #[tauri::command]
 async fn velocity_save(
     state: State<'_, AppState>,
     id: String,
-    cfg: server::velocity::VelocityConfig,
-) -> Result<server::velocity::VelocityConfig, String> {
+    cfg: services::server::velocity::VelocityConfig,
+) -> Result<services::server::velocity::VelocityConfig, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    server::velocity::write(&folder, &cfg)?;
+    services::server::velocity::write(&folder, &cfg)?;
     Ok(cfg)
 }
 
@@ -1576,24 +1747,24 @@ async fn velocity_generate_secret(
 ) -> Result<String, String> {
     let settings = state.settings.lock().await.clone();
     let folder = settings.server_folder(&id);
-    let mut cfg = server::velocity::read(&folder)?;
-    cfg.forwarding_secret = server::velocity::generate_secret();
-    server::velocity::write(&folder, &cfg)?;
+    let mut cfg = services::server::velocity::read(&folder)?;
+    cfg.forwarding_secret = services::server::velocity::generate_secret();
+    services::server::velocity::write(&folder, &cfg)?;
     Ok(cfg.forwarding_secret.clone())
 }
 
 #[tauri::command]
 async fn velocity_candidates(state: State<'_, AppState>) -> Result<Vec<VelocityCandidate>, String> {
     let settings = state.settings.lock().await.clone();
-    let servers = server::manager::list_servers(&settings);
+    let servers = services::server::manager::list_servers(&settings);
     let mut out = Vec::new();
     for meta in servers {
         if meta.is_proxy() {
             continue;
         }
         let folder = settings.server_folder(&meta.id);
-        let props =
-            utils::props::read_properties(&folder.join("server.properties")).unwrap_or_default();
+        let props = services::utils::props::read_properties(&folder.join("server.properties"))
+            .unwrap_or_default();
         let port: u16 = props
             .get("server-port")
             .and_then(|p| p.parse().ok())
@@ -1613,6 +1784,9 @@ async fn velocity_candidates(state: State<'_, AppState>) -> Result<Vec<VelocityC
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
+// tauri-plugin-shell::open is deprecated in favour of tauri-plugin-opener,
+// but swapping plugins is out of scope here (dependency set is frozen).
+#[allow(deprecated)]
 async fn open_url(app: AppHandle, url: String) -> Result<(), String> {
     use tauri_plugin_shell::ShellExt;
     app.shell().open(&url, None).map_err(|e| e.to_string())
@@ -1620,6 +1794,8 @@ async fn open_url(app: AppHandle, url: String) -> Result<(), String> {
 
 /// Opens a server's folder in the system file manager (xdg-open et al.).
 #[tauri::command]
+// Same deprecation situation as `open_url` above.
+#[allow(deprecated)]
 async fn open_server_folder(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1649,7 +1825,11 @@ async fn open_server_folder(
 fn ui_metrics(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let inner = window.inner_size().map_err(|e| e.to_string())?;
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     Ok(serde_json::json!({
         "scale": scale,
         "physical": { "width": inner.width, "height": inner.height },
@@ -1678,7 +1858,7 @@ fn ui_log(msg: String) {
 fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     {
-        return tray_ksni::setup(app);
+        tray_ksni::setup(app)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1711,7 +1891,11 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     let st = app.state::<AppState>();
                     st.quitting.store(true, Ordering::Relaxed);
                     let pm = st.process.clone();
-                    let _ = tauri::async_runtime::block_on(server::process::stop_all(app, &pm));
+                    let sink = tauri_sink(app);
+                    let _ = tauri::async_runtime::block_on(services::server::process::stop_all(
+                        sink.as_ref(),
+                        &pm,
+                    ));
                     app.exit(0);
                 }
                 _ => {}
@@ -1727,7 +1911,9 @@ fn show_main_window(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
-        app.state::<AppState>().ui_visible.store(true, Ordering::Relaxed);
+        app.state::<AppState>()
+            .ui_visible
+            .store(true, Ordering::Relaxed);
     }
 }
 
@@ -1736,14 +1922,15 @@ fn show_main_window(app: &AppHandle) {
 fn shutdown_servers(app: &AppHandle) {
     let st = app.state::<AppState>();
     let pm = st.process.clone();
-    let _ = tauri::async_runtime::block_on(server::process::stop_all(app, &pm));
+    let sink = tauri_sink(app);
+    tauri::async_runtime::block_on(services::server::process::stop_all(sink.as_ref(), &pm));
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState {
-        process: server::process::ProcessManager::default(),
-        settings: tokio::sync::Mutex::new(settings::Settings::load()),
+        process: services::server::process::ProcessManager::default(),
+        settings: tokio::sync::Mutex::new(services::settings::Settings::load()),
         system: Arc::new(tokio::sync::Mutex::new(sysinfo::System::new_all())),
         players: Default::default(),
         icons: Default::default(),
