@@ -57,6 +57,7 @@
             nativeBuildInputs = [
               pkgs.pkg-config
               pkgs.makeWrapper
+              pkgs.patchelf
             ];
 
             buildInputs = slintDeps;
@@ -67,6 +68,12 @@
 
             postFixup =
               ''
+                # wayland-client/x11-dl/fontconfig dlopen() their libraries at
+                # run time, so they never appear in NEEDED — the linker cannot
+                # put them on the RPATH for us. Add the whole dep set (this
+                # replaces the LD_LIBRARY_PATH wrapper of the webview era).
+                patchelf --add-rpath "${lib.makeLibraryPath slintDeps}" $out/bin/mc-server-manager
+
                 # XDG desktop entry + icons so the app shows up in Wayland
                 # launchers (niri + noctalia-shell, GNOME, KDE, …). The launcher
                 # discovers it through XDG_DATA_DIRS ($out/share/applications is
