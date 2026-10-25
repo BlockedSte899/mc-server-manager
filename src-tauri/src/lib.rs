@@ -23,11 +23,16 @@ pub fn run() {
     // variable has to be set before `AppWindow::new()` (same behavior as the
     // old WebKitGTK zoom handling, driven by the ui_scale percent setting).
     if settings.ui_scale != 100 {
-        let factor = settings.ui_scale as f64 / 100.0;
+        // Clamp to 0.5..=3.0: a corrupt settings.json (0, negative or huge
+        // values) must not break window creation via SLINT_SCALE_FACTOR.
+        let factor = settings.ui_scale.clamp(50, 300) as f64 / 100.0;
         std::env::set_var("SLINT_SCALE_FACTOR", format!("{factor}"));
     }
 
     let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+    // The runtime guard must outlive the Slint event loop: services call
+    // tokio::spawn internally, and the stage-2 UI callbacks will rely on the
+    // entered context. Do not drop it before run_event_loop returns.
     let _guard = rt.enter();
 
     let servers_dir = settings.servers_dir();

@@ -326,6 +326,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scheduler_guard_fires_once_per_minute() {
+        // Fixed point in time (a Saturday, but the rules are "every") so the
+        // assertions never depend on the hour of day the test runs at.
+        use chrono::TimeZone;
+        use chrono::Timelike;
+        let now = chrono::Local
+            .with_ymd_and_hms(2024, 6, 15, 12, 34, 0)
+            .unwrap();
+
+        let state = test_state();
+        let servers_dir = state.settings.try_lock().unwrap().servers_dir();
+        let server_dir = servers_dir.join("guard-test");
+        std::fs::create_dir_all(&server_dir).unwrap();
+
+        // Minimal valid meta with two rules: one for the test minute and one
+        // for the minute after it (used for the simulated minute rollover).
+        // The jar does not exist, so `process::start` fails fast ("jar not
+        // found") before resolving java. That is fine: `fired.insert` happens
+        // BEFORE the start attempt in `scheduler_tick`, so the guard marks a
+        // fire regardless of whether the start succeeds.
+        let meta = crate::services::server::manager::ServerMeta {
+            name: "Guard Test".into(),
+            id: "guard-test".into(),
+            java: 17,
+            core: "vanilla".into(),
+            mc_version: "1.20.4".into(),
+            loader_version: None,
+            build: None,
+            jar: "missing-server.jar".into(),
+            min_ram: 512,
+            max_ram: 1024,
+            created_at: crate::services::utils::paths::now_iso(),
+            is_proxy: false,
+            source_url: None,
+            warnings: Vec::new(),
+            auto_backup_days: 0,
+            auto_backup_keep: 0,
+            java_path: None,
+            jvm_preset: "auto".into(),
+            jvm_args: String::new(),
+            auto_start_on_boot: false,
+            auto_restart_on_crash: false,
+            schedule: vec![
+                crate::services::server::manager::ScheduleRule {
+                    day: "every".into(),
+                    hour: now.hour(),
+                    minute: now.minute(),
+                    action: "start".into(),
+                },
+                crate::services::server::manager::ScheduleRule {
+                    day: "every".into(),
+                    hour: now.hour(),
+                    minute: now.minute() + 1,
+                    action: "start".into(),
+                },
+            ],
+        };
+        crate::services::server::manager::save_meta(&server_dir, &meta).unwrap();
+
+        let key_rule0 = format!("guard-test:0:{}", now.hour() * 60 + now.minute());
+        let key_rule1 = format!("guard-test:1:{}", now.hour() * 60 + now.minute() + 1);
+
+        // Tick 1: empty `fired` — the matching rule is marked as fired...
+        let mut fired = HashSet::new();
+        scheduler_tick(state.clone(), &sink(), &now, &mut fired)
+            .await
+            .unwrap();
+        assert_eq!(fired, HashSet::from([key_rule0.clone()]));
+        // ...even though the start itself failed (no jar on disk): nothing is
+        // running, the guard does not depend on start success.
+        assert!(state.process.running.try_lock().unwrap().is_empty());
+
+        // Tick 2: same minute, same `fired` — the guard suppresses a second
+        // fire, so the set stays exactly as it was.
+        let before = fired.clone();
+        let now_plus_10s = now + chrono::Duration::seconds(10);
+        scheduler_tick(state.clone(), &sink(), &now_plus_10s, &mut fired)
+            .await
+            .unwrap();
+        assert_eq!(fired, before);
+
+        // Tick 3: next minute. `run_scheduler` clears `fired` on the minute
+        // rollover; emulate that here and tick directly — the rule scheduled
+        // for the new minute fires again and gets its own (different) key.
+        fired.clear();
+        let next_minute = now + chrono::Duration::minutes(1);
+        scheduler_tick(state.clone(), &sink(), &next_minute, &mut fired)
+            .await
+            .unwrap();
+        assert_eq!(fired, HashSet::from([key_rule1]));
+    }
+
+    #[tokio::test]
     async fn auto_backup_tick_with_no_servers_is_ok() {
         let state = test_state();
         auto_backup_tick(state.clone(), sink()).await.unwrap();
