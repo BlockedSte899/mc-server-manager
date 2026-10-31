@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::services::api;
 use crate::services::events::EventSink;
+use crate::services::server::process::ProcessManager;
 use crate::services::settings::Settings;
 use crate::services::utils::download::download_file;
 use crate::services::utils::paths::{now_iso, sane_filename};
@@ -129,6 +130,61 @@ pub fn list_servers(settings: &Settings) -> Vec<ServerMeta> {
 pub fn find_server(settings: &Settings, id: &str) -> Result<ServerMeta, String> {
     let dir = settings.server_folder(id);
     load_meta(&dir).ok_or_else(|| format!("Server '{id}' not found"))
+}
+
+/// Deletes a server: when it is still running, it is stopped gracefully
+/// first, then the whole server directory is removed. Deleting a server
+/// whose folder is already gone is a successful no-op (idempotent), matching
+/// the original desktop-shell command.
+pub async fn delete_server(
+    sink: &dyn EventSink,
+    pm: &ProcessManager,
+    settings: &Settings,
+    id: &str,
+) -> Result<(), String> {
+    // Best effort: a missing/already-stopped process is not a delete error.
+    let _ = crate::services::server::process::stop(sink, pm, id).await;
+    let folder = settings.server_folder(id);
+    if folder.is_dir() {
+        // `id` comes from server.json (the UI row) and need not match the
+        // real folder name (a moved folder, hand-edited metadata). Never
+        // remove anything outside the configured servers dir, and only a
+        // folder that really is a server (has server.json in it).
+        let servers_dir = settings
+            .servers_dir()
+            .canonicalize()
+            .map_err(|e| format!("servers dir unavailable: {e}"))?;
+        let canonical = folder
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve server folder: {e}"))?;
+        if !canonical.starts_with(&servers_dir) {
+            return Err(format!(
+                "refusing to delete '{id}': folder is outside the servers directory"
+            ));
+        }
+        if !meta_path(&canonical).is_file() {
+            return Err(format!(
+                "refusing to delete '{id}': folder contains no {META_FILE}"
+            ));
+        }
+        // Recursive directory removal can be slow (worlds + mods); keep it
+        // off the async executor.
+        tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&canonical))
+            .await
+            .map_err(|e| format!("delete task failed: {e}"))?
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Raw bytes of the server's `<folder>/server-icon.png`, if it exists and is
+/// non-empty. Returns the raw PNG file contents — the UI layer owns decoding.
+pub fn server_icon_png(settings: &Settings, id: &str) -> Option<Vec<u8>> {
+    let path = settings.server_folder(id).join("server-icon.png");
+    if !path.is_file() {
+        return None;
+    }
+    std::fs::read(&path).ok().filter(|bytes| !bytes.is_empty())
 }
 
 pub fn default_server_properties(name: &str) -> HashMap<String, String> {
@@ -532,4 +588,150 @@ pub async fn create_server(
     save_meta(&dir, &meta)?;
     sink.stage(&meta.id, "done");
     Ok(meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::events::{ChannelSink, StderrSink};
+
+    /// An isolated settings instance whose servers dir lives in a fresh temp
+    /// folder, plus the created folder itself.
+    fn test_settings(tag: &str) -> (Settings, std::path::PathBuf) {
+        let mut settings = Settings::default();
+        let dir = std::env::temp_dir().join(format!(
+            "mcsm-manager-test-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        settings.servers_dir = dir.to_string_lossy().into_owned();
+        (settings, dir)
+    }
+
+    /// A minimal but valid meta saved into `dir` (folder id "srv").
+    fn save_test_meta(settings: &Settings) {
+        let dir = settings.server_folder("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = ServerMeta {
+            name: "Test".into(),
+            id: "srv".into(),
+            java: 17,
+            core: "vanilla".into(),
+            mc_version: "1.20.4".into(),
+            loader_version: None,
+            build: None,
+            jar: "server.jar".into(),
+            min_ram: 512,
+            max_ram: 1024,
+            created_at: now_iso(),
+            is_proxy: false,
+            source_url: None,
+            warnings: Vec::new(),
+            auto_backup_days: 0,
+            auto_backup_keep: 0,
+            java_path: None,
+            jvm_preset: "auto".into(),
+            jvm_args: String::new(),
+            auto_start_on_boot: false,
+            auto_restart_on_crash: false,
+            schedule: Vec::new(),
+        };
+        save_meta(&dir, &meta).unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_server_removes_folder_and_is_idempotent() {
+        let (settings, dir) = test_settings("delete");
+        save_test_meta(&settings);
+        let folder = settings.server_folder("srv");
+        assert!(folder.is_dir());
+
+        // Not running: delete succeeds and removes the folder.
+        let pm = ProcessManager::default();
+        let sink = StderrSink::new();
+        delete_server(&sink, &pm, &settings, "srv").await.unwrap();
+        assert!(!folder.is_dir());
+
+        // Deleting again (folder gone, meta gone) is still Ok.
+        delete_server(&sink, &pm, &settings, "srv").await.unwrap();
+        assert!(!folder.is_dir());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn delete_server_of_unknown_id_is_ok() {
+        let (settings, dir) = test_settings("delete-unknown");
+        let pm = ProcessManager::default();
+        let sink = StderrSink::new();
+        delete_server(&sink, &pm, &settings, "nope").await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The id from server.json may resolve to another (or outer) directory;
+    /// deletion must refuse anything that is not a genuine server folder
+    /// inside the servers dir.
+    #[tokio::test]
+    async fn delete_server_refuses_folder_without_meta() {
+        let (settings, dir) = test_settings("delete-no-meta");
+        // A directory inside the servers dir but without server.json.
+        let bare = settings.server_folder("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        let pm = ProcessManager::default();
+        let sink = StderrSink::new();
+        let err = delete_server(&sink, &pm, &settings, "bare")
+            .await
+            .unwrap_err();
+        assert!(err.contains("refusing to delete"), "err = {err}");
+        assert!(bare.is_dir(), "folder must not be removed");
+
+        // A path escaping the servers dir via ../ is refused, even though
+        // the (already existing) target is a directory.
+        let outside = settings.servers_dir().join("../delete-escape-target");
+        std::fs::create_dir_all(&outside).unwrap();
+        let err = delete_server(&sink, &pm, &settings, "../delete-escape-target")
+            .await
+            .unwrap_err();
+        assert!(err.contains("outside the servers directory"), "err = {err}");
+        assert!(outside.is_dir(), "outer folder must not be removed");
+
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn server_icon_png_reads_non_empty_file_only() {
+        let (settings, dir) = test_settings("icon");
+        let folder = settings.server_folder("srv");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        // No icon at all.
+        assert!(server_icon_png(&settings, "srv").is_none());
+        // Empty icon file is treated as "no icon".
+        std::fs::write(folder.join("server-icon.png"), b"").unwrap();
+        assert!(server_icon_png(&settings, "srv").is_none());
+        // A non-empty file comes back byte-for-byte.
+        let payload: Vec<u8> = (0u8..=255).cycle().take(1024).collect();
+        std::fs::write(folder.join("server-icon.png"), &payload).unwrap();
+        assert_eq!(server_icon_png(&settings, "srv").unwrap(), payload);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn channel_sink_events_are_delivered_during_delete() {
+        // delete_server reports through the EventSink boundary; check the
+        // stop/status events land on a ChannelSink receiver (not running →
+        // stop is a no-op, so nothing must arrive).
+        let (sink, mut rx) = ChannelSink::channel();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (settings, dir) = test_settings("delete-sink");
+        rt.block_on(delete_server(
+            &sink,
+            &ProcessManager::default(),
+            &settings,
+            "x",
+        ))
+        .unwrap();
+        assert!(rx.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

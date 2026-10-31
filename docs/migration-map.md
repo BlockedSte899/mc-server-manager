@@ -322,8 +322,8 @@ installers,metrics,mod_icons,properties,world_config,export,java}`, `api/*`,
 | Этап | Объём | Статус |
 |---|---|---|
 | 0 | эта карта | ✅ |
-| 1 | развязка + каркас Slint | ⏳ |
-| 2 | Servers | ⏳ |
+| 1 | развязка + каркас Slint | ✅ |
+| 2 | Servers | ✅ (MCP-прогон + ревью, тосты/delete-гврды исправлены по ревью) |
 | 3 | Console + Logs | ⏳ |
 | 4 | Settings + Launch | ⏳ |
 | 5a–e | Files/Worlds/Mods/Players+Config+Velocity/Wizard+Import | ⏳ |

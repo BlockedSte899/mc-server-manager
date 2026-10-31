@@ -4,14 +4,13 @@
 // event delivery goes through the `EventSink` boundary, so nothing here
 // depends on a specific GUI runtime beyond this entry point.
 pub mod app_core;
+mod bridge;
 pub mod services;
 
 slint::include_modules!();
 
 use std::sync::Arc;
 use std::time::Duration;
-
-use services::events::{SharedSink, StderrSink};
 
 /// Application entry point: builds the tokio runtime, boots the background
 /// services, then runs the Slint event loop until the window closes. On exit
@@ -37,9 +36,15 @@ pub fn run() {
 
     let servers_dir = settings.servers_dir();
     let state = Arc::new(app_core::CoreState::new(settings));
-    let sink: SharedSink = Arc::new(StderrSink::new());
 
     std::fs::create_dir_all(servers_dir).ok();
+
+    let window = AppWindow::new().expect("failed to create AppWindow");
+    // The bridge wires the service layer to the UI: its sink carries every
+    // background event into the window, and the returned handle keeps the
+    // refresh timer alive. It must outlive the event loop (a dropped Slint
+    // timer stops firing), hence `_bridge` lives until the end of run().
+    let (sink, _bridge) = bridge::connect(&window, state.clone());
 
     // Background services keep running on the tokio runtime while the Slint
     // event loop drives the UI.
@@ -56,12 +61,12 @@ pub fn run() {
         }
     });
 
-    let window = AppWindow::new().expect("failed to create AppWindow");
     window.show().expect("failed to show AppWindow");
     slint::run_event_loop().expect("Slint event loop failed");
 
     // Window closed: leave the runtime context, then gracefully stop every
-    // running server before the process exits.
+    // running server before the process exits. The bridge sink stays valid —
+    // events into a channel whose receiver already ended are swallowed.
     drop(_guard);
     rt.block_on(app_core::shutdown_all(state, sink));
 }

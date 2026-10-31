@@ -11,3 +11,4 @@ releases/
 result*
 # opencode runtime artifacts
 .opencode/tmp/
+session.json
