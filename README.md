@@ -1,7 +1,7 @@
 # MC Server Manager
 
 Native **Rust + Slint** desktop manager for local Minecraft servers. Version
-**1.1.7**, binary `mc-server-manager`, app ID `dev.mcsm.manager`.
+**2.0.0**, binary `mc-server-manager`, app ID `dev.mcsm.manager`.
 Licensed **GPL-3.0-only**; see [LICENSE](LICENSE).
 
 ## Features and limits
@@ -90,8 +90,8 @@ Only use these commands **after the new assets actually exist**:
 chmod +x mc-server-manager_amd64.AppImage
 ./mc-server-manager_amd64.AppImage
 # Without FUSE: ./mc-server-manager_amd64.AppImage --appimage-extract-and-run
-sudo apt install ./mc-server-manager_1.1.7_amd64.deb
-sudo dnf install ./mc-server-manager-1.1.7-1.x86_64.rpm
+sudo apt install ./mc-server-manager_2.0.0_amd64.deb
+sudo dnf install ./mc-server-manager-2.0.0-1.x86_64.rpm
 ```
 
 Linux release binaries are built on Ubuntu 22.04 (glibc 2.35 baseline). AppImage
@@ -165,7 +165,9 @@ cargo-packager **does not support RPM**. No source/user data/credential globs go
 into binary packages. GPL text and README are installed; exact tag source/build
 scripts remain available with a release. See [packaging contract](docs/ui-contract.md#18-build-layout-and-delivery-stage-7).
 
-PRs run checks without secrets; trusted pushes/dispatch can build artifacts.
+PRs run checks without secrets; pushes to `main`, `master` and `slint`, or manual
+dispatch, can build artifacts. The `slint` branch runs CI for version 2.0.0;
+it neither publishes a release nor receives the Cachix authentication token.
 Only a successful, version-matching `vVERSION` **push** can publish a release;
 only that job gets `contents: write`. These workflow definitions have not been
 run remotely for this checkpoint. No release/tag/cache push is implied here.

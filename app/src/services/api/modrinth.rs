@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("mc-server-manager/1.1.7")
+        .user_agent(concat!("mc-server-manager/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(45))
         .redirect(reqwest::redirect::Policy::custom(|a| {

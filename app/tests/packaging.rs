@@ -68,6 +68,25 @@ fn workspace_layout_license_and_no_legacy_framework() {
 }
 
 #[test]
+fn compiled_package_and_lockfile_follow_workspace_version() {
+    let root = root();
+    let version = tools::workspace_version(&root).unwrap();
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    let app: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join("app/Cargo.toml")).unwrap()).unwrap();
+    assert_eq!(app["package"]["version"]["workspace"].as_bool(), Some(true));
+    let lock: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join("Cargo.lock")).unwrap()).unwrap();
+    let package = lock["package"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|package| package["name"].as_str() == Some(env!("CARGO_PKG_NAME")))
+        .unwrap();
+    assert_eq!(package["version"].as_str(), Some(version.as_str()));
+}
+
+#[test]
 fn packager_paths_resources_and_runtime_dependencies_are_explicit() {
     let root = root().canonicalize().unwrap();
     assert_eq!(tools::PACKAGER_VERSION, "0.11.8");
@@ -133,8 +152,14 @@ fn packager_paths_resources_and_runtime_dependencies_are_explicit() {
 fn version_tags_are_exact_and_injection_is_rejected() {
     let version = tools::workspace_version(&root()).unwrap();
     tools::validate_tag(&version, &format!("v{version}")).unwrap();
-    for tag in ["", "v1.1.6", "v1.1.7;echo x", "v1.1.7\n", "../v1.1.7"] {
-        assert!(tools::validate_tag(&version, tag).is_err());
+    for tag in [
+        String::new(),
+        "v1.1.6".into(),
+        format!("v{version};echo x"),
+        format!("v{version}\n"),
+        format!("../v{version}"),
+    ] {
+        assert!(tools::validate_tag(&version, &tag).is_err());
     }
     assert!(tools::validate_tag("01.2.3", "v01.2.3").is_err());
     assert!(tools::validate_tag("1.2.3-rc.1", "v1.2.3-rc.1").is_err());

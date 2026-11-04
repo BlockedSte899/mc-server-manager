@@ -54,7 +54,7 @@ pub fn http_url(url: &str) -> Result<reqwest::Url, String> {
 }
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("mc-server-manager/1.1.7")
+        .user_agent(concat!("mc-server-manager/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::custom(|a| {

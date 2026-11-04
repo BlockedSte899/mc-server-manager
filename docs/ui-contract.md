@@ -2037,10 +2037,16 @@ the separate native recipe and coverage ledger are `docs/stage6-gui-check.md`.
 
 Owner approval 2026-11-04: `src-tauri/` → **`app/`**, license
 **GPL-3.0-only**, not or-later. Workspace member `app`; package/binary
-`mc-server-manager`, library `mc_server_manager_lib`, version **1.1.7**, app ID
-`dev.mcsm.manager` are unchanged. The workspace Cargo version is authoritative;
+`mc-server-manager`, library `mc_server_manager_lib`, app ID `dev.mcsm.manager`
+are unchanged. The workspace Cargo version is authoritative (currently **2.0.0**);
 Nix reads it and the Rust packaging helper injects it into generated configs.
 Tag publication requires exact `v` + that stable MAJOR.MINOR.PATCH version.
+
+The stage-7/8 checkpoints used **1.1.7**. After migration completion, the owner
+requested **2.0.0** and CI on `slint` (2026-11-04); historical build evidence
+remains unchanged. A branch push builds CI artifacts, not a published release,
+and `slint` does not receive the Cachix authentication token. No UI properties,
+callbacks or TestProbe contracts change with this version bump.
 
 ### Source and UI compatibility
 
