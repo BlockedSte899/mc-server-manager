@@ -1,10 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri"]
+members = ["app"]
 
 [workspace.package]
 version = "1.1.7"
 edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/BlockedSte899/mc-server-manager"
 
 [profile.release]
 codegen-units = 1

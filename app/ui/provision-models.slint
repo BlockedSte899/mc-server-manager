@@ -1,0 +1,85 @@
+// Jobs own state; screens only edit drafts and invoke these callbacks.
+export global WizardModel {
+    in-out property <bool> ready;
+    in-out property <string> name;
+    in-out property <string> core: "paper";
+    in-out property <string> mc-version;
+    in-out property <string> loader-version;
+    in-out property <string> java-major: "21";
+    in-out property <bool> java-touched;
+    in-out property <[string]> javas;
+    in-out property <[string]> versions;
+    in-out property <[string]> loaders;
+    in-out property <bool> include-snapshots;
+    in-out property <bool> loading-versions;
+    in-out property <bool> loading-loaders;
+    in-out property <bool> loading-java;
+    in-out property <string> min-ram;
+    in-out property <string> max-ram;
+    in-out property <bool> accept-eula;
+    in-out property <bool> busy;
+    in-out property <bool> cancelling;
+    in-out property <string> error;
+    in-out property <string> stage;
+    in-out property <string> job-id;
+    in-out property <string> result-id;
+    in-out property <int> percent;
+    in-out property <bool> indeterminate;
+    callback open(string);
+    callback back();
+    callback core-edited(string);
+    callback version-edited(string);
+    callback loader-edited(string);
+    callback snapshots-edited(bool);
+    callback java-edited(string);
+    callback load-versions();
+    callback load-loaders();
+    callback submit();
+    callback cancel-job();
+}
+export global ImportModel {
+    in-out property <bool> ready;
+    in-out property <string> path;
+    in-out property <string> name;
+    in-out property <string> java-major: "21";
+    in-out property <string> min-ram;
+    in-out property <string> max-ram;
+    in-out property <bool> accept-eula;
+    in-out property <bool> picking;
+    in-out property <bool> inspecting;
+    in-out property <bool> busy;
+    in-out property <bool> cancelling;
+    in-out property <string> error;
+    in-out property <string> stage;
+    in-out property <string> job-id;
+    in-out property <string> result-id;
+    in-out property <int> percent;
+    in-out property <bool> indeterminate;
+    in-out property <string> summary;
+    in-out property <[string]> warnings;
+    callback open();
+    callback back();
+    callback pick-file();
+    callback path-edited(string);
+    callback inspect();
+    callback submit();
+    callback cancel-job();
+}
+export global ExportModel {
+    in-out property <string> server-id;
+    in-out property <bool> busy;
+    in-out property <bool> cancelling;
+    in-out property <string> error;
+    in-out property <string> stage;
+    in-out property <string> job-id;
+    in-out property <string> result-path;
+    in-out property <string> result-name;
+    in-out property <int> percent;
+    in-out property <bool> indeterminate;
+    in-out property <int> files;
+    in-out property <[string]> warnings;
+    callback open(string);
+    callback export(string);
+    callback cancel-job();
+    callback clear-result();
+}

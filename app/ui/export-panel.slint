@@ -1,0 +1,20 @@
+import { Theme } from "theme.slint";
+import { ActionButton } from "widgets.slint";
+import { ConfigModel } from "config-model.slint";
+import { ExportModel } from "provision-models.slint";
+export component ExportPanel inherits Rectangle {
+    vertical-stretch: 0;
+    min-height: content.preferred-height;
+    content := VerticalLayout { spacing: 6px;
+        layout := HorizontalLayout { spacing: 12px;
+            export := ActionButton { label: @tr("Export .mrpack"); min-width: 190px; enabled: ConfigModel.ready && !ExportModel.busy; clicked => { ExportModel.export(ConfigModel.server-id); } }
+            if ExportModel.result-path != "" : clear := ActionButton { label: @tr("Clear result"); min-width: 170px; enabled: !ExportModel.busy; clicked => { ExportModel.clear-result(); } }
+            Text { text: @tr("Artifacts only — not a world/configuration backup"); color: Theme.fg-dim; wrap: word-wrap; vertical-alignment: center; }
+            if ExportModel.busy : cancel := ActionButton { label: @tr("Cancel job"); min-width: 150px; enabled: !ExportModel.cancelling; clicked => { ExportModel.cancel-job(); } }
+        }
+        if ExportModel.busy : Text { text: ExportModel.cancelling ? @tr("Cancelling…") : ExportModel.stage; color: Theme.fg; }
+        if ExportModel.error != "" : Text { text: ExportModel.error; color: #f38ba8; wrap: word-wrap; max-height: 42px; overflow: elide; }
+        if ExportModel.result-path != "" : result := Text { text: ExportModel.result-name + " · \{ExportModel.files} · " + ExportModel.result-path; color: Theme.fg; overflow: elide; accessible-label: ExportModel.result-path; }
+        for warning in ExportModel.warnings : Text { text: warning; color: #f9e2af; wrap: word-wrap; max-height: 42px; overflow: elide; accessible-label: warning; }
+    }
+}

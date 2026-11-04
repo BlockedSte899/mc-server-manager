@@ -1,0 +1,18 @@
+// Committed runtime state, not editable Settings drafts. Stage 6 contract §17.
+export global DesktopModel {
+    in-out property <bool> tray-enabled: false;
+    in-out property <bool> tray-ready: false;
+    in-out property <string> tray-status: "disabled";
+    in-out property <string> tray-error;
+    in-out property <bool> window-visible: true;
+    in-out property <bool> quitting: false;
+    in-out property <string> shutdown-state: "idle";
+    in-out property <bool> notifications-enabled: false;
+    in-out property <int> notifications-pending: 0;
+    in-out property <bool> notification-error: false;
+    callback request-close();
+    callback show();
+    callback quit();
+    callback preferences-changed();
+    callback test-notification();
+}

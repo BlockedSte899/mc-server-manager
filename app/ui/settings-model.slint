@@ -1,0 +1,62 @@
+export struct JavaInstallItem { major: int, path: string, vendor: string, source: string }
+export struct JavaOverrideItem { major: string, path: string }
+
+export global SettingsModel {
+    in-out property <bool> loading;
+    in-out property <bool> saving;
+    in-out property <bool> scanning;
+    in-out property <bool> picking;
+    in-out property <bool> dirty;
+    in-out property <string> error;
+    in-out property <string> query;
+    in-out property <string> category: "all";
+    in-out property <bool> show-general: true;
+    in-out property <bool> show-servers: true;
+    in-out property <bool> show-java: true;
+    in-out property <bool> show-interface: true;
+    in-out property <bool> show-notifications: true;
+    in-out property <string> servers-dir;
+    in-out property <string> min-ram: "2048";
+    in-out property <string> max-ram: "4096";
+    in-out property <string> console-max-lines: "2000";
+    in-out property <string> api-key;
+    in-out property <string> ui-scale: "100";
+    in-out property <string> lang: "en";
+    in-out property <string> theme: "dark";
+    in-out property <bool> tray-enabled: true;
+    in-out property <bool> autostart;
+    in-out property <bool> autostart-known;
+    in-out property <bool> notify-desktop: true;
+    in-out property <bool> notify-on-start: true;
+    in-out property <bool> notify-on-stop;
+    in-out property <bool> notify-on-crash: true;
+    in-out property <bool> notify-on-backup;
+    in-out property <string> custom-surface0: "#0b1220";
+    in-out property <string> custom-surface1: "#111a2e";
+    in-out property <string> custom-surface2: "#182338";
+    in-out property <string> custom-surface3: "#22304a";
+    in-out property <string> custom-edge: "#2a3a58";
+    in-out property <string> custom-fg: "#e6edf7";
+    in-out property <string> custom-fg-dim: "#8fa3bf";
+    in-out property <string> custom-brand: "#27c985";
+    in-out property <string> custom-accent: "#38bdf8";
+    in-out property <string> custom-magenta: "#c084fc";
+    in-out property <[JavaInstallItem]> java-installs;
+    in-out property <[JavaOverrideItem]> java-overrides;
+    in-out property <string> override-major: "21";
+    in-out property <string> override-path;
+    callback open();
+    callback back();
+    callback save();
+    callback rescan();
+    callback pick-directory();
+    callback add-override();
+    callback remove-override(string);
+    callback reset-custom();
+    callback select-theme(string);
+    callback select-language(string);
+    callback set-autostart(bool);
+    callback open-curseforge();
+    callback edited();
+    callback filter();
+}

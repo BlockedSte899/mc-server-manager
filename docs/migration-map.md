@@ -11,14 +11,17 @@
   `velocity.toml`, `server.properties`, `backups/*.zip`, `logs/*.log`,
   `whitelist/banned/ops/usercache.json`, `exports/*.mrpack`. Существующие
   серверы пользователей подхватываются как есть.
-- Крейт и директория `src-tauri` не переименовываются до финального вопроса
-  пользователю.
+- Пользователь 2026-11-04 разрешил `src-tauri/` → `app/` на этапе 7.
+  Имя пакета/бинаря `mc-server-manager`, библиотеки `mc_server_manager_lib`,
+  версия 1.1.7 и app ID `dev.mcsm.manager` не меняются.
 - Сервисный слой (`services/`) — без зависимостей от UI-фреймворка, с
   юнит-тестами (существующие 11 тестов сохраняются и расширяются).
-- Лицензия проекта меняется MIT → **GPL-3.0** (выбор пользователя) — правки
+- Лицензия проекта меняется MIT → **GPL-3.0-only** (уточнение пользователя
+  2026-11-04, не or-later) — правки
   лицензии/README на этапе 7.
 - Сборки сохраняются все: AppImage, .deb, .rpm (Linux), NSIS, MSI (Windows) —
-  через `cargo-packager` + flake (этап 7).
+  через `cargo-packager` 0.11.8 (AppImage/deb/NSIS/WiX), отдельный rpmbuild
+  (RPM не поддержан packager) + flake (этап 7).
 - Консоль v1: strip ANSI, без цветов (согласовано).
 
 ## 1. Замены в стеке
@@ -43,6 +46,11 @@
 | hash-роутер | свойство `current-screen` AppWindow + navigate-коллбек |
 
 ## 2. Все 79 команд → цели
+
+Историческая инвентаризация исходного frontend/backend, а не текущие build
+инструкции. После этапа 7 все ссылки `src-tauri/...` в этой карте и старых
+stage3–6 отчётах отображаются в `app/...`; удалённые Svelte/IPC точки — только
+исторические ориентиры. Текущие команды/структура: README и ui-contract §18.
 
 Все команды определены в `src-tauri/src/lib.rs`. Сокращения:
 `S:` = сервисная функция в `services/`, `CB:` = коллбек/действие UI,
@@ -82,7 +90,7 @@
 | 11 | `console_send` | 294 | `CB:console-send(id, line)` → `S:process::send_input` |
 | 12 | `console_tail` | 299 | заливка модели при открытии вкладки |
 | 13 | `console_clear` | 304 | `CB:console-clear` |
-| 14 | `server_logs` | 310 | Logs-tab refresh → `S:process::read_log_file` |
+| 14 | `server_logs` | 310 | Logs-tab refresh → `S:logs::read` (streaming tail, `services/logs.rs`) |
 | 15 | `server_ping` | 380 | Overview-поллинг → `S:utils::ping` |
 | 23 | `run_command` | 513 | PlayersTab-действия (kick/ban/op/whitelist/…) |
 
@@ -324,9 +332,13 @@ installers,metrics,mod_icons,properties,world_config,export,java}`, `api/*`,
 | 0 | эта карта | ✅ |
 | 1 | развязка + каркас Slint | ✅ |
 | 2 | Servers | ✅ (MCP-прогон + ревью, тосты/delete-гврды исправлены по ревью) |
-| 3 | Console + Logs | ⏳ |
-| 4 | Settings + Launch | ⏳ |
-| 5a–e | Files/Worlds/Mods/Players+Config+Velocity/Wizard+Import | ⏳ |
-| 6 | Tray + notify | ⏳ |
-| 7 | демонтаж + flake + CI | ⏳ |
-| 8 | финальная проверка | ⏳ |
+| 3 | Console + Logs | ✅ (44 lib + 1 GUI smoke, MCP-прогон и повторная проверка фиксов, ревью без блокирующих замечаний) |
+| 4 | Settings + Launch | ✅ (64 lib + 3 integration, MCP, ревью и финальная Nix-сборка; ограничения — docs/stage4-gui-check.md) |
+| 5a | Files + Editor | ✅ (78 lib + 4 integration, MCP, ревью и Nix; native Wayland DnD недоступен, загрузка через Upload) |
+| 5b | Worlds + бэкапы + датапаки | ✅ (98 lib + 5 integration, MCP, ревью и финальная Nix-сборка; ограничения — stage5b-gui-check.md) |
+| 5c | Mods/Plugins | ✅ (114 lib + 6 integration, fmt/clippy/MCP build, offline headless MCP, ревью с recheck и финальная Nix-сборка; ограничения — stage5c-gui-check.md) |
+| 5d | Players + Config + Velocity | ✅ (142 lib + 7 integration, fmt/clippy/MCP build, offline headless MCP, ревью с rechecks и финальная Nix-сборка; ограничения — ui-contract §15 и stage5d-gui-check.md) |
+| 5e | Wizard + Import + export | ✅ (181 lib + 8 integration, fmt/clippy/MCP build, offline headless MCP, независимая проверка архивов, ревью с recheck и финальная Nix-сборка; ограничения — ui-contract §16 и stage5e-gui-check.md) |
+| 6 | Tray + notify | ✅ (197 lib + 9 integration, fmt/clippy/MCP build, native niri/SNI functional, ревью с recheck и финальная Nix-сборка. Визуальные tray/toast и Win/macOS не подтверждены — docs/stage6-gui-check.md) |
+| 7 | демонтаж + flake + CI | ✅ (app/ + GPL-3.0-only, legacy cleanup, 199 lib + 9 GUI + 7 packaging, lint/audit, review/recheck, свежая Nix-сборка и native packaged GUI; standalone installers/Win/macOS не запускались — stage7-check.md) |
+| 8 | финальная проверка | ✅ (согласованный combined offline scope):200 lib +9 GUI +7 packaging +18 Python, fmt/clippy/MCP/lints/schema/audit, ещё3 полных production-chain прогона, native Wayland semantic workflows всех основных экранов, независимые review/recheck без BLOCKER/MAJOR, свежая финальная Nix-сборка и actual release native smoke вне devShell PASS. Полная command/screen/event матрица, canary/ZIP/hash/legacy-format проверки и точные доказательства — docs/stage8-check.md. Native размер946×1035; EN/RU1280×820 и940×620 — automated presentation, не native. Standalone installers/Win/macOS/live services и tray/toast visuals остаются отдельными внешними checkpoint, не сертифицированы; release/commit/upload не выполнялись. |

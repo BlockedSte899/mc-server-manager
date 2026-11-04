@@ -1,0 +1,276 @@
+import { Theme } from "theme.slint";
+// Shared UI definitions for the Slint migration (stage 2).
+//
+// This file holds the UI data contract (structs), the application-wide
+// globals that the Rust service layer drives, and the ConfirmDialog
+// overlay component. All names here are part of the stage-2 contract —
+// do not rename without updating the Rust side.
+
+// ─── Data contracts (mirrored by the Rust service layer) ───
+
+export struct ServerItem {
+    id: string,
+    name: string,
+    status: string,        // "running" | "stopped" | "starting" | "stopping"
+    core: string,          // paper | velocity | vanilla | fabric | ...
+    mc-version: string,
+    is-proxy: bool,
+    players-online: int,  // -1 = unknown
+    cpu-percent: float,    // -1.0 = no data
+    mem-used-mib: int,     // MiB; 0 = no data
+    mem-max-mib: int,      // MiB (max_ram); 0 = no data
+    icon: image,           // empty image = placeholder glyph
+}
+
+export struct ToastItem {
+    message: string,
+    kind: string,          // "info" | "success" | "error"
+}
+
+// ─── Globals (state comes from Rust, actions go back to Rust) ───
+
+export global Nav {
+    in-out property <string> current-screen: "servers"; // servers|server|settings|import|wizard
+    in-out property <string> server-id;
+}
+
+export global ServersModel {
+    in-out property <[ServerItem]> items;
+    callback start(string);        // id — implemented in Rust
+    callback stop(string);         // id — implemented in Rust
+    callback restart(string);      // id — called AFTER confirmation
+    callback delete(string);       // id — called AFTER confirmation
+    callback open-server(string);  // id → Nav.current-screen = "server"; Nav.server-id = id
+}
+
+export global ToastsModel {
+    in-out property <[ToastItem]> items;
+    callback push(string, string); // (message, kind) — implemented in Rust, auto-hide 4.5 s
+}
+
+export struct CommandSuggestion { name: string, hint: string }
+export global ServerView {
+    in-out property <bool> mods-available;
+    in-out property <bool> uses-plugins;
+    in-out property <string> server-id;
+    in-out property <string> name;
+    in-out property <string> status;
+    in-out property <string> active-tab: "console";
+    in-out property <bool> is-proxy;
+    callback select-tab(string);
+    callback back();
+}
+export global ConsoleModel {
+    in-out property <[string]> lines;
+    in-out property <int> line-count;
+    in-out property <bool> loading;
+    in-out property <bool> booted;
+    in-out property <string> command;
+    in-out property <string> query;
+    in-out property <bool> following: true;
+    in-out property <[CommandSuggestion]> suggestions;
+    in-out property <int> suggestion-index;
+    in-out property <bool> hints-visible;
+    callback send();
+    callback clear();
+    callback search(string);
+    callback input-edited(string);
+    callback history-up();
+    callback history-down();
+    callback suggest-next();
+    callback suggest-previous();
+    callback accept-suggestion(int);
+    callback dismiss-hints();
+}
+export global LogsModel {
+    in-out property <[string]> lines;
+    in-out property <string> path;
+    in-out property <string> total-lines: "0";
+    in-out property <bool> truncated;
+    in-out property <bool> loading;
+    in-out property <string> error;
+    in-out property <bool> following: true;
+    callback refresh();
+    callback copy();
+}
+
+export component ActionButton inherits Rectangle {
+    in property <string> label;
+    // Keep target-bearing accessibility identity independent of concise text.
+    in property <string> display-label: root.label;
+    in property <bool> enabled: true;
+    in property <bool> accent: false;
+    in property <bool> danger: false;
+    callback clicked();
+    height: 34px;
+    min-width: 100px;
+    border-radius: 6px;
+    background: root.danger ? #f38ba8 : root.accent ? Theme.accent : area.has-hover ? Theme.edge : Theme.surface2;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: button-text.text;
+    accessible-enabled: root.enabled;
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    button-text := Text { x: 8px; width: max(0px, parent.width - 16px); height: parent.height; text: root.display-label; overflow: elide; color: root.accent || root.danger ? Theme.surface0 : Theme.fg; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; accessible-role: none; }
+}
+
+// ─── Test probe (substitute for the missing @testable attribute) ────
+//
+// Slint 1.18 has no @testable property attribute. The testing backend
+// (i-slint-backend-testing) and the embedded Slint MCP server cannot read
+// arbitrary properties, so observable state is mirrored into the
+// accessibility tree instead: a permanent, silent 1×1 element per state
+// value. Agent tooling addresses it by element id ("App::probe-*") and
+// reads the value via accessible-label (get_element_properties /
+// ElementHandle::accessible_label). The Rust side reads the plain out
+// properties on AppWindow directly.
+export component TestProbe inherits Rectangle {
+    in property <string> value; // the mirrored state as a string
+
+    width: 1px; // inside the window: outside would clip it off the tree
+    height: 1px;
+    opacity: 0; // invisible, but still counted as visible for traversal
+    accessible-role: text;
+    accessible-label: self.value;
+}
+
+// ─── ConfirmDialog ───
+
+component DialogButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 32px;
+    min-width: 96px;
+    border-radius: 6px;
+    border-width: root.accent || root.danger ? 0px : 1px;
+    border-color: btn-ta.has-hover ? Theme.accent : Theme.edge;
+    background: root.danger ? #f38ba8
+        : root.accent ? Theme.accent
+        : btn-ta.has-hover ? Theme.edge.with-alpha(0.4)
+        : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    btn-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.accent || root.danger ? Theme.surface0 : Theme.fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        // The wrapped button already carries the label; do not duplicate
+        // it in the accessibility tree.
+        accessible-role: none;
+    }
+}
+
+export component ConfirmDialog inherits Rectangle {
+    in property <string> dlg-title;
+    in property <string> message;
+    in property <string> confirm-label: @tr("Confirm");
+    in property <bool> danger: false;         // red confirm button
+    in-out property <bool> open: false;
+    callback confirmed();                     // the parent performs the action
+
+    if root.open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.surface0.with-alpha(0.69);
+
+        // Backdrop: clicking anywhere outside the card closes the dialog.
+        TouchArea {
+            clicked => { root.open = false; }
+        }
+
+        Rectangle {
+            width: 420px;
+            height: 176px;
+            background: Theme.surface2;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.edge;
+
+            // Swallow clicks on the card body so they do not reach the backdrop.
+            TouchArea { }
+
+            VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 20px;
+                padding-bottom: 16px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.dlg-title;
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: Theme.fg;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 6px;
+                        background: close-ta.has-hover ? Theme.edge.with-alpha(0.4) : transparent;
+                        close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open = false; }
+                        }
+                        accessible-role: button;
+                        accessible-label: @tr("Close");
+                        Text {
+                            text: "✕";
+                            font-size: 13px;
+                            color: Theme.fg-dim;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.message;
+                    font-size: 13px;
+                    color: Theme.fg;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    DialogButton {
+                        label: @tr("Cancel");
+                        clicked => { root.open = false; }
+                    }
+                    DialogButton {
+                        label: root.confirm-label;
+                        accent: !root.danger;
+                        danger: root.danger;
+                        clicked => {
+                            root.open = false;
+                            root.confirmed();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

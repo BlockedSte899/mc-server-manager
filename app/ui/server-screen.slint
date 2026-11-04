@@ -1,0 +1,92 @@
+import { Theme } from "theme.slint";
+import { ConfigModel } from "config-model.slint";
+import { VelocityModel } from "velocity-model.slint";
+import { PlayersTab } from "players-tab.slint";
+import { ConfigTab } from "config-tab.slint";
+import { VelocityTab, VelocityAddDialog } from "velocity-tab.slint";
+import { ServerView, ServersModel, ActionButton, ConfirmDialog, TestProbe } from "widgets.slint";
+import { Console } from "console.slint";
+import { LogsTab } from "logs-tab.slint";
+import { LaunchTab } from "launch-tab.slint";
+import { LaunchModel } from "launch-model.slint";
+import { FilesModel, EditorModel, ImageViewerModel } from "files-model.slint";
+import { FilesTab, FileOperationDialog } from "files-tab.slint";
+import { EditorDialog, ImageViewerDialog } from "editor-dialog.slint";
+import { WorldsModel } from "worlds-model.slint";
+import { ModsModel } from "mods-model.slint";
+import { ModsTab, ModDeleteDialog } from "mods-tab.slint";
+import { WorldsTab, BackupsDialog, WorldConfirmDialog, DatapackSearchDialog } from "worlds-tab.slint";
+
+export component ServerScreen inherits Rectangle {
+    private property <bool> file-modal: FilesModel.dialog != "" || EditorModel.open || ImageViewerModel.open || WorldsModel.backup-dialog || WorldsModel.mr-dialog || WorldsModel.confirm-kind != "" || ModsModel.delete-confirm || ConfigModel.discard-open || VelocityModel.discard-open || VelocityModel.add-dialog || ConfigModel.saving || ConfigModel.picking || VelocityModel.saving;
+    private property <bool> confirm-restart;
+    probe-confirm-dialog := TestProbe { value: root.confirm-restart ? "restart" : "closed"; }
+    VerticalLayout {
+        padding: 24px; spacing: 16px;
+        HorizontalLayout {
+            spacing: 12px;
+            back := ActionButton { label: @tr("Back to Servers"); min-width: 140px; enabled: !root.file-modal; clicked => { ServerView.back(); } }
+            Text { text: ServerView.name; color: Theme.fg; font-size: 24px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            Text { text: ServerView.status == "running" ? @tr("Running") : ServerView.status == "starting" ? @tr("Starting…") : ServerView.status == "stopping" ? @tr("Stopping…") : @tr("Stopped"); color: ServerView.status == "running" ? #a6e3a1 : Theme.fg-dim; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            start-stop := ActionButton {
+                label: ServerView.status == "stopped" ? @tr("Start") : @tr("Stop");
+                enabled: !root.file-modal && !LaunchModel.applying && !WorldsModel.busy && !ModsModel.busy && (ServerView.status == "stopped" || ServerView.status == "running");
+                clicked => { if ServerView.status == "stopped" { ServersModel.start(ServerView.server-id); } else { ServersModel.stop(ServerView.server-id); } }
+            }
+            restart := ActionButton { label: @tr("Restart"); enabled: !root.file-modal && !ModsModel.busy && ServerView.status == "running"; clicked => { root.confirm-restart = true; } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            console-tab := ActionButton { label: @tr("Console"); enabled: !root.file-modal; accent: ServerView.active-tab == "console"; clicked => { ServerView.select-tab("console"); } }
+            logs-tab := ActionButton { label: @tr("Logs"); enabled: !root.file-modal; accent: ServerView.active-tab == "logs"; clicked => { ServerView.select-tab("logs"); } }
+            launch-tab := ActionButton { label: @tr("Launch"); enabled: !root.file-modal; accent: ServerView.active-tab == "launch"; clicked => { ServerView.select-tab("launch"); } }
+            files-tab := ActionButton { label: @tr("Files"); enabled: !root.file-modal; accent: ServerView.active-tab == "files"; clicked => { ServerView.select-tab("files"); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            players-tab := ActionButton { label: @tr("Players"); enabled: !root.file-modal; accent: ServerView.active-tab == "players"; clicked => { ServerView.select-tab("players"); } }
+            if !ServerView.is-proxy : worlds-tab := ActionButton { label: @tr("Worlds"); enabled: !root.file-modal; accent: ServerView.active-tab == "worlds"; clicked => { ServerView.select-tab("worlds"); } }
+            if ServerView.mods-available && !ServerView.is-proxy : mods-tab := ActionButton { label: ServerView.uses-plugins ? @tr("Plugins") : @tr("Mods"); enabled: !root.file-modal; accent: ServerView.active-tab == "mods"; clicked => { ServerView.select-tab("mods"); } }
+            if !ServerView.is-proxy : config-tab := ActionButton { label: @tr("Config"); enabled: !root.file-modal; accent: ServerView.active-tab == "config"; clicked => { ServerView.select-tab("config"); } }
+            if ServerView.is-proxy : velocity-tab := ActionButton { label: "Velocity"; enabled: !root.file-modal; accent: ServerView.active-tab == "velocity"; clicked => { ServerView.select-tab("velocity"); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if ServerView.active-tab == "console" : Console { vertical-stretch: 1; }
+        if ServerView.active-tab == "logs" : LogsTab { vertical-stretch: 1; }
+        if ServerView.active-tab == "launch" : LaunchTab { vertical-stretch: 1; }
+        if ServerView.active-tab == "files" : FilesTab { vertical-stretch: 1; }
+        if ServerView.active-tab == "worlds" : WorldsTab { vertical-stretch: 1; }
+        if ServerView.active-tab == "mods" : ModsTab { vertical-stretch: 1; }
+        if ServerView.active-tab == "players" : PlayersTab { vertical-stretch: 1; }
+        if ServerView.active-tab == "config" && !ServerView.is-proxy : ConfigTab { vertical-stretch: 1; }
+        if ServerView.active-tab == "velocity" && ServerView.is-proxy : VelocityTab { vertical-stretch: 1; }
+    }
+    ConfirmDialog {
+        width: 100%; height: 100%; open <=> root.confirm-restart;
+        dlg-title: @tr("Restart server?"); message: @tr("Restart {0}? Connected players will be disconnected.", ServerView.name);
+        confirm-label: @tr("Restart");
+        confirmed => { ServersModel.restart(ServerView.server-id); }
+    }
+    if FilesModel.dialog != "" : FileOperationDialog { width: 100%; height: 100%; }
+    if EditorModel.open : EditorDialog { width: 100%; height: 100%; }
+    if ImageViewerModel.open : ImageViewerDialog { width: 100%; height: 100%; }
+    if WorldsModel.backup-dialog : BackupsDialog { width: 100%; height: 100%; }
+    if WorldsModel.mr-dialog : DatapackSearchDialog { width: 100%; height: 100%; }
+    if WorldsModel.confirm-kind != "" : WorldConfirmDialog { width: 100%; height: 100%; }
+    if ModsModel.delete-confirm : ModDeleteDialog { width: 100%; height: 100%; }
+    if VelocityModel.add-dialog : VelocityAddDialog { width: 100%; height: 100%; }
+    if ConfigModel.discard-open || VelocityModel.discard-open : Rectangle {
+        width: 100%; height: 100%; background: #0009; TouchArea { }
+        Rectangle { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: 540px; height: 180px; background: Theme.surface1; border-radius: 10px;
+            VerticalLayout { padding: 20px; spacing: 16px;
+                Text { text: @tr("Discard unsaved changes?"); color: Theme.fg; font-size: 20px; wrap: word-wrap; }
+                HorizontalLayout { spacing: 12px;
+                    discard := ActionButton { label: @tr("Discard"); clicked => { if ConfigModel.discard-open { ConfigModel.confirm-discard(); } else { VelocityModel.confirm-discard(); } } }
+                    cancel-discard := ActionButton { label: @tr("Cancel"); clicked => { if ConfigModel.discard-open { ConfigModel.cancel-discard(); } else { VelocityModel.cancel-discard(); } } }
+                }
+            }
+        }
+    }
+}

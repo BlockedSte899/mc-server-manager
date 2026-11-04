@@ -1,0 +1,33 @@
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+
+// Virtualized rows, no giant joined TextEdit on every console event. Each row
+// wraps at the viewport width (including long unbroken Unicode strings).
+export component LogView inherits Rectangle {
+    in property <[string]> lines;
+    in-out property <bool> following: true;
+    in property <string> label;
+    background: Theme.surface0;
+    border-radius: 6px;
+    clip: true;
+    private property <length> bottom: min(0px, list.visible-height - list.content-height);
+    changed bottom => { if root.following { list.content-y = root.bottom; } }
+    changed following => { if root.following { list.content-y = root.bottom; } }
+    list := ListView {
+        x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+        accessible-label: root.label;
+        scrolled => { root.following = list.content-y <= root.bottom + 2px; }
+        changed content-y => {
+            if list.content-y <= root.bottom + 2px { root.following = true; }
+        }
+        for line in root.lines : Text {
+            width: list.visible-width;
+            min-height: 22px;
+            text: line;
+            font-family: "monospace";
+            font-size: 13px;
+            color: Theme.fg;
+            wrap: char-wrap;
+        }
+    }
+}

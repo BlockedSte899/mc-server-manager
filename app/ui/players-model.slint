@@ -1,0 +1,32 @@
+export struct OnlinePlayer { name:string, avatar:image, placeholder:bool }
+export global PlayersModel {
+    in-out property <string> server-id;
+    in-out property <bool> is-proxy;
+    in-out property <bool> ready;
+    in-out property <bool> loading;
+    in-out property <bool> refreshing;
+    in-out property <bool> syncing;
+    in-out property <bool> busy;
+    in-out property <string> error;
+    in-out property <[OnlinePlayer]> online;
+    in-out property <int> max-online;
+    in-out property <bool> whitelist-enabled;
+    in-out property <[string]> whitelist;
+    in-out property <[string]> ops;
+    in-out property <[string]> banned;
+    in-out property <[string]> banned-ips;
+    in-out property <[string]> usercache;
+    in-out property <string> whitelist-name;
+    in-out property <string> op-name;
+    in-out property <string> ban-target;
+    in-out property <string> command;
+    in-out property <bool> can-send;
+    in-out property <int> cache-count;
+    callback open(string);
+    callback close();
+    callback refresh();
+    callback request-list();
+    callback action(string,string);
+    callback send-command();
+    callback input-edited(string,string);
+}

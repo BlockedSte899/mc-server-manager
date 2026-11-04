@@ -1,0 +1,40 @@
+export struct VelocityBackend { key:string, address:string, enabled:bool }
+export struct VelocityCandidate { id:string, name:string, address:string }
+export global VelocityModel {
+    in-out property <string> server-id;
+    in-out property <bool> ready;
+    in-out property <bool> loading;
+    in-out property <bool> saving;
+    in-out property <bool> dirty;
+    in-out property <string> error;
+    in-out property <string> bind;
+    in-out property <string> motd;
+    in-out property <string> show-max-players;
+    in-out property <bool> online-mode;
+    in-out property <bool> force-key-authentication;
+    in-out property <bool> prevent-client-proxy-connections;
+    in-out property <string> forwarding-mode: "modern";
+    in-out property <string> secret;
+    in-out property <bool> has-secret;
+    in-out property <bool> native-format;
+    in-out property <[VelocityBackend]> servers;
+    in-out property <[VelocityCandidate]> candidates;
+    in-out property <bool> candidates-loading;
+    in-out property <bool> add-dialog;
+    in-out property <bool> discard-open;
+    callback open(string);
+    callback close();
+    callback edit(string,string);
+    callback save();
+    callback reload();
+    callback generate-secret();
+    callback open-add();
+    callback close-add();
+    callback add(string);
+    callback address(string,string);
+    callback enable(string,bool);
+    callback remove(string);
+    callback confirm-discard();
+    callback cancel-discard();
+    callback request-navigation(string,string) -> bool;
+}

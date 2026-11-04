@@ -1,0 +1,30 @@
+export struct QuickProperty { key:string, value:string, boolean:bool, editable:bool }
+export global ConfigModel {
+    in-out property <string> server-id;
+    in-out property <bool> ready;
+    in-out property <bool> loading;
+    in-out property <bool> saving;
+    in-out property <bool> picking;
+    in-out property <bool> dirty;
+    in-out property <string> error;
+    in-out property <string> raw;
+    in-out property <[QuickProperty]> quick;
+    in-out property <string> motd;
+    in-out property <bool> motd-editable;
+    in-out property <string> preview;
+    in-out property <image> icon;
+    in-out property <bool> has-icon;
+    in-out property <bool> raw-mode;
+    in-out property <bool> discard-open;
+    callback open(string);
+    callback close();
+    callback raw-edited(string);
+    callback quick-edited(string,string);
+    callback format(string,int,int);
+    callback save();
+    callback reload();
+    callback pick-icon();
+    callback confirm-discard();
+    callback cancel-discard();
+    callback request-navigation(string,string) -> bool;
+}

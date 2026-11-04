@@ -1,0 +1,2872 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: mc-server-manager 1.1.7\n"
+"Language: ru\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+# Migrated from src/lib/i18n.svelte.ts; new native UI messages below.
+msgid "MOTD"
+msgstr "MOTD"
+
+msgid "Add backend"
+msgstr "Добавить сервер"
+
+msgid "Add to whitelist"
+msgstr "В белый список"
+
+msgid "Banned IP addresses"
+msgstr "Заблокированные IP"
+
+msgid "Banned players"
+msgstr "Заблокированные игроки"
+
+msgid "Bind host:port"
+msgstr "Адрес и порт прокси"
+
+msgid "Changes apply after restart. Backend settings are not changed automatically."
+msgstr "Изменения вступят в силу после перезапуска. Настройки серверов не меняются автоматически."
+
+msgid "Changes apply after restart. PNG icon: exactly 64×64. Export arrives later."
+msgstr "Изменения — после перезапуска. Иконка PNG: строго 64×64. Экспорт появится позже."
+
+msgid "Choose PNG icon"
+msgstr "Выбрать PNG"
+
+msgid "Displayed maximum players"
+msgstr "Отображаемый лимит игроков"
+
+msgid "Generate secret (draft)"
+msgstr "Создать секрет (черновик)"
+
+msgid "Make operator"
+msgstr "Сделать оператором"
+
+msgid "Modern forwarding needs a secret. Save explicitly to rotate it."
+msgstr "Режиму modern нужен секрет. Для его смены нажмите «Сохранить»."
+
+msgid "Native Velocity has no enabled flag. Toggle unavailable; referenced backends cannot be removed."
+msgstr "В нативном формате Velocity нет флага enabled. Переключатель недоступен; серверы со ссылками удалить нельзя."
+
+msgid "Online: {0} / {1}"
+msgstr "В сети: {0} / {1}"
+
+msgid "Operator player"
+msgstr "Имя оператора"
+
+msgid "Plain text preview (no HTML)"
+msgstr "Текстовый предпросмотр (без HTML)"
+
+msgid "Player name or IP"
+msgstr "Имя игрока или IP"
+
+msgid "Proxy console command"
+msgstr "Команда консоли прокси"
+
+msgid "Quick settings"
+msgstr "Быстрые настройки"
+
+msgid "Raw properties"
+msgstr "Текст properties"
+
+msgid "Server is stopped. Disk lists only; actions require a running server."
+msgstr "Сервер остановлен. Показаны списки с диска; команды доступны только на работающем сервере."
+
+msgid "Whitelist disabled"
+msgstr "Белый список выключен"
+
+msgid "Whitelist enabled"
+msgstr "Белый список включён"
+
+msgid "Whitelist player"
+msgstr "Имя для белого списка"
+
+msgid "Update"
+msgstr "Обновить"
+
+msgid "Update {0}"
+msgstr "Обновить {0}"
+
+msgid "Preview {0}"
+msgstr "Предпросмотр {0}"
+
+msgid "Clear search"
+msgstr "Очистить"
+
+msgid "Catalog only"
+msgstr "Только каталог"
+
+msgid "Close preview"
+msgstr "Закрыть предпросмотр"
+
+msgid "Preview unavailable"
+msgstr "Предпросмотр недоступен"
+
+msgid "No search results"
+msgstr "Ничего не найдено"
+
+msgid "Changes take effect after the next restart. No automatic reload. ZIP artifacts are copied, not extracted, and may not be loadable by the server."
+msgstr "Изменения вступят в силу после перезапуска. Автоперезагрузки нет. ZIP копируется без распаковки и может не поддерживаться сервером."
+
+msgid "CurseForge catalog and previews only. Install server mods/plugins via Modrinth or Local file."
+msgstr "CurseForge: только каталог и предпросмотр. Устанавливайте моды и плагины через Modrinth или из локального файла."
+
+msgid "Delete artifact permanently?"
+msgstr "Удалить файл навсегда?"
+
+msgid "Only this exact installed file will be removed. Configurations and directories are preserved."
+msgstr "Будет удалён только указанный файл. Настройки и папки сохранятся."
+
+msgid "A CurseForge API key is required. Add it in Settings."
+msgstr "Требуется API-ключ CurseForge. Добавьте его в настройках."
+
+msgid "Some preview images could not be loaded"
+msgstr "Не удалось загрузить часть изображений"
+
+msgid "Preparing artifact…"
+msgstr "Подготовка файла…"
+
+msgid "Completed:"
+msgstr "Готово:"
+
+msgid "Server directory changed; reopen Mods"
+msgstr "Папка серверов изменилась; откройте вкладку модов заново"
+
+msgid "Client-only projects cannot be installed on a server"
+msgstr "Клиентские проекты нельзя установить на сервер"
+
+msgid "Installed file is unknown to Modrinth; old file was not changed"
+msgstr "Modrinth не распознал установленный файл; исходный файл не изменён"
+
+msgid "No compatible server-side mod/plugin version"
+msgstr "Нет совместимой серверной версии мода или плагина"
+
+msgid "Server core, version or directory changed; reopen Mods"
+msgstr "Ядро, версия или папка сервера изменились; откройте моды заново"
+
+msgid "Mods are not supported for this server core"
+msgstr "Это ядро сервера не поддерживает моды или плагины"
+
+msgid "Downloaded artifact SHA1 mismatch"
+msgstr "Контрольная сумма SHA1 загруженного файла не совпадает"
+
+msgid "Downloaded artifact size mismatch"
+msgstr "Размер загруженного файла не совпадает"
+
+msgid "Installed artifact changed during update; refresh and retry"
+msgstr "Файл изменился во время обновления; обновите список и повторите"
+
+msgid "Select {0}"
+msgstr "Выбрать {0}"
+
+msgid "Toggle {0}"
+msgstr "Переключить {0}"
+
+msgid "Open"
+msgstr "Открыть"
+
+msgid "Open {0}"
+msgstr "Открыть {0}"
+
+msgid "Up"
+msgstr "Вверх"
+
+msgid "Select all"
+msgstr "Выбрать всё"
+
+msgid "Clear clipboard"
+msgstr "Очистить буфер"
+
+msgid "{0} selected"
+msgstr "Выбрано: {0}"
+
+msgid "Cut: {0}"
+msgstr "Вырезано: {0}"
+
+msgid "Copied: {0}"
+msgstr "Скопировано: {0}"
+
+msgid "Descending"
+msgstr "По убыванию"
+
+msgid "Ascending"
+msgstr "По возрастанию"
+
+msgid "List"
+msgstr "Список"
+
+msgid "Grid"
+msgstr "Сетка"
+
+msgid "Choose files…"
+msgstr "Выберите файлы…"
+
+msgid "Working…"
+msgstr "Выполняется…"
+
+msgid "Drop files to upload"
+msgstr "Перетащите файлы для загрузки"
+
+msgid "This folder is empty"
+msgstr "Эта папка пуста"
+
+msgid "Create archive"
+msgstr "Создать архив"
+
+msgid "This permanently deletes the selected files and folders."
+msgstr "Выбранные файлы и папки будут удалены безвозвратно."
+
+msgid "File name"
+msgstr "Имя файла"
+
+msgid "File content"
+msgstr "Содержимое файла"
+
+msgid "{0} lines · Plain text · Ctrl+S to save"
+msgstr "Строк: {0} · Обычный текст · Ctrl+S — сохранить"
+
+msgid "Discard unsaved changes?"
+msgstr "Отбросить несохранённые изменения?"
+
+msgid "Your edits will be lost."
+msgstr "Ваши изменения будут потеряны."
+
+msgid "Discard"
+msgstr "Отбросить"
+
+msgid "Servers"
+msgstr "Серверы"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Import"
+msgstr "Импорт"
+
+msgid "New Server"
+msgstr "Новый сервер"
+
+msgid "Velocity Proxy"
+msgstr "Velocity-прокси"
+
+msgid "Running"
+msgstr "Запущен"
+
+msgid "Starting…"
+msgstr "Запуск…"
+
+msgid "Stopping…"
+msgstr "Остановка…"
+
+msgid "Stopped"
+msgstr "Остановлен"
+
+msgid "Stop"
+msgstr "Остановить"
+
+msgid "Start"
+msgstr "Запустить"
+
+msgid "Restart"
+msgstr "Перезапуск"
+
+msgid "Console"
+msgstr "Консоль"
+
+msgid "Manage"
+msgstr "Управление"
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "Delete server"
+msgstr "Удалить сервер"
+
+msgid "Restart server"
+msgstr "Перезапустить сервер"
+
+msgid "Restart server?"
+msgstr "Перезапустить сервер?"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Confirm"
+msgstr "Подтвердить"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Back to Servers"
+msgstr "Назад к серверам"
+
+msgid "No servers yet"
+msgstr "Пока нет серверов"
+
+msgid "Create your first Minecraft server to get started."
+msgstr "Создайте первый сервер Minecraft, чтобы начать."
+
+msgid "{n} server"
+msgid_plural "{n} servers"
+msgstr[0] "{n} сервер"
+msgstr[1] "{n} сервера"
+msgstr[2] "{n} серверов"
+
+msgid "Open server {0}"
+msgstr "Открыть сервер {0}"
+
+msgid "{0} online"
+msgstr "{0} онлайн"
+
+msgid "Are you sure you want to delete \"{0}\"? The server directory will be removed. This action cannot be undone."
+msgstr "Удалить «{0}» и его каталог? Это действие необратимо."
+
+msgid "Are you sure you want to restart \"{0}\"? The server will be stopped and started again."
+msgstr "Перезапустить «{0}»? Сервер будет остановлен и запущен снова."
+
+msgid "Restart {0}? Connected players will be disconnected."
+msgstr "Перезапустить «{0}»? Подключённые игроки будут отключены."
+
+msgid "This screen arrives in a later migration stage"
+msgstr "Этот экран появится на следующем этапе миграции"
+
+msgid "Server ID: {0}"
+msgstr "ID сервера: {0}"
+
+msgid "Loading console…"
+msgstr "Загрузка консоли…"
+
+msgid "Server Console · {0} lines"
+msgstr "Консоль сервера · {0} строк"
+
+msgid "Search console"
+msgstr "Поиск в консоли"
+
+msgid "Following console"
+msgstr "Прокрутка консоли включена"
+
+msgid "Follow console"
+msgstr "Следить за консолью"
+
+msgid "Clear console"
+msgstr "Очистить консоль"
+
+msgid "Console output"
+msgstr "Вывод консоли"
+
+msgid "Suggest {0}"
+msgstr "Подставить {0}"
+
+msgid "Server command"
+msgstr "Команда сервера"
+
+msgid "Send"
+msgstr "Отправить"
+
+msgid "Logs"
+msgstr "Логи"
+
+msgid "Loading logs…"
+msgstr "Загрузка логов…"
+
+msgid "Server Logs · {0} lines total"
+msgstr "Логи сервера · всего {0} строк"
+
+msgid "Following logs"
+msgstr "Прокрутка логов включена"
+
+msgid "Follow logs"
+msgstr "Следить за логами"
+
+msgid "Copy logs"
+msgstr "Копировать логи"
+
+msgid "Refresh logs"
+msgstr "Обновить логи"
+
+msgid "No log file found yet — start the server first"
+msgstr "Файл логов пока не найден — сначала запустите сервер"
+
+msgid "Showing the last 600 source lines"
+msgstr "Показаны последние 600 исходных строк"
+
+msgid "Log output"
+msgstr "Содержимое логов"
+
+msgid "Unsaved changes"
+msgstr "Есть несохранённые изменения"
+
+msgid "Saving…"
+msgstr "Сохранение…"
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Storage, Java and default resources."
+msgstr "Хранилище, Java и ресурсы по умолчанию."
+
+msgid "Search settings…"
+msgstr "Поиск настроек…"
+
+msgid "All"
+msgstr "Все"
+
+msgid "General"
+msgstr "Общие"
+
+msgid "Java"
+msgstr "Java"
+
+msgid "Interface"
+msgstr "Интерфейс"
+
+msgid "Notifications"
+msgstr "Уведомления"
+
+msgid "Loading settings…"
+msgstr "Загрузка настроек…"
+
+msgid "Language"
+msgstr "Язык"
+
+msgid "Servers Directory"
+msgstr "Каталог серверов"
+
+msgid "Existing servers are not moved. Stop all servers before changing this directory."
+msgstr "Существующие серверы не перемещаются. Перед сменой каталога остановите все серверы."
+
+msgid "Choosing…"
+msgstr "Выбор…"
+
+msgid "Choose folder…"
+msgstr "Выбрать папку…"
+
+msgid "Default min RAM (MB)"
+msgstr "По умолч. мин. RAM (МБ)"
+
+msgid "Default max RAM (MB)"
+msgstr "По умолч. макс. RAM (МБ)"
+
+msgid "Console buffer lines"
+msgstr "Строк в буфере консоли"
+
+msgid "CurseForge API Key"
+msgstr "API-ключ CurseForge"
+
+msgid "Leave empty to use Modrinth only."
+msgstr "Оставьте пустым, чтобы использовать только Modrinth."
+
+msgid "Detected JVMs plus manual overrides per major version"
+msgstr "Обнаруженные JVM плюс ручные переопределения по основной версии"
+
+msgid "Scanning…"
+msgstr "Сканирование…"
+
+msgid "Re-scan"
+msgstr "Пересканировать"
+
+msgid "Run a scan to detect installed Java runtimes."
+msgstr "Запустите сканирование, чтобы обнаружить установленные Java."
+
+msgid "Java {0} · {1} · {2}\n{3}"
+msgstr "Java {0} · {1} · {2}\n{3}"
+
+msgid "Java {0}: {1}"
+msgstr "Java {0}: {1}"
+
+msgid "Major"
+msgstr "Версия"
+
+msgid "Java executable path (override)"
+msgstr "Путь к java-исполняемому (переопределение)"
+
+msgid "Add override"
+msgstr "Добавить переопределение"
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "UI scale"
+msgstr "Масштаб интерфейса"
+
+msgid "Scale changes require restarting the application."
+msgstr "Для изменения масштаба перезапустите приложение."
+
+msgid "Keep running in the tray"
+msgstr "Оставаться в трее"
+
+msgid "Tray behavior will be restored in migration stage 6."
+msgstr "Работа в трее будет восстановлена на этапе 6 миграции."
+
+msgid "Launch app at system startup"
+msgstr "Запускать приложение при входе в систему"
+
+msgid "Login startup is applied on Save, not while editing other settings."
+msgstr "Автозапуск применяется при сохранении, а не при редактировании других настроек."
+
+msgid "Color palette — applied instantly"
+msgstr "Цветовая палитра — применяется сразу"
+
+msgid "Dark"
+msgstr "Тёмная"
+
+msgid "Midnight"
+msgstr "Полночь"
+
+msgid "Custom"
+msgstr "Своя"
+
+msgid "Background"
+msgstr "Фон"
+
+msgid "Panel"
+msgstr "Панель"
+
+msgid "Input field"
+msgstr "Поле"
+
+msgid "Hover"
+msgstr "Наведение"
+
+msgid "Border"
+msgstr "Граница"
+
+msgid "Text"
+msgstr "Текст"
+
+msgid "Muted text"
+msgstr "Приглушённый текст"
+
+msgid "Primary"
+msgstr "Основной"
+
+msgid "Accent"
+msgstr "Акцент"
+
+msgid "Highlight"
+msgstr "Выделение"
+
+msgid "Reset to default"
+msgstr "Сбросить к умолчанию"
+
+msgid "Desktop notifications"
+msgstr "Уведомления рабочего стола"
+
+msgid "Notify on start"
+msgstr "Уведомлять о запуске"
+
+msgid "Notify on stop"
+msgstr "Уведомлять об остановке"
+
+msgid "Notify on crash"
+msgstr "Уведомлять о падении"
+
+msgid "Notify on backup"
+msgstr "Уведомлять о бэкапах"
+
+# Native backend messages. Details remain a single complete message.
+msgid "Settings saved"
+msgstr "Настройки сохранены"
+
+msgid "Cannot read login startup state: {0}"
+msgstr "Не удалось прочитать состояние автозапуска: {0}"
+
+msgid "Could not save settings: {0}"
+msgstr "Не удалось сохранить настройки: {0}"
+
+msgid "Could not open CurseForge: {0}"
+msgstr "Не удалось открыть CurseForge: {0}"
+
+msgid "Choose a valid servers directory"
+msgstr "Укажите корректную папку серверов"
+
+msgid "RAM must satisfy: minimum ≥ 128 MB, maximum ≥ minimum"
+msgstr "Минимум RAM должен быть ≥ 128 МБ, максимум ≥ минимума"
+
+msgid "RAM must be an integer number of MB"
+msgstr "RAM должна быть целым числом мегабайт"
+
+msgid "UI scale must be between 50 and 300 percent"
+msgstr "Масштаб должен быть от 50 до 300 процентов"
+
+msgid "Console buffer lines must be a positive integer"
+msgstr "Число строк буфера должно быть положительным целым числом"
+
+msgid "Choose English or Russian"
+msgstr "Выберите английский или русский язык"
+
+msgid "Choose a supported color palette"
+msgstr "Выберите поддерживаемую палитру"
+
+msgid "Custom colors must be #RGB or #RRGGBB"
+msgstr "Цвета должны быть в формате #RGB или #RRGGBB"
+
+msgid "Java override requires a major version (1–999) and executable path"
+msgstr "Для Java укажите версию (1–999) и путь к исполняемому файлу"
+
+msgid "Stop all servers before changing the servers directory"
+msgstr "Перед сменой папки серверов остановите все серверы"
+
+msgid "Server deleted"
+msgstr "Сервер удалён"
+
+msgid "Logs copied"
+msgstr "Логи скопированы"
+
+msgid "Server {0} crashed"
+msgstr "Сервер {0} аварийно завершился"
+
+msgid "Settings changed; retry starting the server"
+msgstr "Настройки изменились; повторите запуск сервера"
+
+msgid "server is not running"
+msgstr "Сервер не запущен"
+
+msgid "server is already running"
+msgstr "Сервер уже запущен"
+
+msgctxt "SettingsScreen"
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "list of available commands"
+msgstr "список доступных команд"
+
+msgid "online players"
+msgstr "игроки онлайн"
+
+msgid "broadcast a message"
+msgstr "отправить сообщение всем"
+
+msgid "broadcast an action"
+msgstr "сообщить о действии"
+
+msgid "private message a player"
+msgstr "личное сообщение игроку"
+
+msgid "alias of msg"
+msgstr "синоним msg"
+
+msgid "answer the last private message"
+msgstr "ответить на последнее личное сообщение"
+
+msgid "ticks per second"
+msgstr "тиков в секунду"
+
+msgid "show the world seed"
+msgstr "показать сид мира"
+
+msgid "set the world time"
+msgstr "установить время мира"
+
+msgid "show the world time"
+msgstr "показать время мира"
+
+msgid "clear or change the weather"
+msgstr "изменить погоду"
+
+msgid "change the difficulty"
+msgstr "изменить сложность"
+
+msgid "change a player's game mode"
+msgstr "изменить режим игры игрока"
+
+msgid "read or change a game rule"
+msgstr "прочитать или изменить правило игры"
+
+msgid "teleport a player"
+msgstr "телепортировать игрока"
+
+msgid "kill a player or entity"
+msgstr "убить игрока или сущность"
+
+msgid "give items to a player"
+msgstr "выдать предметы игроку"
+
+msgid "spawn an entity"
+msgstr "создать сущность"
+
+msgid "clear a player's inventory"
+msgstr "очистить инвентарь игрока"
+
+msgid "apply a status effect"
+msgstr "применить эффект"
+
+msgid "manage the whitelist"
+msgstr "управлять белым списком"
+
+msgid "disconnect a player"
+msgstr "отключить игрока"
+
+msgid "ban a player"
+msgstr "заблокировать игрока"
+
+msgid "unban a player"
+msgstr "разблокировать игрока"
+
+msgid "grant operator status"
+msgstr "дать права оператора"
+
+msgid "revoke operator status"
+msgstr "забрать права оператора"
+
+msgid "flush all pending writes"
+msgstr "сохранить все изменения на диск"
+
+msgid "disable world saving"
+msgstr "отключить сохранение мира"
+
+msgid "re-enable world saving"
+msgstr "включить сохранение мира"
+
+msgid "stop the server"
+msgstr "остановить сервер"
+
+msgid "restart the server"
+msgstr "перезапустить сервер"
+
+msgid "reload configuration"
+msgstr "перезагрузить конфигурацию"
+
+msgid "installed plugins (plugin servers)"
+msgstr "установленные плагины (плагинные серверы)"
+
+msgid "=== Server stopped ==="
+msgstr "=== Сервер остановлен ==="
+
+# Remaining legacy dictionary (all 578 original unique keys retained).
+msgid "&aWelcome to &6your server &r- type with & style codes"
+msgstr "&aДобро пожаловать на &6ваш сервер &r— используйте коды & стилей"
+
+msgid "&r — Reset formatting"
+msgstr "&r — Сброс форматирования"
+
+msgid "(select a Minecraft version first)"
+msgstr "(выберите сначала версию Minecraft)"
+
+msgid ".. (up to {dest})"
+msgstr ".. (вверх, к {dest})"
+
+msgid "1 игрок"
+msgstr "1 игрок"
+
+msgid "100% (default)"
+msgstr "100% (по умолчанию)"
+
+msgid "24-hour time"
+msgstr "24-часовой формат"
+
+msgid "64×64 PNG — drop a file here<br />or click to pick"
+msgstr "PNG 64×64 — перетащите файл сюда<br />или нажмите, чтобы выбрать"
+
+msgid "A network proxy that front-ends multiple servers."
+msgstr "Сетевой прокси перед несколькими серверами."
+
+msgid "Accept Minecraft EULA"
+msgstr "Принять Minecraft EULA"
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Add Backend Server"
+msgstr "Добавить бэкенд-сервер"
+
+msgid "Add Server"
+msgstr "Добавить сервер"
+
+msgid "Add rule"
+msgstr "Добавить правило"
+
+msgid "Added"
+msgstr "Добавлен"
+
+msgid "Aikar's flags (Paper)"
+msgstr "Флаги Aikar (Paper)"
+
+msgid "Allow nether"
+msgstr "Разрешить Незер"
+
+msgid "Apply"
+msgstr "Применить"
+
+msgid "Applying…"
+msgstr "Применение…"
+
+msgid "Aqua"
+msgstr "Аква"
+
+msgid "Archive name"
+msgstr "Имя архива"
+
+msgid "Archive selection into a .zip"
+msgstr "Архивировать выбранное в .zip"
+
+msgid "Archiving the whole folder"
+msgstr "Архивируется вся папка"
+
+msgid "Archiving {n} items"
+msgstr "Архивируется {n} элементов"
+
+msgid "Are you sure?"
+msgstr "Вы уверены?"
+
+msgid "Auth & Forwarding"
+msgstr "Авторизация и проброс данных"
+
+msgid "Authenticate players with Mojang"
+msgstr "Аутентификация игроков через Mojang"
+
+msgid "Auto (Java {major})"
+msgstr "Авто (Java {major})"
+
+msgid "Auto-backup"
+msgstr "Автобэкап"
+
+msgid "Auto-backup days hint"
+msgstr "0 = выключено. Новый бэкап создаётся, когда самый свежий старше этого значения. Выполняется каждый час; пропускается, пока сервер запущен."
+
+msgid "Auto-backup keep hint"
+msgstr "0 = хранить вечно. Удаляет все бэкапы этого сервера старше указанного числа дней."
+
+msgid "Auto-backup settings saved"
+msgstr "Настройки автобэкапа сохранены"
+
+msgid "Auto-scroll to the newest lines"
+msgstr "Автопрокрутка к новым строкам"
+
+msgid "Automatic"
+msgstr "Автоматический выбор"
+
+msgid "Automation"
+msgstr "Автоматизация"
+
+msgid "Back to servers"
+msgstr "Назад к серверам"
+
+msgid "Backend servers visible under this proxy"
+msgstr "Бэкенд-серверы, видимые через этот прокси"
+
+msgid "Backup"
+msgstr "Бэкап"
+
+msgid "Backup first. The world and configs stay, but the core will be replaced and there is no automatic rollback."
+msgstr "Сначала сделайте резервную копию. Мир и конфиги сохранятся, но ядро будет заменено, автоматического отката нет."
+
+msgid "Backup restored"
+msgstr "Бэкап восстановлен"
+
+msgid "Backup saved: {name}"
+msgstr "Бэкап сохранён: {name}"
+
+msgid "Backups"
+msgstr "Бэкапы"
+
+msgid "Backups ({n})"
+msgstr "Бэкапы ({n})"
+
+msgid "Ban"
+msgstr "Забанить"
+
+msgid "Bans"
+msgstr "Баны"
+
+msgid "Bind"
+msgstr "Прослушивание"
+
+msgid "Bind address"
+msgstr "Адрес привязки"
+
+msgid "Black"
+msgstr "Чёрный"
+
+msgid "Blue"
+msgstr "Синий"
+
+msgid "Bold"
+msgstr "Жирный"
+
+msgid "Bring the server back up if it dies unexpectedly"
+msgstr "Поднимать сервер, если он неожиданно завершился"
+
+msgid "CPU"
+msgstr "ЦП"
+
+msgid "Change"
+msgstr "Изменить"
+
+msgid "Change icon"
+msgstr "Сменить иконку"
+
+msgid "Change version"
+msgstr "Сменить версию"
+
+msgid "Change version?"
+msgstr "Сменить версию?"
+
+msgid "Changed"
+msgstr "изменено"
+
+msgid "Cheats on"
+msgstr "Читы включены"
+
+msgid "Choose a core, version and resources to spin up a server."
+msgstr "Выберите ядро, версию и ресурсы, чтобы поднять сервер."
+
+msgid "Choose file…"
+msgstr "Выбрать файл…"
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "Click to pick a PNG, or drag & drop one here"
+msgstr "Нажмите, чтобы выбрать PNG, или перетащите сюда"
+
+msgid "Close (Esc)"
+msgstr "Закрыть (Esc)"
+
+msgid "Close window"
+msgstr "Закрыть окно"
+
+msgid "Closing the window hides to the system tray, so servers keep running."
+msgstr "Закрытие окна сворачивает в системный трей, чтобы серверы продолжали работать."
+
+msgid "Color palette"
+msgstr "Цветовая палитра"
+
+msgid "Common server.properties values"
+msgstr "Частые значения server.properties"
+
+msgid "Config"
+msgstr "Настройки"
+
+msgid "Connected right now"
+msgstr "Подключены прямо сейчас"
+
+msgid "Copied"
+msgstr "Скопировано"
+
+msgid "Copy"
+msgstr "Копировать"
+
+msgid "Copy failed"
+msgstr "Не удалось скопировать"
+
+msgid "Copy selection"
+msgstr "Копировать выбранное"
+
+msgid "Core"
+msgstr "Ядро"
+
+msgid "Could not change version: {e}"
+msgstr "Не удалось сменить версию: {e}"
+
+msgid "Could not load versions: {e}"
+msgstr "Не удалось загрузить версии: {e}"
+
+msgid "Could not resolve"
+msgstr "Не удалось определить"
+
+msgid "Could not save: {e}"
+msgstr "Не удалось сохранить: {e}"
+
+msgid "Create"
+msgstr "Создать"
+
+msgid "Create .zip archive"
+msgstr "Создать .zip-архив"
+
+msgid "Create Server"
+msgstr "Создать сервер"
+
+msgid "Create every (days)"
+msgstr "Создавать каждые (дней)"
+
+msgid "Create new file"
+msgstr "Создать файл"
+
+msgid "Create new folder"
+msgstr "Создать папку"
+
+msgid "Created {out}"
+msgstr "Создан: {out}"
+
+msgid "Ctrl+S to save · Esc to close"
+msgstr "Ctrl+S — сохранить · Esc — закрыть"
+
+msgid "CurseForge installs for modpacks are handled by the Import page; server mods via Modrinth preferred."
+msgstr "Установка модпаков CurseForge выполняется на странице «Импорт»; моды для сервера лучше ставить через Modrinth."
+
+msgid "CurseForge plugin searches are shown here for convenience; installs go to the plugins folder."
+msgstr "Поиск плагинов на CurseForge показан для удобства; установка происходит в папку plugins."
+
+msgid "CurseForge results (modpack/plugin contexts)"
+msgstr "Результаты CurseForge (модпаки/плагины)"
+
+msgid "Custom JVM arguments"
+msgstr "Свои аргументы JVM"
+
+msgid "Custom Java path for this server"
+msgstr "Свой путь к Java для этого сервера"
+
+msgid "Custom path: {path}"
+msgstr "Свой путь: {path}"
+
+msgid "Cut"
+msgstr "Вырезать"
+
+msgid "Cut selection"
+msgstr "Вырезать выбранное"
+
+msgid "Dangerous: changing the version can make the world and your mods or plugins incompatible."
+msgstr "Опасно: смена версии может сделать мир и ваши моды или плагины несовместимыми."
+
+msgid "Dark aqua"
+msgstr "Тёмный аква"
+
+msgid "Dark blue"
+msgstr "Тёмно-синий"
+
+msgid "Dark gray"
+msgstr "Тёмно-серый"
+
+msgid "Dark green"
+msgstr "Тёмно-зелёный"
+
+msgid "Dark purple"
+msgstr "Тёмно-фиолетовый"
+
+msgid "Dark red"
+msgstr "Тёмно-красный"
+
+msgid "Datapack ZIP"
+msgstr "ZIP-датапак"
+
+msgid "Datapacks"
+msgstr "Датапаки"
+
+msgid "Datapacks and world settings"
+msgstr "Датапаки и настройки мира"
+
+msgid "Default gamemode"
+msgstr "Режим игры по умолчанию"
+
+msgid "Defaults"
+msgstr "По умолчанию"
+
+msgid "Delete \"{name}\" and ALL of its files (worlds, configs, mods)?\nThis cannot be undone."
+msgstr "Удалить «{name}» и ВСЕ его файлы (миры, конфиги, моды)?\nЭто действие необратимо."
+
+msgid "Delete \"{name}\" and ALL of its files (worlds, configs, plugins)?\nThis cannot be undone."
+msgstr "Удалить «{name}» и ВСЕ его файлы (миры, конфиги, плагины)?\nЭто действие необратимо."
+
+msgid "Delete \"{name}\" and all of its files?\nThis cannot be undone."
+msgstr "Удалить «{name}» и все его файлы?\nЭто действие необратимо."
+
+msgid "Delete \"{name}\" permanently?\nThe JAR file will be removed from disk."
+msgstr "Удалить «{name}» навсегда?\nJAR-файл будет удалён с диска."
+
+msgid "Delete after (days)"
+msgstr "Удалять после (дней)"
+
+msgid "Delete backup"
+msgstr "Удалить бэкап"
+
+msgid "Delete backup \"{zipfile}\"?"
+msgstr "Удалить бэкап «{zipfile}»?"
+
+msgid "Delete datapack"
+msgstr "Удалить датапак"
+
+msgid "Delete datapack \"{name}\"?"
+msgstr "Удалить датапак «{name}»?"
+
+msgid "Delete message"
+msgstr "Навсегда удалить {n} элемент(ов)\nиз «{path}»? Это действие необратимо."
+
+msgid "Delete mod"
+msgstr "Удалить мод"
+
+msgid "Delete plugin"
+msgstr "Удалить плагин"
+
+msgid "Delete selected files?"
+msgstr "Удалить выбранные файлы?"
+
+msgid "Delete selection"
+msgstr "Удалить выбранное"
+
+msgid "Delete server?"
+msgstr "Удалить сервер?"
+
+msgid "Delete this mod?"
+msgstr "Удалить этот мод?"
+
+msgid "Delete this plugin?"
+msgstr "Удалить этот плагин?"
+
+msgid "Delete this server and all its files"
+msgstr "Удалить этот сервер и все его файлы"
+
+msgid "Delete world"
+msgstr "Удалить мир"
+
+msgid "Delete world \"{world}\" and all its data permanently?"
+msgstr "Удалить мир «{world}» и все его данные навсегда?"
+
+msgid "Deleted {name}"
+msgstr "Удалено: {name}"
+
+msgid "Deleted {n} item(s)"
+msgstr "Удалено: {n}"
+
+msgid "Deleted {world}"
+msgstr "Удалено: {world}"
+
+msgid "Deleted {zipfile}"
+msgstr "Удалено: {zipfile}"
+
+msgid "Difficulty"
+msgstr "Сложность"
+
+msgid "Disable"
+msgstr "Выключить"
+
+msgid "Disabled (.disabled)"
+msgstr "Выключен (.disabled)"
+
+msgid "Download"
+msgstr "Скачать"
+
+msgid "Downloaded {name}"
+msgstr "Скачано: {name}"
+
+msgid "Downloading…"
+msgstr "Загрузка…"
+
+msgid "Drop files to upload into {path}"
+msgstr "Перетащите файлы для загрузки в {path}"
+
+msgid "Drop the pack file to import"
+msgstr "Перетащите файл пака для импорта"
+
+msgid "Each server (and modpacks you import) will be created inside this folder."
+msgstr "Каждый сервер (и импортируемые модпаки) будет создан в этой папке."
+
+msgid "Easy"
+msgstr "Лёгкая"
+
+msgid "Edit: {name}"
+msgstr "Редактирование: {name}"
+
+msgid "Editing "
+msgstr "Редактирование "
+
+msgid "Empty log"
+msgstr "Лог пуст"
+
+msgid "Empty workspace. Create a new Minecraft server or import a modpack/archive."
+msgstr "Пустое рабочее пространство. Создайте новый сервер Minecraft или импортируйте модпак/архив."
+
+msgid "Enable"
+msgstr "Включить"
+
+msgid "Enable command blocks"
+msgstr "Включить командные блоки"
+
+msgid "Enabled"
+msgstr "Включён"
+
+msgid "Enforce secure profile"
+msgstr "Принудительный защищённый профиль"
+
+msgid "Error"
+msgstr "Ошибка"
+
+msgid "Error deleting: {e}"
+msgstr "Ошибка удаления: {e}"
+
+msgid "Error killing: {e}"
+msgstr "Ошибка завершения: {e}"
+
+msgid "Error loading Java list: {e}"
+msgstr "Ошибка загрузки списка Java: {e}"
+
+msgid "Error reading logs: {e}"
+msgstr "Ошибка чтения логов: {e}"
+
+msgid "Error restarting: {e}"
+msgstr "Ошибка перезапуска: {e}"
+
+msgid "Error running command: {e}"
+msgstr "Ошибка выполнения команды: {e}"
+
+msgid "Error setting Java: {e}"
+msgstr "Ошибка установки Java: {e}"
+
+msgid "Every day"
+msgstr "Каждый день"
+
+msgid "Export as .mrpack"
+msgstr "Экспорт в .mrpack"
+
+msgid "Exported {name} ({n} files)"
+msgstr "Экспортировано: {name} ({n} файлов)"
+
+msgid "Exporting…"
+msgstr "Экспорт…"
+
+msgid "Extract the selected .zip here"
+msgstr "Распаковать выбранный .zip здесь"
+
+msgid "Extracted {name} into this folder"
+msgstr "Распаковано: {name} в эту папку"
+
+msgid "Failed to create: {e}"
+msgstr "Не удалось создать: {e}"
+
+msgid "File created"
+msgstr "Файл создан"
+
+msgid "Files"
+msgstr "Файлы"
+
+msgid "Flags"
+msgstr "Флаги"
+
+msgid "Folder created"
+msgstr "Папка создана"
+
+msgid "Folder is empty."
+msgstr "Папка пуста."
+
+msgid "Follow"
+msgstr "Следить"
+
+msgid "Following"
+msgstr "Слежение"
+
+msgid "Force key authentication"
+msgstr "Принудительная key-аутентификация"
+
+msgid "Force kill"
+msgstr "Принудительно убить"
+
+msgid "Force kill server?"
+msgstr "Принудительно убить сервер?"
+
+msgid "Force-kill the process (no clean shutdown)"
+msgstr "Принудительно убить процесс (без штатного завершения)"
+
+msgid "Forwarding secret"
+msgstr "Секрет передачи данных игрока"
+
+msgid "Fri"
+msgstr "Пт"
+
+msgid "Full file access inside this server's folder"
+msgstr "Полный доступ к файлам в папке сервера"
+
+msgid "Full file — one `key=value` per line"
+msgstr "Полный файл — по одному `key=value` в строке"
+
+msgid "G1GC tuning (vanilla/Forge)"
+msgstr "Настройка G1GC (vanilla/Forge)"
+
+msgid "Gamerules"
+msgstr "Гамрулы"
+
+msgid "Generate"
+msgstr "Сгенерировать"
+
+msgid "Generate random secret"
+msgstr "Сгенерировать случайный секрет"
+
+msgid "Get one at"
+msgstr "Получите на"
+
+msgid "Go back"
+msgstr "Вернуться"
+
+msgid "Gold"
+msgstr "Золотой"
+
+msgid "Gracefully restart \"{name}\"?"
+msgstr "Штатно перезапустить «{name}»?"
+
+msgid "Gracefully restart the server"
+msgstr "Штатно перезапустить сервер"
+
+msgid "Gray"
+msgstr "Серый"
+
+msgid "Green"
+msgstr "Зелёный"
+
+msgid "Grid view"
+msgstr "Сетка"
+
+msgid "Hard"
+msgstr "Сложная"
+
+msgid "Hardcore"
+msgstr "Хардкор"
+
+msgid "Heap allocated to the server process"
+msgstr "Память, выделяемая процессу сервера"
+
+msgid "Hide custom version input"
+msgstr "Скрыть поле ручной версии"
+
+msgid "I understand, change it"
+msgstr "Понимаю, сменить"
+
+msgid "Import Server Pack"
+msgstr "Импорт пака сервера"
+
+msgid "Import failed: {e}"
+msgstr "Ошибка импорта: {e}"
+
+msgid "Imported \"{name}\" ({n} warnings)"
+msgstr "Импортировано: «{name}» ({n} предупреждений)"
+
+msgid "Include snapshots"
+msgstr "Включить снапшоты"
+
+msgid "Install"
+msgstr "Установить"
+
+msgid "Install a Modrinth ({mrpack}) or CurseForge ({zip}) modpack as a full server."
+msgstr "Установите модпак Modrinth ({mrpack}) или CurseForge ({zip}) как полноценный сервер."
+
+msgid "Install failed: {e}"
+msgstr "Ошибка установки: {e}"
+
+msgid "Install pack"
+msgstr "Импортировать"
+
+msgid "Installed Java"
+msgstr "Установленная Java"
+
+msgid "Installed Mods"
+msgstr "Установленные моды"
+
+msgid "Installed Plugins"
+msgstr "Установленные плагины"
+
+msgid "Installed {filename}"
+msgstr "Установлено: {filename}"
+
+msgid "Installed {name}"
+msgstr "Установлено: {name}"
+
+msgid "Install…"
+msgstr "Установить…"
+
+msgid "Italic"
+msgstr "Курсив"
+
+msgid "JAR files in the mods folder"
+msgstr "JAR-файлы в папке модов"
+
+msgid "JAR files in the plugins folder"
+msgstr "JAR-файлы в папке plugins"
+
+msgid "JVM flags"
+msgstr "Флаги JVM"
+
+msgid "Java 17"
+msgstr "Java 17"
+
+msgid "Java 21 (modern)"
+msgstr "Java 21 (современная)"
+
+msgid "Java 8 (legacy)"
+msgstr "Java 8 (устаревшая)"
+
+msgid "Java runtime used by this server"
+msgstr "Java, используемая этим сервером"
+
+msgid "Java updated"
+msgstr "Java обновлена"
+
+msgid "Java version"
+msgstr "Версия Java"
+
+msgid "Java {major}"
+msgstr "Java {major}"
+
+msgid "Java {major} — {vendor}"
+msgstr "Java {major} — {vendor}"
+
+msgid "Kick"
+msgstr "Кикнуть"
+
+msgid "Kill the process of \"{name}\" without a clean shutdown?\nRunning players may lose unsaved progress."
+msgstr "Убить процесс «{name}» без штатного завершения?\nИгроки могут потерять несохранённый прогресс."
+
+msgid "Language of the interface"
+msgstr "Язык интерфейса"
+
+msgid "Launch"
+msgstr "Запуск"
+
+msgid "Launch command"
+msgstr "Команда запуска"
+
+msgid "Launch settings saved"
+msgstr "Настройки запуска сохранены"
+
+msgid "Launch this server automatically when the app starts"
+msgstr "Запускать этот сервер сразу при старте приложения"
+
+msgid "Light purple"
+msgstr "Светло-фиолетовый"
+
+msgid "Lines changed since open"
+msgstr "Изменено строк с момента открытия"
+
+msgid "List view"
+msgstr "Список"
+
+msgid "Load versions"
+msgstr "Загрузить версии"
+
+msgid "Loader version"
+msgstr "Версия загрузчика"
+
+msgid "Loading Velocity config…"
+msgstr "Загрузка конфига Velocity…"
+
+msgid "Loading preview…"
+msgstr "Загрузка превью…"
+
+msgid "Loading versions…"
+msgstr "Загрузка версий…"
+
+msgid "Loading…"
+msgstr "Загрузка…"
+
+msgid "Local file"
+msgstr "Локальный файл"
+
+msgid "MC Server Manager logo"
+msgstr "Логотип MC Server Manager"
+
+msgid "MC version"
+msgstr "Версия MC"
+
+msgid "Max RAM (MB)"
+msgstr "Макс. RAM (МБ)"
+
+msgid "Max players"
+msgstr "Максимум игроков"
+
+msgid "Max tick time (ms)"
+msgstr "Макс. время тика (мс)"
+
+msgid "Maximize"
+msgstr "Развернуть"
+
+msgid "Maximum RAM (MB)"
+msgstr "Максимум RAM (МБ)"
+
+msgid "Memory"
+msgstr "Память"
+
+msgid "Min RAM (MB)"
+msgstr "Мин. RAM (МБ)"
+
+msgid "Minecraft version"
+msgstr "Версия Minecraft"
+
+msgid "Minimize"
+msgstr "Свернуть"
+
+msgid "Minimize window"
+msgstr "Свернуть окно"
+
+msgid "Minimum RAM (MB)"
+msgstr "Минимум RAM (МБ)"
+
+msgid "Modified"
+msgstr "Изменён"
+
+msgid "Modrinth datapacks · {world}"
+msgstr "Датапаки Modrinth · {world}"
+
+msgid "Modrinth pack or CurseForge zip"
+msgstr "Пак Modrinth или ZIP CurseForge"
+
+msgid "Modrinth results"
+msgstr "Результаты Modrinth"
+
+msgid "Modrinth…"
+msgstr "Modrinth…"
+
+msgid "Mods"
+msgstr "Моды"
+
+msgid "Mon"
+msgstr "Пн"
+
+msgid "Motd color hint"
+msgstr "Кнопки с цветом вставляют <code class=\"text-brand-300\">&amp;color</code>, форматирование <code class=\"text-brand-300\">&amp;l</code> (жирный) / <code class=\"text-brand-300\">&amp;o</code> (курсив) / <code class=\"text-brand-300\">&amp;n</code> (подчёркивание) / <code class=\"text-brand-300\">&amp;m</code> (зачёркивание) / <code class=\"text-brand-300\">&amp;k</code> (запутанный); <code class=\"text-brand-300\">&amp;r</code> сбрасывает."
+
+msgid "Move"
+msgstr "переместить"
+
+msgid "Move here"
+msgstr "Перенести сюда"
+
+msgid "Moved"
+msgstr "Перемещено"
+
+msgid "Name"
+msgstr "Имя"
+
+msgid "Name can't contain slashes"
+msgstr "Имя не может содержать слэши"
+
+msgid "Name on Modrinth / CurseForge"
+msgstr "Название на Modrinth / CurseForge"
+
+msgid "New Velocity Proxy"
+msgstr "Новый Velocity-прокси"
+
+msgid "New file"
+msgstr "Новый файл"
+
+msgid "New folder"
+msgstr "Новая папка"
+
+msgid "New forwarding secret generated"
+msgstr "Сгенерирован новый секрет передачи данных"
+
+msgid "New name"
+msgstr "Новое имя"
+
+msgid "New name (.zip is added automatically)"
+msgstr "Новое имя (.zip добавляется автоматически)"
+
+msgid "No Java detected — install a JRE/JDK (see Settings)."
+msgstr "Java не обнаружена — установите JRE/JDK (см. «Настройки»)."
+
+msgid "No Java found — scan in Settings."
+msgstr "Java не найдена — просканируйте в «Настройках»."
+
+msgid "No Velocity proxy found. Create one with the button above, then edit its config here."
+msgstr "Velocity-прокси не найден. Создайте его кнопкой выше, затем редактируйте конфиг здесь."
+
+msgid "No backend servers registered."
+msgstr "Бэкенд-серверы не зарегистрированы."
+
+msgid "No backups yet. Use the Backup button on a world."
+msgstr "Бэкапов пока нет. Воспользуйтесь кнопкой «Бэкап» на мире."
+
+msgid "No bans."
+msgstr "Банов нет."
+
+msgid "No datapacks in this world. Install a .zip or paste a download URL."
+msgstr "В этом мире нет датапаков. Установите .zip или вставьте ссылку на скачивание."
+
+msgid "No extra flags"
+msgstr "Без доп. флагов"
+
+msgid "No file selected"
+msgstr "Файл не выбран"
+
+msgid "No gamerules found in level.dat."
+msgstr "В level.dat не найдены гамрулы."
+
+msgid "No level.dat yet — start the server once to generate it."
+msgstr "level.dat ещё нет — запустите сервер один раз, чтобы создать его."
+
+msgid "No loader versions found for {mc}."
+msgstr "Для {mc} версий лоадера не найдено."
+
+msgid "No mods installed yet."
+msgstr "Модов пока нет."
+
+msgid "No ops."
+msgstr "Операторов нет."
+
+msgid "No other servers available to register."
+msgstr "Нет других серверов для регистрации."
+
+msgid "No players connected."
+msgstr "Нет подключённых игроков."
+
+msgid "No plugins installed yet."
+msgstr "Плагинов пока нет."
+
+msgid "No rules yet — the server stays up as you leave it."
+msgstr "Правил пока нет — сервер останется запущенным."
+
+msgid "No screenshots available."
+msgstr "Скриншоты недоступны."
+
+msgid "No servers yet — create your first one."
+msgstr "Пока нет серверов — создайте первый."
+
+msgid "No worlds found yet. Start the server once to generate one."
+msgstr "Миров пока нет. Запустите сервер один раз, чтобы создать мир."
+
+msgid "Nobody online"
+msgstr "Никого нет онлайн"
+
+msgid "Normal"
+msgstr "Нормальная"
+
+msgid "OFF"
+msgstr "ВЫКЛ"
+
+msgid "ON"
+msgstr "ВКЛ"
+
+msgid "Obfuscated (random symbols)"
+msgstr "Запутанный (случайные символы)"
+
+msgid "Online Players"
+msgstr "Игроки онлайн"
+
+msgid "Online mode"
+msgstr "Онлайн-режим"
+
+msgid "Online mode (auth)"
+msgstr "Онлайн-режим (авторизация)"
+
+msgid "Online players are polled from {code} automatically."
+msgstr "Игроки онлайн опрашиваются из {code} автоматически."
+
+msgid "Op"
+msgstr "Выдать OP"
+
+msgid "Open MC Server Manager when you log in, then start the servers marked for auto-start."
+msgstr "Открывать приложение при входе в систему, затем поднимать серверы с автозапуском."
+
+msgid "Open as text"
+msgstr "Открыть как текст"
+
+msgid "Open folder"
+msgstr "Открыть папку"
+
+msgid "Open folder in file manager"
+msgstr "Открыть папку в проводнике"
+
+msgid "Operators"
+msgstr "Операторы"
+
+msgid "Optional — used for CurseForge modpack search on the Import page"
+msgstr "Необязательно — используется для поиска модпаков CurseForge на странице «Импорт»"
+
+msgid "Overview"
+msgstr "Обзор"
+
+msgid "Pack file"
+msgstr "Файл пака"
+
+msgid "Paste"
+msgstr "Вставить"
+
+msgid "Paste into current folder"
+msgstr "Вставить в текущую папку"
+
+msgid "Peaceful"
+msgstr "Мирная"
+
+msgid "Pick a pack file first"
+msgstr "Сначала выберите файл пака"
+
+msgid "Player info forwarding mode"
+msgstr "Режим передачи данных игрока"
+
+msgid "Players"
+msgstr "Игроки"
+
+msgid "Players online"
+msgstr "Игроки онлайн"
+
+msgid "Plugins"
+msgstr "Плагины"
+
+msgid "Preset"
+msgstr "Пресет"
+
+msgid "Prevent client proxy connections"
+msgstr "Запретить прокси-подключения клиентов"
+
+msgid "Prevent proxy connections"
+msgstr "Запретить подключения через прокси"
+
+msgid "Preview image"
+msgstr "Предпросмотр изображения"
+
+msgid "Preview:"
+msgstr "Предпросмотр:"
+
+msgid "Proxy Commands"
+msgstr "Команды прокси"
+
+msgid "PvP"
+msgstr "PvP"
+
+msgid "Quick Settings"
+msgstr "Быстрые настройки"
+
+msgid "Raw server.properties"
+msgstr "Чистый server.properties"
+
+msgid "Red"
+msgstr "Красный"
+
+msgid "Redo (Ctrl+Shift+Z)"
+msgstr "Вернуть (Ctrl+Shift+Z)"
+
+msgid "Refresh"
+msgstr "Обновить"
+
+msgid "Refresh player list"
+msgstr "Обновить список игроков"
+
+msgid "Registered Servers"
+msgstr "Зарегистрированные серверы"
+
+msgid "Reload"
+msgstr "Перезагрузить"
+
+msgid "Reload current values from disk? Unsaved changes are lost."
+msgstr "Перечитать текущие значения с диска? Несохранённые изменения будут потеряны."
+
+msgid "Remove rule"
+msgstr "Удалить правило"
+
+msgid "Rename"
+msgstr "Переименовать"
+
+msgid "Rename backup"
+msgstr "Переименовать бэкап"
+
+msgid "Rename backup: {name}"
+msgstr "Переименование бэкапа: {name}"
+
+msgid "Rename first selected"
+msgstr "Переименовать первый выбранный"
+
+msgid "Rename: {name}"
+msgstr "Переименование: {name}"
+
+msgid "Renamed"
+msgstr "Переименовано"
+
+msgid "Renamed to {newName}"
+msgstr "Переименовано в {newName}"
+
+msgid "Restart (graceful)"
+msgstr "Перезапуск (штатный)"
+
+msgid "Restart on crash"
+msgstr "Перезапуск при падении"
+
+msgid "Restarting…"
+msgstr "Перезапуск…"
+
+msgid "Restore"
+msgstr "Восстановить"
+
+msgid "Restore backup \"{zipfile}\"? Existing world folders will be overwritten."
+msgstr "Восстановить бэкап «{zipfile}»? Существующие папки миров будут перезаписаны."
+
+msgid "Root"
+msgstr "Корень"
+
+msgid "Run Velocity console commands"
+msgstr "Выполнить команды консоли Velocity"
+
+msgid "Sat"
+msgstr "Сб"
+
+msgid "Save (Ctrl+S)"
+msgstr "Сохранить (Ctrl+S)"
+
+msgid "Save Changes"
+msgstr "Сохранить изменения"
+
+msgid "Save Config"
+msgstr "Сохранить конфиг"
+
+msgid "Save schedule"
+msgstr "Сохранить расписание"
+
+msgid "Saved"
+msgstr "Сохранено"
+
+msgid "Saved (some settings need a restart)"
+msgstr "Сохранено (некоторые настройки требуют перезапуска)"
+
+msgid "Scale is applied immediately via native webview zoom — no restart needed."
+msgstr "Масштаб применяется сразу через нативный зум вебвью — перезапуск не нужен."
+
+msgid "Scanning for Java…"
+msgstr "Поиск Java…"
+
+msgid "Schedule"
+msgstr "Расписание"
+
+msgid "Search"
+msgstr "Поиск"
+
+msgid "Search Modrinth for datapacks."
+msgstr "Ищите датапаки на Modrinth."
+
+msgid "Search datapacks on Modrinth"
+msgstr "Искать датапаки на Modrinth"
+
+msgid "Search datapacks…"
+msgstr "Искать датапаки…"
+
+msgid "Search mods"
+msgstr "Поиск модов"
+
+msgid "Search plugins"
+msgstr "Поиск плагинов"
+
+msgid "Seed"
+msgstr "Сид"
+
+msgid "Select Proxy"
+msgstr "Выберите прокси"
+
+msgid "Select a {core} loader version first"
+msgstr "Сначала выберите версию загрузчика {core}"
+
+msgid "Send command"
+msgstr "Отправить команду"
+
+msgid "Sent /difficulty {difficulty}"
+msgstr "Отправлено /difficulty {difficulty}"
+
+msgid "Sent /gamerule {rule} {value}"
+msgstr "Отправлено /gamerule {rule} {value}"
+
+msgid "Sent: {cmd}"
+msgstr "Отправлено: {cmd}"
+
+msgid "Server"
+msgstr "Сервер"
+
+msgid "Server \"{name}\" created"
+msgstr "Сервер «{name}» создан"
+
+msgid "Server (RSS)"
+msgstr "Сервер (RSS)"
+
+msgid "Server Console"
+msgstr "Консоль сервера"
+
+msgid "Server Icon & MOTD"
+msgstr "Иконка сервера и MOTD"
+
+msgid "Server Logs"
+msgstr "Логи сервера"
+
+msgid "Server already registered"
+msgstr "Сервер уже зарегистрирован"
+
+msgid "Server icon updated (applies after restart)"
+msgstr "Иконка сервера обновлена (применится после перезапуска)"
+
+msgid "Server is now on {v}"
+msgstr "Сервер теперь на версии {v}"
+
+msgid "Server is offline. Press Start to launch it."
+msgstr "Сервер выключен. Нажмите «Запустить», чтобы включить его."
+
+msgid "Server killed"
+msgstr "Сервер убит"
+
+msgid "Server name"
+msgstr "Имя сервера"
+
+msgid "Server name is required"
+msgstr "Имя сервера обязательно"
+
+msgid "Server not found."
+msgstr "Сервер не найден."
+
+msgid "Server port"
+msgstr "Порт сервера"
+
+msgid "Server process CPU"
+msgstr "Процессор сервера"
+
+msgid "Server process RAM"
+msgstr "Память сервера"
+
+msgid "Server process vs system"
+msgstr "Процессор сервера и системы"
+
+msgid "Server process vs system RAM"
+msgstr "Память сервера и системы"
+
+msgid "Server state, uptime and players"
+msgstr "Состояние сервера, аптайм и игроки"
+
+msgid "Set icon"
+msgstr "Задать иконку"
+
+msgid "Showing datapacks compatible with MC {v}."
+msgstr "Показаны датапаки, совместимые с MC {v}."
+
+msgid "Showing last {n} lines"
+msgstr "Показаны последние {n} строк"
+
+msgid "Simulation distance"
+msgstr "Дальность симуляции"
+
+msgid "Size"
+msgstr "Размер"
+
+msgid "Spawn animals"
+msgstr "Спавн животных"
+
+msgid "Spawn monsters"
+msgstr "Спавн мобов"
+
+msgid "Spawn protection"
+msgstr "Защита спавна"
+
+msgid "Start the server"
+msgstr "Запустить сервер"
+
+msgid "Start with the app"
+msgstr "Запускать вместе с приложением"
+
+msgid "Start, restart and schedule without touching the app"
+msgstr "Запуск, перезапуск и расписание без вашего участия"
+
+msgid "Status"
+msgstr "Статус"
+
+msgid "Stop the server"
+msgstr "Остановить сервер"
+
+msgid "Stop the server before switching versions."
+msgstr "Остановите сервер перед сменой версии."
+
+msgid "Stop the server first"
+msgstr "Сначала остановите сервер"
+
+msgid "Strikethrough"
+msgstr "Зачёркнутый"
+
+msgid "Sun"
+msgstr "Вс"
+
+msgid "Switch the core to another Minecraft version"
+msgstr "Сменить ядро на другую версию Minecraft"
+
+msgid "Sync chunk writes"
+msgstr "Синхронная запись чанков"
+
+msgid "System"
+msgstr "Система"
+
+msgid "The server will be moved from {from} to {to}. Make a backup first — a rollback is not guaranteed."
+msgstr "Сервер будет переведён с {from} на {to}. Сначала сделайте резервную копию — откат не гарантирован."
+
+msgid "The top entry is the latest recommended build."
+msgstr "Верхняя запись — последняя рекомендуемая сборка."
+
+msgid "The world and configs are kept — only the server jar is replaced."
+msgstr "Мир и конфиги сохранятся — заменяется только jar сервера."
+
+msgid "These flags are appended to the launch command."
+msgstr "Эти флаги добавляются к команде запуска."
+
+msgid "This file is not a supported image."
+msgstr "Этот файл не является поддерживаемым изображением."
+
+msgid "This looks like a binary file — can't edit as text"
+msgstr "Похоже на бинарный файл — нельзя редактировать как текст"
+
+msgid "Thu"
+msgstr "Чт"
+
+msgid "Toggle maximize"
+msgstr "Переключить разворот"
+
+msgid "Toggle order"
+msgstr "Изменить порядок"
+
+msgid "Toggle preview"
+msgstr "Показать/скрыть превью"
+
+msgid "Tue"
+msgstr "Вт"
+
+msgid "Tuning applied when the server starts"
+msgstr "Настройки, применяемые при запуске сервера"
+
+msgid "Type a server command and press Enter…"
+msgstr "Введите команду сервера и нажмите Enter…"
+
+msgid "Typed versions override the dropdown. The core must provide a build for it."
+msgstr "Введённые версии перекрывают выпадающий список. Ядро должно предоставлять для неё сборку."
+
+msgid "Unavailable"
+msgstr "Недоступно"
+
+msgid "Underline"
+msgstr "Подчёркнутый"
+
+msgid "Undo (Ctrl+Z)"
+msgstr "Отменить (Ctrl+Z)"
+
+msgid "Unzip"
+msgstr "Распаковать"
+
+msgid "Up {dur}"
+msgstr "В сети {dur}"
+
+msgid "Update failed: {e}"
+msgstr "Ошибка обновления: {e}"
+
+msgid "Update from Modrinth"
+msgstr "Обновить с Modrinth"
+
+msgid "Updated to {filename}"
+msgstr "Обновлено до {filename}"
+
+msgid "Upload"
+msgstr "Загрузить"
+
+msgid "Upload files into this folder"
+msgstr "Загрузить файлы в эту папку"
+
+msgid "Uploaded {n} file(s)"
+msgstr "Загружено: {n}"
+
+msgid "Used vs heap limit, then system RAM"
+msgstr "Используется к лимиту heap, затем системная RAM"
+
+msgid "Used when creating a new server"
+msgstr "Используется при создании нового сервера"
+
+msgid "Username"
+msgstr "Имя игрока"
+
+msgid "Username or IP"
+msgstr "Имя игрока или IP"
+
+msgid "Uses the native notification daemon of your system."
+msgstr "Использует системные уведомления вашей ОС."
+
+msgid "Velocity config saved"
+msgstr "Конфиг Velocity сохранён"
+
+msgid "Velocity modern hint"
+msgstr "Используйте проброс <code class=\"text-brand-300\">modern</code> с Velocity на каждом бэкенд-сервере для защищённой передачи данных игрока."
+
+msgid "Velocity proxies have their own versioning — the version selected above is used directly."
+msgstr "Прокси Velocity имеют собственную нумерацию версий — выбранная выше версия используется напрямую."
+
+msgid "Velocity version"
+msgstr "Версия Velocity"
+
+msgid "Version"
+msgstr "Версия"
+
+msgid "View distance (chunks)"
+msgstr "Дальность прорисовки (чанки)"
+
+msgid "Wed"
+msgstr "Ср"
+
+msgid "Where all server folders live"
+msgstr "Где хранятся папки серверов"
+
+msgid "Where the proxy listens"
+msgstr "Адрес, где слушает прокси"
+
+msgid "Where to hear about server events"
+msgstr "Куда присылать сообщения о событиях сервера"
+
+msgid "White"
+msgstr "Белый"
+
+msgid "Whitelist"
+msgstr "Белый список"
+
+msgid "Whitelist is disabled"
+msgstr "Белый список выключен"
+
+msgid "Whitelist is empty."
+msgstr "Белый список пуст."
+
+msgid "Whitelist is enabled"
+msgstr "Белый список включён"
+
+msgid "World config"
+msgstr "Конфиг мира"
+
+msgid "Worlds"
+msgstr "Миры"
+
+msgid "Worlds are detected by {code} / region folders inside the server directory."
+msgstr "Миры определяются по {code} / папкам регионов в каталоге сервера."
+
+msgid "Yellow"
+msgstr "Жёлтый"
+
+msgid "Zip"
+msgstr "Создать"
+
+msgid "Zip…"
+msgstr "Zip…"
+
+msgid "Zoom level, color palette and tray behaviour"
+msgstr "Масштаб, цветовая палитра и поведение в трее"
+
+msgid "any"
+msgstr "любая"
+
+msgid "applies to all worlds of this server"
+msgstr "применяется ко всем мирам этого сервера"
+
+msgid "backup ready"
+msgstr "бэкап готов"
+
+msgid "build {build}"
+msgstr "сборка {build}"
+
+msgid "changes apply via the server console"
+msgstr "изменения применяются через консоль сервера"
+
+msgid "clipboard items"
+msgstr "{n} элемент(ов) в буфере ({mode}) — вставьте в текущую папку"
+
+msgid "compatible"
+msgstr "совместим"
+
+msgid "deop"
+msgstr "deop"
+
+msgid "e.g. 1.20.6-pre3"
+msgstr "напр. 1.20.6-pre3"
+
+msgid "e.g. velocity kick Alice Too slow!"
+msgstr "напр. velocity kick Alice Too slow!"
+
+msgid "edit + Apply sends /gamerule (server must be running)"
+msgstr "правка + «Применить» отправляет /gamerule (сервер должен быть запущен)"
+
+msgid "editor status"
+msgstr "{path} · {n} строк · изменено {m}"
+
+msgid "extracting pack…"
+msgstr "распаковка пака…"
+
+msgid "forwarding secret missing"
+msgstr "секрет передачи данных отсутствует"
+
+msgid "item(s)"
+msgstr "элемент(ов)"
+
+msgid "live"
+msgstr "вживую"
+
+msgid "loading"
+msgstr "загрузка"
+
+msgid "loading…"
+msgstr "загрузка…"
+
+msgid "make your own"
+msgstr "создайте свою"
+
+msgid "off"
+msgstr "выкл"
+
+msgid "on"
+msgstr "вкл"
+
+msgid "online"
+msgstr "онлайн"
+
+msgid "pardon"
+msgstr "pardon"
+
+msgid "players online"
+msgstr "в сети"
+
+msgid "recommended"
+msgstr "рекомендуемая"
+
+msgid "remove"
+msgstr "удалить"
+
+msgid "required"
+msgstr "обязателен"
+
+msgid "root"
+msgstr "корень"
+
+msgid "selected"
+msgstr "выбрано"
+
+msgid "server root"
+msgstr "корень сервера"
+
+msgid "server: unsupported"
+msgstr "сервер: не поддерживается"
+
+msgid "unknown / not generated"
+msgstr "неизвестен / не сгенерирован"
+
+msgid "unmodified"
+msgstr "без изменений"
+
+msgid "{a} player bans · {b} IP bans"
+msgstr "{a} банов игроков · {b} банов IP"
+
+msgid "{core} always uses its latest recommended build for the selected Minecraft version — no build picker needed."
+msgstr "{core} всегда использует последнюю рекомендуемую сборку для выбранной версии Minecraft — выбор сборки не нужен."
+
+msgid "{core} loader version"
+msgstr "Версия лоадера {core}"
+
+msgid "{n} online"
+msgstr "{n} онлайн"
+
+msgid "{n} players online"
+msgstr "{n} игроков онлайн"
+
+msgid "{path} · {total} lines total"
+msgstr "{path} · всего {total} строк"
+
+msgid "— applied instantly"
+msgstr "— применяется мгновенно"
+
+msgid "— recommended marked with *"
+msgstr "— рекомендуемая помечена *"
+
+msgid "… or type a custom version"
+msgstr "…или ввести версию вручную"
+
+msgid "… root"
+msgstr "… корень"
+
+msgid "Launch settings"
+msgstr "Настройки запуска"
+
+msgid "Loading launch settings…"
+msgstr "Загрузка настроек запуска…"
+
+msgid "Memory allocation"
+msgstr "Выделение памяти"
+
+msgid "Applied next time the server starts."
+msgstr "Применяется при следующем запуске сервера."
+
+msgid "Auto"
+msgstr "Автоматически"
+
+msgid "Aikar"
+msgstr "Флаги Aikar"
+
+msgid "Vanilla"
+msgstr "Настройка G1GC"
+
+msgid "Auto (Java {0})"
+msgstr "Автоматически (Java {0})"
+
+msgid "Java executable path"
+msgstr "Путь к исполняемому файлу Java"
+
+msgid "Choose Java executable"
+msgstr "Выбрать исполняемый файл Java"
+
+msgid "Resolving Java…"
+msgstr "Поиск Java…"
+
+msgid "Launch command (draft)"
+msgstr "Команда запуска (черновик)"
+
+msgid "Automation changes are saved only when you press Save."
+msgstr "Изменения автоматизации сохраняются только по кнопке «Сохранить»."
+
+msgid "Rule action"
+msgstr "Действие правила"
+
+msgid "Rule day"
+msgstr "День правила"
+
+msgid "Rule hour"
+msgstr "Час правила"
+
+msgid "Rule minute"
+msgstr "Минута правила"
+
+msgid "Monday"
+msgstr "Понедельник"
+
+msgid "Tuesday"
+msgstr "Вторник"
+
+msgid "Wednesday"
+msgstr "Среда"
+
+msgid "Thursday"
+msgstr "Четверг"
+
+msgid "Friday"
+msgstr "Пятница"
+
+msgid "Saturday"
+msgstr "Суббота"
+
+msgid "Sunday"
+msgstr "Воскресенье"
+
+msgid "Available Minecraft versions"
+msgstr "Доступные версии Minecraft"
+
+msgid "Available loader versions"
+msgstr "Доступные версии загрузчика"
+
+msgid "If the catalog is unavailable, enter versions manually."
+msgstr "Если каталог недоступен, введите версии вручную."
+
+msgid " (unknown size)"
+msgstr " (размер неизвестен)"
+
+msgid "RAM requires min ≥128, max ≥256 and max ≥min (up to 1048576 MB)"
+msgstr "Память: минимум ≥128, максимум ≥256 и не меньше минимума (до 1048576 МБ)"
+
+msgid "Unknown JVM preset"
+msgstr "Неизвестный профиль JVM"
+
+msgid "Arguments and Java path must be single-line text"
+msgstr "Аргументы и путь Java не должны содержать переносов строк"
+
+msgid "Schedule requires a day, hour 0–23, minute 0–59 and start/stop"
+msgstr "Укажите день, час 0–23, минуту 0–59 и запуск/остановку"
+
+msgid "Settings changed; reopen Launch"
+msgstr "Настройки изменились; откройте вкладку запуска заново"
+
+msgid "Server configuration is being changed; retry when finished"
+msgstr "Конфигурация сервера изменяется; повторите после завершения"
+
+msgid "Stop the server before changing its version"
+msgstr "Остановите сервер перед сменой версии"
+
+msgid "Wait for server configuration changes before changing the servers directory"
+msgstr "Дождитесь завершения изменения серверов перед сменой каталога"
+
+msgid "Invalid server ID"
+msgstr "Недопустимый идентификатор сервера"
+
+msgid "Invalid server directory"
+msgstr "Недопустимый каталог сервера"
+
+msgid "Invalid version identifier"
+msgstr "Недопустимый идентификатор версии"
+
+msgid "Loader version is required"
+msgstr "Требуется версия загрузчика"
+
+msgid "The server is already on that version"
+msgstr "На сервере уже установлена эта версия"
+
+msgid "Unsafe runtime filename"
+msgstr "Небезопасное имя файла сервера"
+
+msgid "Cannot resolve Java"
+msgstr "Не удалось найти Java"
+
+msgid "Cannot load version catalog"
+msgstr "Не удалось загрузить каталог версий"
+
+msgid "Cannot load loader catalog"
+msgstr "Не удалось загрузить каталог загрузчиков"
+
+msgid "Could not change version"
+msgstr "Не удалось сменить версию"
+
+msgid "Installing loader…"
+msgstr "Установка загрузчика…"
+
+msgid "Current: {0} {1}"
+msgstr "Сейчас: {0} {1}"
+
+msgid "{0} ({1}) → {2} ({3})"
+msgstr "{0} ({1}) → {2} ({3})"
+
+msgid "All server worlds · 0 days disables automatic backup · 0 retention keeps backups forever"
+msgstr "Все миры сервера · 0 дней отключает автобэкапы · 0 дней хранения сохраняет их навсегда"
+
+msgid "Apply {0}"
+msgstr "Применить {0}"
+
+msgid "Apply difficulty"
+msgstr "Применить сложность"
+
+msgid "Backup {0}"
+msgstr "Создать бэкап {0}"
+
+msgid "Backup available"
+msgstr "Есть бэкап"
+
+msgid "Backup interval (days)"
+msgstr "Интервал бэкапа (дней)"
+
+msgid "Backups ({0})"
+msgstr "Бэкапы ({0})"
+
+msgid "Cancel pending work"
+msgstr "Отменить ожидающую операцию"
+
+msgid "Confirm deletion"
+msgstr "Подтвердить удаление"
+
+msgid "Datapack changes require /reload or a server restart to take effect. No automatic reload is sent."
+msgstr "Изменения датапаков вступят в силу после /reload или перезапуска сервера. Автоматический /reload не отправляется."
+
+msgid "Datapack ZIP URL"
+msgstr "Ссылка на ZIP датапака"
+
+msgid "Delete {0}"
+msgstr "Удалить {0}"
+
+msgid "Delete backup {0}"
+msgstr "Удалить бэкап {0}"
+
+msgid "Delete datapack {0}"
+msgstr "Удалить датапак {0}"
+
+msgid "Disable {0}"
+msgstr "Отключить {0}"
+
+msgid "Downloads: {0}"
+msgstr "Скачиваний: {0}"
+
+msgid "Enable {0}"
+msgstr "Включить {0}"
+
+msgid "Explicit target world name"
+msgstr "Явно укажите имя целевого мира"
+
+msgid "Hardcore: {0} · Cheats: {1}"
+msgstr "Хардкор: {0} · Читы: {1}"
+
+msgid "Install {0}"
+msgstr "Установить {0}"
+
+msgid "Install folder"
+msgstr "Установить папку"
+
+msgid "Install ZIP"
+msgstr "Установить ZIP"
+
+msgid "Modrinth datapacks"
+msgstr "Датапаки Modrinth"
+
+msgid "No"
+msgstr "Нет"
+
+msgid "No backup"
+msgstr "Нет бэкапа"
+
+msgid "No worlds found"
+msgstr "Миры не найдены"
+
+msgid "Offline settings are read-only. Apply commands only while running; level.dat is never edited."
+msgstr "Офлайн настройки доступны только для чтения. Команды применяются лишь при работающем сервере; level.dat не изменяется."
+
+msgid "Rename {0}"
+msgstr "Переименовать {0}"
+
+msgid "Restore {0}"
+msgstr "Восстановить {0}"
+
+msgid "Restore backup?"
+msgstr "Восстановить бэкап?"
+
+msgid "Restore into world:"
+msgstr "Восстановить в мир:"
+
+msgid "Restore replaces the chosen world and its separated dimensions, never server files. Stop the server first."
+msgstr "Восстановление заменяет выбранный мир и его отдельные измерения, но не файлы сервера. Сначала остановите сервер."
+
+msgid "Retention (days)"
+msgstr "Хранение (дней)"
+
+msgid "Searching…"
+msgstr "Поиск…"
+
+msgid "Seed: {0}"
+msgstr "Сид: {0}"
+
+msgid "Stop the server before backup, restore or world deletion. Backups use a consistent stopped world."
+msgstr "Перед бэкапом, восстановлением или удалением мира остановите сервер. Бэкап снимается с согласованного остановленного мира."
+
+msgid "This affects only the target captured above. Cancel makes no changes."
+msgstr "Операция затронет только зафиксированную выше цель. Отмена ничего не изменяет."
+
+msgid "World settings"
+msgstr "Настройки мира"
+
+msgid "Yes"
+msgstr "Да"
+
+msgid "Server directory changed; reopen Worlds"
+msgstr "Папка серверов изменилась; откройте Миры заново"
+
+msgid "Worlds are not supported for proxy servers"
+msgstr "Прокси-серверы не поддерживают миры"
+
+msgid "Stop the server before this operation"
+msgstr "Перед этой операцией остановите сервер"
+
+msgid "Stop the server before backup, restore or deletion"
+msgstr "Перед бэкапом, восстановлением или удалением остановите сервер"
+
+msgid "Choose an existing target world explicitly"
+msgstr "Явно выберите существующий целевой мир"
+
+msgid "World commands require a running server"
+msgstr "Команды мира требуют работающий сервер"
+
+msgid "Operation cancelled"
+msgstr "Операция отменена"
+
+msgid "Settings are busy; retry"
+msgstr "Настройки заняты; повторите попытку"
+
+msgid "Backup days must be an integer"
+msgstr "Количество дней должно быть целым числом"
+
+msgid "Backup days must be nonnegative and fit in seconds"
+msgstr "Дни должны быть неотрицательными и не вызывать переполнение секунд"
+
+msgid "A datapack with that name already exists in the destination"
+msgstr "В целевой папке уже есть датапак с таким именем"
+
+msgid "Datapack URL must name a .zip file"
+msgstr "Ссылка датапака должна указывать на файл .zip"
+
+msgid "Download exceeds size limit"
+msgstr "Скачиваемый файл превышает допустимый размер"
+
+msgid "Ambiguous or unrecognized world archive layout"
+msgstr "Неоднозначная или неизвестная структура архива мира"
+
+msgid "Archive exceeds extraction limit"
+msgstr "Архив превышает допустимый объём распаковки"
+
+msgid "Datapack ZIP must contain pack.mcmeta at its root"
+msgstr "В корне ZIP датапака должен находиться pack.mcmeta"
+
+msgid "Unknown"
+msgstr "Неизвестно"
+
+msgid "Disabled"
+msgstr "Отключено"
+
+msgid "World/datapack ZIP supports only Stored or Deflated compression"
+msgstr "ZIP мира или датапака поддерживает только сжатие Stored или Deflated"
+
+msgid "New Velocity proxy"
+msgstr "Новый прокси Velocity"
+
+msgid "New Minecraft server"
+msgstr "Новый сервер Minecraft"
+
+msgid "Custom version"
+msgstr "Своя версия"
+
+msgid "Enter an exact version"
+msgstr "Введите точную версию"
+
+msgid "Available versions"
+msgstr "Доступные версии"
+
+msgid "Offline: enter a custom version, or explicitly load the catalog. First entry is latest/recommended."
+msgstr "Без сети: введите свою версию или загрузите каталог вручную. Первая версия — последняя/рекомендуемая."
+
+msgid "Custom loader version"
+msgstr "Своя версия загрузчика"
+
+msgid "Available loaders"
+msgstr "Доступные загрузчики"
+
+msgid "Load loaders"
+msgstr "Загрузить загрузчики"
+
+msgid "Java major"
+msgstr "Версия Java"
+
+msgid "Detected Java majors"
+msgstr "Найденные версии Java"
+
+msgid "Discovering Java…"
+msgstr "Поиск Java…"
+
+msgid "No Java detected. Enter a major manually; installers require a matching local Java."
+msgstr "Java не найдена. Укажите версию вручную; установщикам нужна соответствующая локальная Java."
+
+msgid "Cancelling… waiting for active installer to finish safely"
+msgstr "Отмена… ожидается безопасное завершение установщика"
+
+msgid "I accept the Minecraft EULA (minecraft.net/eula)"
+msgstr "Я принимаю лицензию Minecraft EULA (minecraft.net/eula)"
+
+msgid "Create server"
+msgstr "Создать сервер"
+
+msgid "Cancel job"
+msgstr "Отменить операцию"
+
+msgid "Import modpack"
+msgstr "Импорт сборки"
+
+msgid "Modrinth .mrpack or CurseForge .zip — Choose a file or enter its full path. Native drag-and-drop is unavailable."
+msgstr "Modrinth .mrpack или CurseForge .zip — выберите файл или введите полный путь. Перетаскивание файлов недоступно."
+
+msgid "Pack path"
+msgstr "Путь к сборке"
+
+msgid "Choose file"
+msgstr "Выбрать файл"
+
+msgid "Inspecting…"
+msgstr "Проверка…"
+
+msgid "Inspect offline"
+msgstr "Проверить без сети"
+
+msgid "Server name (optional; defaults to pack name)"
+msgstr "Имя сервера (необязательно; по умолчанию — имя сборки)"
+
+msgid "Inspect is offline. Install resolves the trusted server core and may download required files. Pack scripts are never executed."
+msgstr "Проверка работает без сети. Установка получает доверенное ядро и необходимые файлы. Скрипты сборки никогда не запускаются."
+
+msgid "Export .mrpack"
+msgstr "Экспорт .mrpack"
+
+msgid "Artifacts only — not a world/configuration backup"
+msgstr "Только моды/плагины — без миров и конфигурации"
+
+msgid "Cancelling…"
+msgstr "Отмена…"
+
+msgid "You must accept the Minecraft EULA first"
+msgstr "Сначала примите лицензию Minecraft EULA"
+
+msgid "Server name requires 1–128 characters without control characters"
+msgstr "Имя сервера: 1–128 символов без управляющих знаков"
+
+msgid "Java major must be between 8 and 99"
+msgstr "Версия Java должна быть от 8 до 99"
+
+msgid "Unknown server core"
+msgstr "Неизвестное ядро сервера"
+
+msgid "Java and RAM must be integers"
+msgstr "Версия Java и объём RAM должны быть целыми числами"
+
+msgid "Import supports Java 21, 17 or 8"
+msgstr "Импорт поддерживает Java 21, 17 и 8"
+
+msgid "Enter an exact Minecraft version before loading loaders"
+msgstr "Перед загрузкой загрузчиков введите точную версию Minecraft"
+
+msgid "Catalog unavailable. Enter an exact custom version."
+msgstr "Каталог недоступен. Введите точную версию вручную."
+
+msgid "Job cancelled"
+msgstr "Операция отменена"
+
+msgid "Preparing…"
+msgstr "Подготовка…"
+
+msgid "Exporting artifacts…"
+msgstr "Экспорт модов/плагинов…"
+
+msgid "Pack file not found"
+msgstr "Файл сборки не найден"
+
+msgid "Pack must be a regular file, at most 4 GiB"
+msgstr "Сборка должна быть обычным файлом размером не более 4 ГиБ"
+
+msgid "Unsafe archive path"
+msgstr "Небезопасный путь в архиве"
+
+msgid "Pack cannot replace manager metadata or server runtime"
+msgstr "Сборка не может заменять метаданные менеджера и файлы запуска сервера"
+
+msgid "Invalid ZIP or archive metadata exceeds limits"
+msgstr "Повреждённый ZIP или превышен лимит метаданных архива"
+
+msgid "Invalid ZIP entry"
+msgstr "Повреждённый элемент ZIP"
+
+msgid "Invalid or truncated pack file"
+msgstr "Повреждённый или неполный файл сборки"
+
+msgid "Duplicate or case-colliding ZIP entry"
+msgstr "Повторяющийся путь ZIP или различие только регистром"
+
+msgid "ZIP links and special files are forbidden"
+msgstr "Ссылки и специальные файлы в ZIP запрещены"
+
+msgid "Unsupported ZIP compression"
+msgstr "Неподдерживаемое сжатие ZIP"
+
+msgid "ZIP file/directory collision"
+msgstr "Конфликт файла и папки в ZIP"
+
+msgid "Pack manifest exceeds 2 MiB limit"
+msgstr "Манифест сборки превышает лимит 2 МиБ"
+
+msgid "Invalid manifest entry"
+msgstr "Повреждённый манифест"
+
+msgid "Invalid Modrinth pack manifest"
+msgstr "Некорректный манифест Modrinth"
+
+msgid "Invalid CurseForge pack manifest"
+msgstr "Некорректный манифест CurseForge"
+
+msgid "Unrecognized pack: expected modrinth.index.json or manifest.json"
+msgstr "Неизвестная сборка: требуется modrinth.index.json или manifest.json"
+
+msgid "Unsupported Modrinth pack format/game"
+msgstr "Неподдерживаемый формат или игра в сборке Modrinth"
+
+msgid "Pack does not declare Minecraft version"
+msgstr "В сборке не указана версия Minecraft"
+
+msgid "Minecraft dependency must be an exact version"
+msgstr "В зависимости Minecraft должна быть указана точная версия"
+
+msgid "Unsupported loader version constraint; choose an exact version"
+msgstr "Неподдерживаемое ограничение версии загрузчика; укажите точную версию"
+
+msgid "Unsupported pack loader"
+msgstr "Неподдерживаемый загрузчик сборки"
+
+msgid "Ambiguous primary pack loader"
+msgstr "Невозможно однозначно выбрать основной загрузчик сборки"
+
+msgid "Required pack file has no embedded copy or download URL"
+msgstr "Обязательный файл сборки отсутствует в архиве и не имеет ссылки для скачивания"
+
+msgid "Pack file checksum mismatch"
+msgstr "Контрольная сумма файла сборки не совпадает"
+
+msgid "Pack file size mismatch"
+msgstr "Размер файла сборки не совпадает с указанным"
+
+msgid "Invalid pack checksum"
+msgstr "Некорректная контрольная сумма сборки"
+
+msgid "Required pack file has no SHA1/SHA512 checksum"
+msgstr "У обязательного файла сборки нет контрольной суммы SHA1/SHA512"
+
+msgid "Artifacts only: worlds, configuration and secrets are not included"
+msgstr "Только моды/плагины: миры, конфигурация и секреты не включены"
+
+msgid "Skipped optional pack artifact: missing, corrupt or unavailable"
+msgstr "Необязательный файл пропущен: отсутствует, повреждён или недоступен"
+
+msgid "Skipped optional CurseForge file: unavailable/key missing"
+msgstr "Необязательный файл CurseForge пропущен: недоступен или отсутствует API-ключ"
+
+msgid "CurseForge files require an API key; restricted downloads are not bypassed"
+msgstr "Для файлов CurseForge нужен API-ключ; ограничения скачивания не обходятся"
+
+msgid "inspecting-pack"
+msgstr "Проверка сборки"
+
+msgid "extracting-pack"
+msgstr "Распаковка сборки"
+
+msgid "resolving-core"
+msgstr "Поиск ядра"
+
+msgid "downloading-core"
+msgstr "Скачивание ядра"
+
+msgid "installing-loader"
+msgstr "Установка загрузчика"
+
+msgid "installing-pack-files"
+msgstr "Установка файлов сборки"
+
+msgid "publishing"
+msgstr "Публикация сервера"
+
+msgid "Running server: export fails if an artifact changes; stop it for a consistent snapshot"
+msgstr "Сервер запущен: при изменении файла экспорт прервётся; для согласованной копии остановите сервер"
+
+msgid "Clear result"
+msgstr "Очистить результат"
+
+msgid "Settings changed; reopen the form"
+msgstr "Настройки изменились; откройте форму заново"
+
+msgid "CurseForge download is restricted or unavailable"
+msgstr "Скачивание CurseForge ограничено или недоступно"
+
+msgid "CurseForge returned a different file ID"
+msgstr "CurseForge вернул другой идентификатор файла"
+
+msgid "Pack must be an ordinary ZIP archive, not a self-extracting executable"
+msgstr "Требуется обычный ZIP-архив, а не самораспаковывающийся исполняемый файл"
+
+msgid "Too many planned pack targets (limit 20000)"
+msgstr "Слишком много целевых файлов сборки (лимит 20000)"
+
+msgid "Conflicting pack file size declarations"
+msgstr "В описаниях сборки указаны разные размеры одного файла"
+
+msgid "Conflicting pack checksum declarations"
+msgstr "В описаниях сборки указаны разные контрольные суммы одного файла"
+
+msgid "Duplicate mcsm artifact"
+msgstr "Повторяющийся файл в расширении mcsm"
+
+msgid "Case-colliding mcsm artifact target"
+msgstr "Целевой путь mcsm отличается только регистром"
+
+msgid "Missing mcsm artifact target"
+msgstr "Отсутствует целевой файл, объявленный в расширении mcsm"
+
+msgid "Invalid mcsm artifact server environment"
+msgstr "Некорректная обязательность серверного файла в расширении mcsm"
+
+msgid "Pack exceeds read byte budget"
+msgstr "Сборка превышает допустимый объём чтения"
+
+msgid "Cannot read pack snapshot or manifest"
+msgstr "Не удалось прочитать снимок сборки или манифест"
+
+msgid "Test notification"
+msgstr "Проверка уведомлений"
+
+msgid "Uses saved notification preferences"
+msgstr "Используются сохранённые настройки уведомлений"
+
+msgid "Shutting down…"
+msgstr "Завершение работы…"
+
+msgid "Waiting for active operations to finish safely."
+msgstr "Ожидание безопасного завершения активных операций."
+
+msgid "Stopping servers…"
+msgstr "Остановка серверов…"
+
+msgid "The window will close after cleanup. Installers may take up to 15 minutes."
+msgstr "Окно закроется после очистки. Установка может занять до 15 минут."

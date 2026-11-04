@@ -1,0 +1,72 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionButton } from "widgets.slint";
+import { ThemedLineEdit, ThemedCheckBox, ThemedComboBox } from "themed-widgets.slint";
+import { WizardModel } from "provision-models.slint";
+export component WizardScreen inherits Rectangle {
+    background: Theme.surface0;
+    private property <bool> editable: WizardModel.ready && !WizardModel.busy;
+    VerticalLayout { padding: 24px; spacing: 12px;
+        HorizontalLayout { spacing: 16px;
+            back := ActionButton { label: @tr("Back to Servers"); min-width: 180px; enabled: !WizardModel.busy; clicked => { WizardModel.back(); } }
+            Text { text: WizardModel.core == "velocity" ? @tr("New Velocity proxy") : @tr("New Minecraft server"); font-size: 22px; color: Theme.fg; vertical-alignment: center; }
+        }
+        body := ScrollView { vertical-stretch: 1; content-width: self.width;
+            VerticalLayout { spacing: 10px; padding-right: 18px;
+                Text { text: @tr("Server name"); color: Theme.fg; }
+                name := ThemedLineEdit { text <=> WizardModel.name; enabled: root.editable; accessible-label: @tr("Server name"); }
+                HorizontalLayout { spacing: 16px;
+                    VerticalLayout { spacing: 6px;
+                        Text { text: @tr("Core"); color: Theme.fg; }
+                        core := ThemedComboBox { model: ["velocity","paper","purpur","spigot","bukkit","vanilla","fabric","quilt","forge","neoforge"]; current-value: WizardModel.core; enabled: root.editable; accessible-label: @tr("Core"); selected(value) => { WizardModel.core-edited(value); } }
+                    }
+                    VerticalLayout { spacing: 6px;
+                        Text { text: WizardModel.core == "velocity" ? @tr("Velocity version") : @tr("Minecraft version"); color: Theme.fg; }
+                        version := ThemedLineEdit { text: WizardModel.mc-version; enabled: root.editable; accessible-label: @tr("Custom version"); placeholder-text: @tr("Enter an exact version"); edited(value) => { WizardModel.version-edited(value); } }
+                    }
+                }
+                HorizontalLayout { spacing: 12px;
+                    load-versions := ActionButton { label: WizardModel.loading-versions ? @tr("Loading…") : @tr("Load versions"); min-width: 190px; enabled: root.editable && !WizardModel.loading-versions; clicked => { WizardModel.load-versions(); } }
+                    version-choice := ThemedComboBox { model: WizardModel.versions; current-value: WizardModel.mc-version; enabled: root.editable; accessible-label: @tr("Available versions"); selected(value) => { WizardModel.version-edited(value); } }
+                    if WizardModel.core == "vanilla" || WizardModel.core == "fabric" || WizardModel.core == "quilt" : snapshots := ThemedCheckBox { text: @tr("Include snapshots"); checked: WizardModel.include-snapshots; enabled: root.editable; toggled => { WizardModel.snapshots-edited(self.checked); } }
+                }
+                Text { text: @tr("Offline: enter a custom version, or explicitly load the catalog. First entry is latest/recommended."); color: Theme.fg-dim; wrap: word-wrap; }
+                if WizardModel.core == "fabric" || WizardModel.core == "quilt" || WizardModel.core == "forge" || WizardModel.core == "neoforge" : VerticalLayout { spacing: 8px;
+                    Text { text: @tr("Loader version"); color: Theme.fg; }
+                    HorizontalLayout { spacing: 12px;
+                        loader := ThemedLineEdit { text: WizardModel.loader-version; enabled: root.editable; accessible-label: @tr("Custom loader version"); edited(value) => { WizardModel.loader-edited(value); } }
+                        loader-choice := ThemedComboBox { model: WizardModel.loaders; current-value: WizardModel.loader-version; enabled: root.editable; accessible-label: @tr("Available loaders"); selected(value) => { WizardModel.loader-edited(value); } }
+                        load-loaders := ActionButton { label: WizardModel.loading-loaders ? @tr("Loading…") : @tr("Load loaders"); min-width: 180px; enabled: root.editable && !WizardModel.loading-loaders; clicked => { WizardModel.load-loaders(); } }
+                    }
+                }
+                HorizontalLayout { spacing: 12px;
+                    VerticalLayout { spacing: 6px;
+                        Text { text: @tr("Java major"); color: Theme.fg; }
+                        java := ThemedLineEdit { text: WizardModel.java-major; enabled: root.editable; accessible-label: @tr("Java major"); edited(value) => { WizardModel.java-edited(value); } }
+                    }
+                    VerticalLayout { spacing: 6px;
+                        Text { text: @tr("Detected Java majors"); color: Theme.fg; }
+                        java-choice := ThemedComboBox { model: WizardModel.javas; current-value: WizardModel.java-major; enabled: root.editable; accessible-label: @tr("Detected Java majors"); selected(value) => { WizardModel.java-edited(value); } }
+                    }
+                    VerticalLayout { spacing: 6px;
+                        Text { text: @tr("Minimum RAM (MB)"); color: Theme.fg; }
+                        min-ram := ThemedLineEdit { text <=> WizardModel.min-ram; enabled: root.editable; accessible-label: @tr("Minimum RAM (MB)"); }
+                    }
+                    VerticalLayout { spacing: 6px;
+                        Text { text: @tr("Maximum RAM (MB)"); color: Theme.fg; }
+                        max-ram := ThemedLineEdit { text <=> WizardModel.max-ram; enabled: root.editable; accessible-label: @tr("Maximum RAM (MB)"); }
+                    }
+                }
+                if WizardModel.loading-java || WizardModel.javas.length == 0 : Text { text: WizardModel.loading-java ? @tr("Discovering Java…") : @tr("No Java detected. Enter a major manually; installers require a matching local Java."); color: Theme.fg-dim; wrap: word-wrap; }
+            }
+        }
+        if WizardModel.error != "" : error := Text { text: WizardModel.error; color: #f38ba8; wrap: word-wrap; max-height: 60px; overflow: elide; accessible-label: self.text; }
+        if WizardModel.busy : progress := Text { text: WizardModel.cancelling ? @tr("Cancelling… waiting for active installer to finish safely") : WizardModel.stage + (WizardModel.indeterminate ? " …" : " · \{WizardModel.percent}%"); color: Theme.fg; wrap: word-wrap; }
+        eula := ThemedCheckBox { text: @tr("I accept the Minecraft EULA (minecraft.net/eula)"); checked <=> WizardModel.accept-eula; enabled: root.editable; }
+        HorizontalLayout { spacing: 12px;
+            submit := ActionButton { label: @tr("Create server"); min-width: 200px; accent: true; enabled: root.editable; clicked => { WizardModel.submit(); } }
+            if WizardModel.busy : cancel := ActionButton { label: @tr("Cancel job"); min-width: 180px; enabled: !WizardModel.cancelling; clicked => { WizardModel.cancel-job(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}

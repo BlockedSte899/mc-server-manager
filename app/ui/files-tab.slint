@@ -1,0 +1,115 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { FilesModel, FileItem, EditorModel, ImageViewerModel } from "files-model.slint";
+import { ActionButton } from "widgets.slint";
+import { ThemedLineEdit, ThemedCheckBox } from "themed-widgets.slint";
+
+component FileRow inherits Rectangle {
+    in property <FileItem> entry;
+    in property <bool> grid;
+    in property <bool> enabled;
+    private property <bool> additive;
+    background: root.entry.selected ? Theme.surface3 : Theme.surface1;
+    border-width: 1px; border-color: root.entry.selected ? Theme.accent : Theme.edge; border-radius: 6px;
+    accessible-role: button; accessible-label: @tr("Select {0}", root.entry.name); accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { FilesModel.select(root.entry.name, false); } }
+    area := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => { if event.kind == PointerEventKind.down { root.additive = event.modifiers.control || event.modifiers.meta; } }
+        clicked => { focus.focus(); FilesModel.select(root.entry.name, root.additive); }
+        double-clicked => { FilesModel.open-entry(root.entry.name); }
+    }
+    focus := FocusScope { width: 0px; height: 0px; enabled: root.enabled; key-pressed(event) => {
+        if event.text == " " { FilesModel.select(root.entry.name, event.modifiers.control || event.modifiers.meta); return accept; }
+        if event.text == Key.Return { FilesModel.open-entry(root.entry.name); return accept; } reject
+    } }
+    HorizontalLayout {
+        padding: 8px; spacing: 8px;
+        check := ThemedCheckBox { width: 24px; text: ""; accessible-label: @tr("Toggle {0}", root.entry.name); checked: root.entry.selected; enabled: root.enabled; toggled => { FilesModel.select(root.entry.name,true); } }
+        VerticalLayout {
+            Text { text: (root.entry.is-dir ? "▣ " : "▤ ") + root.entry.name; color: Theme.fg; overflow: elide; vertical-alignment: center; }
+            if root.grid : Text { text: root.entry.size-text; color: Theme.fg-dim; font-size: 11px; }
+        }
+        if !root.grid : Text { width: 90px; text: root.entry.size-text; color: Theme.fg-dim; vertical-alignment: center; font-size: 12px; }
+        if !root.grid : Text { width: 180px; text: root.entry.modified; color: Theme.fg-dim; overflow: elide; vertical-alignment: center; font-size: 11px; }
+        open-entry := ActionButton { min-width: 54px; max-width: 54px; label: @tr("Open"); accessible-label: @tr("Open {0}", root.entry.name); enabled: root.enabled; clicked => { FilesModel.open-entry(root.entry.name); } }
+    }
+}
+export component FilesTab inherits Rectangle {
+    private property <bool> available: FilesModel.ready && !FilesModel.loading && !FilesModel.busy && !FilesModel.picking && FilesModel.dialog == "" && !EditorModel.open && !ImageViewerModel.open;
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout { height: 34px; spacing: 6px;
+            root-path := ActionButton { min-width: 70px; label: @tr("Root"); enabled: root.available; clicked => { FilesModel.navigate(""); } }
+            up := ActionButton { min-width: 70px; label: @tr("Up"); enabled: root.available && FilesModel.path != ""; clicked => { FilesModel.up(); } }
+            // Full path remains selectable/readable when deep breadcrumbs scroll.
+            path := Text { text: "/" + FilesModel.path; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-role: text; accessible-label: self.text; }
+            refresh := ActionButton { label: @tr("Refresh"); enabled: root.available || (!FilesModel.ready && !FilesModel.loading && !FilesModel.busy && FilesModel.server-id != ""); clicked => { FilesModel.refresh(); } }
+            open-folder := ActionButton { label: @tr("Open folder"); enabled: root.available; clicked => { FilesModel.open-folder(); } }
+        }
+        if FilesModel.breadcrumbs.length > 0 : Rectangle { height: 34px;
+            Flickable { width: 100%; height: 100%; content-height: 34px; content-width: crumbs.preferred-width;
+                crumbs := HorizontalLayout { spacing: 4px; for c in FilesModel.breadcrumbs : ActionButton { label: c.name; enabled: root.available; clicked => { FilesModel.navigate(c.path); } } }
+            }
+        }
+        HorizontalLayout { height: 34px; spacing: 6px;
+            new-file := ActionButton { label: @tr("New file"); enabled: root.available; clicked => { FilesModel.new-file(); } }
+            new-folder := ActionButton { label: @tr("New folder"); enabled: root.available; clicked => { FilesModel.new-folder(); } }
+            rename := ActionButton { label: @tr("Rename"); enabled: root.available && FilesModel.selected-count > 0; clicked => { FilesModel.rename(); } }
+            delete := ActionButton { label: @tr("Delete"); enabled: root.available && FilesModel.selected-count > 0; clicked => { FilesModel.delete(); } }
+            upload := ActionButton { label: @tr("Upload"); enabled: root.available; clicked => { FilesModel.upload(); } }
+            zip := ActionButton { label: @tr("Zip"); enabled: root.available && FilesModel.entries.length > 0; clicked => { FilesModel.zip(); } }
+            unzip := ActionButton { label: @tr("Unzip"); enabled: root.available && FilesModel.can-unzip; clicked => { FilesModel.unzip(); } }
+        }
+        HorizontalLayout { height: 34px; spacing: 6px;
+            select-all := ActionButton { label: @tr("Select all"); enabled: root.available && FilesModel.entries.length > 0; clicked => { FilesModel.select-all(); } }
+            copy := ActionButton { min-width: 70px; label: @tr("Copy"); enabled: root.available && FilesModel.selected-count > 0; clicked => { FilesModel.copy(); } }
+            cut := ActionButton { min-width: 70px; label: @tr("Cut"); enabled: root.available && FilesModel.selected-count > 0; clicked => { FilesModel.cut(); } }
+            paste := ActionButton { min-width: 70px; label: @tr("Paste"); enabled: root.available && FilesModel.clipboard-count > 0; clicked => { FilesModel.paste(); } }
+            clear-clipboard := ActionButton { label: @tr("Clear clipboard"); enabled: root.available && FilesModel.clipboard-count > 0; clicked => { FilesModel.clear-clipboard(); } }
+            Text { text: @tr("{0} selected", FilesModel.selected-count); color: Theme.fg-dim; vertical-alignment: center; }
+            Text { text: FilesModel.clipboard-count == 0 ? "" : (FilesModel.clipboard-mode == "cut" ? @tr("Cut: {0}",FilesModel.clipboard-count) : @tr("Copied: {0}",FilesModel.clipboard-count)); color: Theme.accent; vertical-alignment: center; }
+        }
+        HorizontalLayout { height: 34px; spacing: 6px;
+            sort-name := ActionButton { min-width: 80px; label: @tr("Name"); accent: FilesModel.sort-key == "name"; enabled: root.available; clicked => { FilesModel.sort("name"); } }
+            sort-size := ActionButton { min-width: 80px; label: @tr("Size"); accent: FilesModel.sort-key == "size"; enabled: root.available; clicked => { FilesModel.sort("size"); } }
+            sort-modified := ActionButton { label: @tr("Modified"); accent: FilesModel.sort-key == "modified"; enabled: root.available; clicked => { FilesModel.sort("modified"); } }
+            sort-direction := ActionButton { label: FilesModel.sort-desc ? @tr("Descending") : @tr("Ascending"); enabled: root.available; clicked => { FilesModel.toggle-sort(); } }
+            Rectangle { horizontal-stretch: 1; }
+            list := ActionButton { min-width: 70px; label: @tr("List"); accent: FilesModel.view == "list"; enabled: root.available; clicked => { FilesModel.set-view("list"); } }
+            grid := ActionButton { min-width: 70px; label: @tr("Grid"); accent: FilesModel.view == "grid"; enabled: root.available; clicked => { FilesModel.set-view("grid"); } }
+        }
+        if FilesModel.loading || FilesModel.busy || FilesModel.picking : Text { text: FilesModel.picking ? @tr("Choose files…") : FilesModel.busy ? @tr("Working…") : @tr("Loading…"); color: Theme.fg-dim; }
+        if FilesModel.error != "" : Text { text: FilesModel.error; color: #f38ba8; wrap: word-wrap; max-height: 60px; overflow: elide; }
+        if FilesModel.dragging : Text { text: @tr("Drop files to upload"); color: Theme.accent; }
+        if FilesModel.ready && !FilesModel.loading && FilesModel.entries.length == 0 : Text { text: @tr("This folder is empty"); color: Theme.fg-dim; }
+        if FilesModel.ready && !FilesModel.loading : scroll := ScrollView {
+            if FilesModel.view == "list" : VerticalLayout { spacing: 4px; for entry in FilesModel.entries : row := FileRow { height: 48px; entry: entry; enabled: root.available; } }
+            if FilesModel.view == "grid" : Rectangle {
+                private property <int> columns: max(1, floor(self.width / 260px));
+                height: ceil(FilesModel.entries.length / self.columns) * 92px;
+                for entry[i] in FilesModel.entries : grid-row := FileRow { x: mod(i,parent.columns) * (parent.width / parent.columns); y: floor(i / parent.columns) * 92px; width: parent.width / parent.columns - 6px; height: 86px; grid: true; entry: entry; enabled: root.available; }
+            }
+        }
+    }
+}
+// Rendered at ServerScreen level, covering header/tab navigation as well.
+export component FileOperationDialog inherits Rectangle {
+    background: #0009;
+    TouchArea { }
+    Rectangle {
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        width: min(520px,parent.width - 48px); height: 260px;
+        background: Theme.surface1; border-radius: 10px; border-width: 1px; border-color: Theme.edge;
+        VerticalLayout { padding: 22px; spacing: 12px;
+            Text { text: FilesModel.dialog == "delete" ? @tr("Delete selected files?") : FilesModel.dialog == "rename" ? @tr("Rename") : FilesModel.dialog == "zip" ? @tr("Create archive") : FilesModel.dialog == "new-folder" ? @tr("New folder") : @tr("New file"); color: Theme.fg; font-size: 20px; }
+            if FilesModel.dialog == "delete" : Text { text: @tr("This permanently deletes the selected files and folders."); color: Theme.fg-dim; wrap: word-wrap; }
+            if FilesModel.dialog != "delete" : dialog-name := ThemedLineEdit { init => { self.focus(); } enabled: !FilesModel.busy; accessible-label: @tr("File name"); text <=> FilesModel.dialog-name; accepted => { FilesModel.confirm(); } }
+            Text { text: FilesModel.dialog-error; color: #f38ba8; wrap: word-wrap; overflow: elide; }
+            HorizontalLayout { alignment: end; spacing: 10px;
+                cancel := ActionButton { label: @tr("Cancel"); enabled: !FilesModel.busy; clicked => { FilesModel.cancel(); } }
+                confirm := ActionButton { label: FilesModel.dialog == "delete" ? @tr("Delete") : @tr("Confirm"); accent: true; enabled: !FilesModel.busy; clicked => { FilesModel.confirm(); } }
+            }
+        }
+    }
+}

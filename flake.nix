@@ -14,7 +14,22 @@
         pkgs = import nixpkgs { inherit system; };
         lib = pkgs.lib;
 
-        version = "1.1.7";
+        version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
+
+        # An explicit allowlist prevents credentials/artifacts/build caches from
+        # entering the derivation. Path snapshots include untracked app sources;
+        # Git flakes only include files tracked by the caller (see README).
+        source = lib.cleanSourceWith {
+          src = ./.;
+          filter = path: type:
+            let
+              relative = lib.removePrefix (toString ./. + "/") (toString path);
+              parts = lib.splitString "/" relative;
+              top = builtins.head parts;
+            in
+            (builtins.elem top [ "app" "packaging" "scripts" "Cargo.toml" "Cargo.lock" "LICENSE" "README.md" ])
+            && !(builtins.any (part: builtins.elem part [ "target" "gen" "node_modules" "dist" ".git" ".opencode" "releases" ]) parts);
+        };
 
         # Runtime libraries for the Slint window (winit backend + femtovg
         # renderer). wayland-client/x11-dl/fontconfig dlopen() most of these at
@@ -50,7 +65,8 @@
             pname = "mc-server-manager";
             inherit version;
 
-            src = self;
+            src = source;
+            MCSM_XKB_CONFIG_ROOT = "${pkgs.xkeyboard_config}/share/X11/xkb";
 
             cargoLock.lockFile = ./Cargo.lock;
 
@@ -79,24 +95,12 @@
                 # discovers it through XDG_DATA_DIRS ($out/share/applications is
                 # picked up when the package is installed into a profile).
                 mkdir -p $out/share/applications $out/share/icons/hicolor/{32x32,128x128,256x256,512x512}/apps
-                install -Dm644 ${./src-tauri/icons/32x32.png} $out/share/icons/hicolor/32x32/apps/mc-server-manager.png
-                install -Dm644 ${./src-tauri/icons/128x128.png} $out/share/icons/hicolor/128x128/apps/mc-server-manager.png
-                install -Dm644 ${./src-tauri/icons/256x256.png} $out/share/icons/hicolor/256x256/apps/mc-server-manager.png
-                install -Dm644 ${./src-tauri/icons/512x512.png} $out/share/icons/hicolor/512x512/apps/mc-server-manager.png
-                install -Dm644 ${./src-tauri/icons/1024x1024.png} $out/share/icons/hicolor/1024x1024/apps/mc-server-manager.png
-                cat > $out/share/applications/mc-server-manager.desktop <<EOF
-            [Desktop Entry]
-            Type=Application
-            Version=1.0
-            Name=MC Server Manager
-            Comment=Manage Minecraft servers: start, stop, console, mods, worlds, backups
-            Exec=mc-server-manager
-            Icon=mc-server-manager
-            Terminal=false
-            Categories=Game;
-            Keywords=minecraft;server;manager;
-            StartupWMClass=dev.mcsm.manager
-            EOF
+                for size in 32 64 128 256 512 1024; do
+                  install -Dm644 ${./app/icons}/''${size}x''${size}.png $out/share/icons/hicolor/''${size}x''${size}/apps/mc-server-manager.png
+                done
+                install -Dm644 ${./packaging/mc-server-manager.desktop} $out/share/applications/mc-server-manager.desktop
+                install -Dm644 ${./LICENSE} $out/share/licenses/mc-server-manager/LICENSE
+                install -Dm644 ${./README.md} $out/share/doc/mc-server-manager/README.md
               ''
               + lib.optionalString (java != null) ''
                 wrapProgram $out/bin/mc-server-manager \
@@ -113,7 +117,7 @@
                 Slint (winit window, femtovg renderer) instead of a webview.
               '';
               homepage = "https://github.com/BlockedSte899/mc-server-manager";
-              license = lib.licenses.gpl3Plus;
+              license = lib.licenses.gpl3Only;
               mainProgram = "mc-server-manager";
               platforms = lib.platforms.linux;
             };
@@ -149,10 +153,18 @@
             rustfmt
             clippy
             rust-analyzer
+            (python3.withPackages (python: [ python.jsonschema ]))
+            actionlint
+            shellcheck
+            rpm
           ];
 
           shellHook = ''
             export RUST_BACKTRACE=1
+            # Native Wayland keyboard data (not a system-wide configuration).
+            export XKB_CONFIG_ROOT="''${XKB_CONFIG_ROOT-${pkgs.xkeyboard_config}/share/X11/xkb}"
+            # Debug binaries dlopen the same runtime set as the packaged RPATH.
+            export LD_LIBRARY_PATH="${lib.makeLibraryPath slintDeps}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             # Source of the standard library for rust-analyzer.
             export RUST_SRC_PATH="${pkgs.rustPlatform.rustLibSrc}"
             echo "mc-server-manager devShell ready (cargo + slint)"

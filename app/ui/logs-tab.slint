@@ -1,0 +1,21 @@
+import { Theme } from "theme.slint";
+import { LogsModel, ActionButton } from "widgets.slint";
+import { LogView } from "log-view.slint";
+
+export component LogsTab inherits Rectangle {
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text { text: LogsModel.loading ? @tr("Loading logs…") : @tr("Server Logs · {0} lines total", LogsModel.total-lines); color: Theme.fg; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            follow := ActionButton { label: LogsModel.following ? @tr("Following logs") : @tr("Follow logs"); accent: LogsModel.following; clicked => { LogsModel.following = !LogsModel.following; } }
+            copy := ActionButton { label: @tr("Copy logs"); enabled: LogsModel.lines.length > 0; clicked => { LogsModel.copy(); } }
+            refresh := ActionButton { label: @tr("Refresh logs"); enabled: !LogsModel.loading; clicked => { LogsModel.refresh(); } }
+        }
+        Text { text: LogsModel.path == "" ? @tr("No log file found yet — start the server first") : LogsModel.path; color: Theme.fg-dim; overflow: elide; font-size: 12px; }
+        if LogsModel.error != "" : Text { text: LogsModel.error; color: #f38ba8; wrap: word-wrap; }
+        if LogsModel.truncated : Text { text: @tr("Showing the last 600 source lines"); color: #f9e2af; font-size: 12px; }
+        output := LogView { lines: LogsModel.lines; following <=> LogsModel.following; label: @tr("Log output"); vertical-stretch: 1; }
+    }
+}

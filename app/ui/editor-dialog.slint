@@ -1,0 +1,78 @@
+import { TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { EditorModel, ImageViewerModel } from "files-model.slint";
+import { ActionButton } from "widgets.slint";
+
+export component EditorDialog inherits Rectangle {
+    background: #0009;
+    TouchArea { }
+    Rectangle {
+        x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px;
+        background: Theme.surface1; border-radius: 10px; border-width: 1px; border-color: Theme.edge;
+        VerticalLayout { padding: 18px; spacing: 10px;
+            HorizontalLayout { height: 34px; spacing: 10px;
+                Text { text: EditorModel.name + (EditorModel.dirty ? " *" : ""); color: Theme.fg; font-size: 20px; overflow: elide; }
+                Text { text: EditorModel.dirty ? @tr("Unsaved changes") : @tr("Saved"); color: Theme.fg-dim; vertical-alignment: center; }
+                save := ActionButton { label: EditorModel.saving ? @tr("Saving…") : @tr("Save"); accent: true; enabled: EditorModel.ready && !EditorModel.loading && !EditorModel.saving && !EditorModel.discard-open; clicked => { EditorModel.save(); } }
+                close := ActionButton { label: @tr("Close"); enabled: !EditorModel.discard-open; clicked => { EditorModel.request-close(); } }
+            }
+            Text { text: EditorModel.path; color: Theme.fg-dim; overflow: elide; }
+            if EditorModel.loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
+            if EditorModel.error != "" : Text { text: EditorModel.error; color: #f38ba8; wrap: word-wrap; max-height: 70px; overflow: elide; }
+            // TextEdit owns native caret, selection, clipboard and undo/redo.
+            if EditorModel.ready && !EditorModel.loading : content := TextEdit {
+                init => { self.focus(); }
+                text <=> EditorModel.content; font-family: "monospace"; font-size: 14px;
+                enabled: !EditorModel.discard-open; accessible-label: @tr("File content");
+                edited(text) => { EditorModel.edited(text); }
+                key-pressed(event) => {
+                    if (event.modifiers.control || event.modifiers.meta) && (event.text == "s" || event.text == "S") { EditorModel.save(); return accept; }
+                    if event.text == Key.Escape { EditorModel.request-close(); return accept; } reject
+                }
+            }
+            Text { text: @tr("{0} lines · Plain text · Ctrl+S to save", EditorModel.line-count); color: Theme.fg-dim; font-size: 12px; }
+        }
+    }
+    // Handles Escape during loading/binary errors too, when no TextEdit exists.
+    modal-keys := FocusScope { width: 0px; height: 0px; init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape { EditorModel.request-close(); return accept; }
+            if (event.modifiers.control || event.modifiers.meta) && (event.text == "s" || event.text == "S") { EditorModel.save(); return accept; }
+            reject
+        }
+    }
+    if EditorModel.discard-open : Rectangle {
+        width: 100%; height: 100%; background: #0009;
+        TouchArea { }
+        Rectangle { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: 440px; height: 180px; background: Theme.surface2; border-radius: 8px;
+            VerticalLayout { padding: 24px; spacing: 16px;
+                Text { text: @tr("Discard unsaved changes?"); color: Theme.fg; font-size: 20px; }
+                Text { text: @tr("Your edits will be lost."); color: Theme.fg-dim; }
+                HorizontalLayout { alignment: end; spacing: 10px;
+                    cancel-discard := ActionButton { label: @tr("Cancel"); clicked => { EditorModel.cancel-discard(); } }
+                    confirm-discard := ActionButton { label: @tr("Discard"); accent: true; clicked => { EditorModel.confirm-discard(); } }
+                }
+            }
+        }
+        discard-keys := FocusScope { width: 0px; height: 0px; init => { self.focus(); }
+            key-pressed(event) => { if event.text == Key.Escape { EditorModel.cancel-discard(); return accept; } reject }
+        }
+    }
+}
+export component ImageViewerDialog inherits Rectangle {
+    background: #0009;
+    TouchArea { }
+    Rectangle { x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px; background: Theme.surface1; border-radius: 8px;
+        VerticalLayout { padding: 18px; spacing: 12px;
+            HorizontalLayout { height: 34px;
+                Text { text: ImageViewerModel.name; color: Theme.fg; font-size: 20px; overflow: elide; }
+                Text { text: ImageViewerModel.size; color: Theme.fg-dim; vertical-alignment: center; }
+                close-image := ActionButton { label: @tr("Close"); clicked => { ImageViewerModel.close(); } }
+            }
+            if ImageViewerModel.loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
+            if ImageViewerModel.error != "" : Text { text: ImageViewerModel.error; color: #f38ba8; wrap: word-wrap; }
+            Image { source: ImageViewerModel.image; image-fit: contain; vertical-stretch: 1; }
+        }
+    }
+    focus := FocusScope { width: 0px; height: 0px; init => { self.focus(); } key-pressed(event) => { if event.text == Key.Escape { ImageViewerModel.close(); return accept; } reject } }
+}

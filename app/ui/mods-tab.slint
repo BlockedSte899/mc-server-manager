@@ -1,0 +1,103 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionButton } from "widgets.slint";
+import { ThemedLineEdit } from "themed-widgets.slint";
+import { ModsModel, InstalledMod, ModProject } from "mods-model.slint";
+component ModIcon inherits Rectangle {
+    in property <image> icon; in property <string> name;
+    width: 36px; height: 36px; background: Theme.surface2; border-radius: 6px;
+    if root.icon.width > 0 : Image { source: root.icon; image-fit: contain; }
+    if root.icon.width == 0 : Text { text: root.name == "" ? "?" : root.name; color: Theme.accent; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+}
+component InstalledModRow inherits Rectangle {
+    in property <InstalledMod> entry; in property <bool> enabled;
+    height: 84px; border-radius: 6px; background: Theme.surface1;
+    HorizontalLayout { padding: 10px; spacing: 8px;
+        ModIcon { icon: root.entry.icon; name: root.entry.initial; }
+        VerticalLayout { horizontal-stretch: 1; min-width: 0px;
+            name := Text { text: root.entry.name; color: root.entry.enabled ? Theme.fg : Theme.fg-dim; overflow: elide; min-width: 0px; }
+            Text { text: root.entry.size-text + " · " + root.entry.modified; color: Theme.fg-dim; font-size: 11px; overflow: elide; min-width: 0px; }
+            Text { text: root.entry.enabled ? @tr("Enabled") : @tr("Disabled (.disabled)"); color: Theme.fg-dim; font-size: 11px; }
+        }
+        toggle := ActionButton { label: root.entry.enabled ? @tr("Disable {0}",root.entry.name) : @tr("Enable {0}",root.entry.name); display-label: root.entry.enabled ? @tr("Disable") : @tr("Enable"); enabled: root.enabled; clicked => { ModsModel.toggle(root.entry.name,!root.entry.enabled); } }
+        update := ActionButton { label: @tr("Update {0}",root.entry.name); display-label: @tr("Update"); enabled: root.enabled; clicked => { ModsModel.update(root.entry.name); } }
+        delete := ActionButton { label: @tr("Delete {0}",root.entry.name); display-label: @tr("Delete"); danger: true; enabled: root.enabled; clicked => { ModsModel.request-delete(root.entry.name); } }
+    }
+}
+component ModProjectRow inherits Rectangle {
+    in property <ModProject> entry; in property <bool> enabled;
+    height: 116px; background: Theme.surface1; border-radius: 6px;
+    VerticalLayout { padding: 10px; spacing: 5px;
+        HorizontalLayout { spacing: 8px;
+            ModIcon { icon: root.entry.icon; name: root.entry.initial; }
+            expand := ActionButton { label: @tr("Preview {0}", root.entry.title); display-label: root.entry.title; min-width: 0px; horizontal-stretch: 1; accent: ModsModel.expanded-key == root.entry.key; clicked => { ModsModel.expand(root.entry.key); } }
+            Text { text: root.entry.downloads; color: Theme.fg-dim; vertical-alignment: center; }
+            if root.entry.source == "modrinth" : install := ActionButton { label: @tr("Install {0}",root.entry.title); display-label: @tr("Install"); enabled: root.enabled && root.entry.installable; clicked => { ModsModel.install(root.entry.key); } }
+        }
+        Text { text: root.entry.description; color: Theme.fg-dim; overflow: elide; min-width: 0px; }
+        Text { text: (root.entry.server-support == "unsupported" ? @tr("server: unsupported") : root.entry.server-support == "required" ? @tr("required") : root.entry.server-support == "catalog only" ? @tr("Catalog only") : @tr("compatible")) + " · " + root.entry.versions; color: Theme.fg-dim; font-size: 11px; overflow: elide; min-width: 0px; }
+    }
+}
+export component ModsTab inherits Rectangle {
+    private property <bool> available: ModsModel.ready && !ModsModel.loading && !ModsModel.busy && !ModsModel.picking && !ModsModel.delete-confirm;
+    VerticalLayout { spacing: 8px;
+        HorizontalLayout { spacing: 8px;
+            Text { text: ModsModel.is-plugins ? @tr("Plugins") : @tr("Mods"); color: Theme.fg; font-size: 22px; font-weight: 700; }
+            Rectangle { horizontal-stretch: 1; }
+            refresh := ActionButton { label: @tr("Refresh"); enabled: root.available && !ModsModel.refreshing; clicked => { ModsModel.refresh(); } }
+            local := ActionButton { label: @tr("Local file"); enabled: root.available; clicked => { ModsModel.install-local(); } }
+        }
+        HorizontalLayout { spacing: 8px;
+            mc := ThemedLineEdit { text <=> ModsModel.mc-version; placeholder-text: @tr("MC version"); width: 140px; enabled: ModsModel.ready && !ModsModel.busy; }
+            query := ThemedLineEdit { text <=> ModsModel.query; placeholder-text: @tr("Name on Modrinth / CurseForge"); horizontal-stretch: 1; min-width: 100px; enabled: ModsModel.ready; edited(value) => { ModsModel.query-edited(value); } accepted => { ModsModel.search(ModsModel.source); } }
+            modrinth := ActionButton { label: "Modrinth"; accent: ModsModel.source == "modrinth"; enabled: ModsModel.ready && ModsModel.can-search && !ModsModel.searching; clicked => { ModsModel.search("modrinth"); } }
+            curseforge := ActionButton { label: "CurseForge"; accent: ModsModel.source == "curseforge"; enabled: ModsModel.ready && ModsModel.can-search && !ModsModel.searching; clicked => { ModsModel.search("curseforge"); } }
+            clear := ActionButton { label: @tr("Clear search"); min-width: 80px; clicked => { ModsModel.query-edited(""); } }
+        }
+        Text { text: @tr("Changes take effect after the next restart. No automatic reload. ZIP artifacts are copied, not extracted, and may not be loadable by the server."); color: Theme.fg-dim; font-size: 12px; wrap: word-wrap; }
+        if ModsModel.loading || ModsModel.searching || ModsModel.refreshing : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
+        if ModsModel.error != "" : Text { text: ModsModel.error; color: #f38ba8; wrap: word-wrap; }
+        if ModsModel.search-error != "" : Text { text: ModsModel.search-error; color: #f38ba8; wrap: word-wrap; }
+        if ModsModel.progress != "" || ModsModel.busy || ModsModel.searching || ModsModel.gallery-loading : HorizontalLayout {
+            Text { text: ModsModel.progress; color: Theme.fg-dim; overflow: elide; horizontal-stretch: 1; }
+            if ModsModel.busy || ModsModel.searching || ModsModel.gallery-loading : cancel-work := ActionButton { label: @tr("Cancel pending work"); clicked => { ModsModel.cancel-work(); } }
+        }
+        content := ScrollView { vertical-stretch: 1; VerticalLayout { spacing: 8px;
+            if ModsModel.source == "curseforge" : Text { text: @tr("CurseForge catalog and previews only. Install server mods/plugins via Modrinth or Local file."); color: Theme.fg-dim; wrap: word-wrap; }
+            if !ModsModel.searching && ModsModel.query != "" && ModsModel.search-error == "" && ModsModel.remote-results.length == 0 : Text { text: @tr("No search results"); color: Theme.fg-dim; }
+            for project in ModsModel.remote-results : project-row := ModProjectRow { entry: project; enabled: root.available; }
+            if ModsModel.expanded-key != "" : VerticalLayout { spacing: 6px;
+                close-preview := ActionButton { label: @tr("Close preview"); clicked => { ModsModel.expand(ModsModel.expanded-key); } }
+                if ModsModel.gallery-loading : Text { text: @tr("Loading preview…"); color: Theme.fg-dim; }
+                if ModsModel.gallery-error != "" : Text { text: ModsModel.gallery-error; color: #f38ba8; wrap: word-wrap; }
+                if !ModsModel.gallery-loading && ModsModel.gallery.length == 0 && ModsModel.gallery-error == "" : Text { text: @tr("No screenshots available."); color: Theme.fg-dim; }
+                gallery := ScrollView { height: 160px; HorizontalLayout { spacing: 8px;
+                    for picture in ModsModel.gallery : Rectangle { width: 224px; height: 144px; background: Theme.surface2;
+                        if !picture.failed : Image { source: picture.image; image-fit: contain; accessible-label: picture.key; }
+                        if picture.failed : Text { text: @tr("Preview unavailable"); color: Theme.fg-dim; wrap: word-wrap; }
+                    }
+                } }
+            }
+            Text { text: ModsModel.is-plugins ? @tr("Installed Plugins") : @tr("Installed Mods"); color: Theme.fg; font-weight: 700; }
+            if ModsModel.ready && ModsModel.installed.length == 0 : Text { text: ModsModel.is-plugins ? @tr("No plugins installed yet.") : @tr("No mods installed yet."); color: Theme.fg-dim; }
+            for entry in ModsModel.installed : installed-row := InstalledModRow { entry: entry; enabled: root.available; }
+            Rectangle { vertical-stretch: 1; }
+        } }
+    }
+}
+export component ModDeleteDialog inherits Rectangle {
+    background: #0009;
+    VerticalLayout { alignment: center; HorizontalLayout { alignment: center;
+        Rectangle { width: min(600px,parent.width - 48px); height: 230px; background: Theme.surface1; border-radius: 10px;
+            VerticalLayout { padding: 24px; spacing: 12px;
+                Text { text: @tr("Delete artifact permanently?"); color: Theme.fg; font-size: 20px; }
+                Text { text: ModsModel.target; color: Theme.fg; overflow: elide; min-width: 0px; }
+                Text { text: @tr("Only this exact installed file will be removed. Configurations and directories are preserved."); color: Theme.fg-dim; wrap: word-wrap; }
+                HorizontalLayout { alignment: end; spacing: 12px;
+                    cancel := ActionButton { label: @tr("Cancel"); clicked => { ModsModel.cancel(); } }
+                    confirm := ActionButton { label: @tr("Delete"); danger: true; clicked => { ModsModel.confirm-delete(); } }
+                }
+            }
+        }
+    } }
+}

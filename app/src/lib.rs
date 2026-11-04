@@ -1,0 +1,91 @@
+// This crate is the
+// application library — it wires the UI-agnostic service layer (`services/`)
+// and the application core (`app_core.rs`) to the native Slint screens. All
+// event delivery goes through the `EventSink` boundary, so nothing here
+// depends on a specific GUI runtime beyond this entry point.
+pub mod app_core;
+mod bridge;
+mod desktop;
+mod details_view;
+mod files_view;
+mod launch_view;
+mod mods_view;
+mod players_view;
+mod provision_view;
+mod server_view;
+pub mod services;
+mod settings_view;
+mod startup;
+mod translations;
+mod tray_backend;
+#[cfg(target_os = "linux")]
+mod tray_ksni;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod tray_native;
+mod worlds_view;
+
+slint::include_modules!();
+
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Application entry point: builds the tokio runtime, boots the background
+/// services, then runs the Slint event loop until the window closes. On exit
+/// every running server is shut down gracefully.
+pub fn run() {
+    let settings = services::settings::Settings::load();
+
+    // Startup-only environment defaults, before spawning threads/creating a window.
+    startup::apply(settings.ui_scale);
+
+    let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+    // The runtime guard must outlive the Slint event loop: services call
+    // tokio::spawn internally, and the UI controllers rely on the
+    // entered context. Do not drop it before run_event_loop returns.
+    let _guard = rt.enter();
+
+    let servers_dir = settings.servers_dir();
+    let state = Arc::new(app_core::CoreState::with_notifications(
+        settings,
+        services::notify::Dispatcher::native(),
+    ));
+
+    std::fs::create_dir_all(servers_dir).ok();
+
+    let window = AppWindow::new().expect("failed to create AppWindow");
+    // Keep the approved application identity after deleting tauri.conf.json.
+    // Set on Slint's initialized platform before the first native show.
+    if let Err(error) = slint::set_xdg_app_id("dev.mcsm.manager") {
+        eprintln!("Could not set the desktop application identity: {error}");
+    }
+    // The bridge wires the service layer to the UI: its sink carries every
+    // background event into the window, and the returned handle keeps the
+    // refresh timer alive. It must outlive the event loop (a dropped Slint
+    // timer stops firing), hence `_bridge` lives until the end of run().
+    let (sink, _bridge) = bridge::connect(&window, state.clone());
+    let _desktop = desktop::connect(&window, state.clone(), sink.clone());
+
+    // Background services keep running on the tokio runtime while the Slint
+    // event loop drives the UI.
+    tokio::spawn(app_core::run_scheduler(state.clone(), sink.clone()));
+    tokio::spawn(app_core::run_auto_backups(state.clone(), sink.clone()));
+    tokio::spawn({
+        let state = state.clone();
+        let sink = sink.clone();
+        async move {
+            // Same 3 s delay as the original setup hook: give the UI a moment
+            // to come up before servers start spawning.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            app_core::boot_autostart(state, sink).await;
+        }
+    });
+
+    window.show().expect("failed to show AppWindow");
+    slint::run_event_loop_until_quit().expect("Slint event loop failed");
+
+    // Window closed: leave the runtime context, then gracefully stop every
+    // running server before the process exits. The bridge sink stays valid —
+    // events into a channel whose receiver already ended are swallowed.
+    drop(_guard);
+    rt.block_on(app_core::shutdown_all(state, sink));
+}

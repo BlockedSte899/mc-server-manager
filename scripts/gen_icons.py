@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generates the app icon set (PNG + ICO) for MC Server Manager using only the stdlib.
 
-Usage: python3 scripts/gen_icons.py [out_dir]
+Usage: python3 scripts/gen_icons.py [out_dir] (default: app/icons)
+Optional maintenance tool, not part of the build; existing assets are canonical.
 """
 import os
 import struct
@@ -9,7 +10,7 @@ import sys
 import zlib
 
 SIZE = 1024
-OUT_DIR = sys.argv[1] if len(sys.argv) > 1 else "icons"
+OUT_DIR = sys.argv[1] if len(sys.argv) > 1 else "app/icons"
 os.makedirs(OUT_DIR, exist_ok=True)
 
 # palette
@@ -195,7 +196,7 @@ def main():
                           (256, 256, png(256, 256, images[256]))])
     with open(os.path.join(OUT_DIR, "icon.ico"), "wb") as f:
         f.write(ico)
-    # tauri also expects 128x128@2x
+    # Retain the historical HiDPI filename for asset compatibility.
     with open(os.path.join(OUT_DIR, "128x128@2x.png"), "wb") as f:
         f.write(png(256, 256, images[256]))
     print("icons written to", OUT_DIR)

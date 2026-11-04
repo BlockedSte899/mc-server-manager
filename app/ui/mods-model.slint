@@ -1,0 +1,26 @@
+export struct InstalledMod { name:string, initial:string, enabled:bool, size-text:string, size-bytes:string, modified:string, icon:image }
+export struct ModProject { key:string, source:string, project-id:string, title:string, initial:string, description:string, downloads:string, versions:string, server-support:string, installable:bool, icon:image }
+export struct GalleryImage { key:string, url:string, image:image, failed:bool }
+export global ModsModel {
+    in-out property <string> server-id; in-out property <string> core;
+    in-out property <string> folder; in-out property <bool> is-plugins;
+    in-out property <bool> ready; in-out property <bool> loading;
+    in-out property <bool> refreshing; in-out property <bool> busy;
+    in-out property <bool> picking; in-out property <string> error;
+    in-out property <string> mc-version; in-out property <string> query;
+    in-out property <bool> can-search;
+    in-out property <string> source: "modrinth";
+    in-out property <bool> searching; in-out property <string> search-error;
+    in-out property <[ModProject]> remote-results;
+    in-out property <[InstalledMod]> installed;
+    in-out property <string> expanded-key;
+    in-out property <[GalleryImage]> gallery;
+    in-out property <bool> gallery-loading; in-out property <string> gallery-error;
+    in-out property <bool> delete-confirm; in-out property <string> target;
+    in-out property <string> progress; in-out property <int> cache-count;
+    callback open(string); callback close(); callback refresh(); callback search(string);
+    callback expand(string); callback install(string); callback install-local();
+    callback toggle(string,bool); callback update(string); callback request-delete(string);
+    callback confirm-delete(); callback cancel(); callback cancel-work();
+    callback query-edited(string);
+}

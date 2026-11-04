@@ -1,0 +1,699 @@
+//! ServerScreen bridge. All model mutations happen on the Slint thread;
+//! ordered console reads and filesystem log reads run off that thread.
+use crate::{
+    app_core::CoreState,
+    services::{
+        console::{suggestions, ConsoleState, History},
+        events::SinkEvent,
+        logs,
+        server::process,
+    },
+    AppWindow, CommandSuggestion, ConsoleModel, LogsModel, Nav, ServerView, ServersModel,
+    ToastsModel,
+};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+#[derive(Default)]
+struct ViewState {
+    console: ConsoleState,
+    histories: HashMap<String, History>,
+    selection: u64,
+    input_revision: u64,
+    sending: HashSet<(String, u64)>,
+    logs_inflight: bool,
+    logs_pending: bool,
+    dirty: bool,
+}
+
+struct TailRequest {
+    id: String,
+    generation: u64,
+    clear: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct ServerBridge {
+    data: Arc<Mutex<ViewState>>,
+    core: Arc<CoreState>,
+    weak: Weak<AppWindow>,
+    tail: tokio::sync::mpsc::UnboundedSender<TailRequest>,
+}
+
+impl ServerBridge {
+    pub fn connect(app: &AppWindow, core: Arc<CoreState>) -> (Self, slint::Timer) {
+        let (tail, mut rx) = tokio::sync::mpsc::unbounded_channel::<TailRequest>();
+        let this = Self {
+            data: Arc::default(),
+            core,
+            weak: app.as_weak(),
+            tail,
+        };
+        // FIFO is important: Clear followed immediately by Back/open must not
+        // let a newer tail read overtake the clear operation on the backend.
+        tokio::spawn({
+            let bridge = this.clone();
+            async move {
+                while let Some(request) = rx.recv().await {
+                    let pm = bridge.core.process.clone();
+                    let snapshot = tokio::task::spawn_blocking(move || {
+                        process::console_snapshot(&pm, &request.id, request.clear)
+                    })
+                    .await;
+                    let bridge = bridge.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(app) = bridge.weak.upgrade() else {
+                            return;
+                        };
+                        if let Ok(mut data) = bridge.data.lock() {
+                            match snapshot {
+                                Ok(snapshot) => {
+                                    data.dirty |=
+                                        data.console.complete(request.generation, snapshot);
+                                }
+                                Err(e) if data.console.generation == request.generation => {
+                                    data.console.loading = false;
+                                    data.console.booted = true;
+                                    data.dirty = true;
+                                    error(&app, &e.to_string());
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        bridge.flush(&app);
+                    });
+                }
+            }
+        });
+        app.global::<ServersModel>().on_open_server({
+            let b = this.clone();
+            move |id| b.open(id.as_str())
+        });
+        app.global::<ServerView>().on_back({
+            let b = this.clone();
+            move || {
+                if let Some(app) = b.weak.upgrade() {
+                    if crate::provision_view::busy(&app)
+                        || !crate::details_view::request_navigation(&app, "back", "")
+                        || !crate::files_view::request_navigation(&app, "back", "")
+                    {
+                        return;
+                    }
+                    if let Ok(mut d) = b.data.lock() {
+                        d.selection += 1;
+                        d.console.back();
+                        d.logs_pending = false;
+                    }
+                    app.global::<Nav>().set_current_screen("servers".into());
+                    app.global::<Nav>().set_server_id("".into());
+                    app.global::<ServerView>().set_server_id("".into());
+                    app.global::<ConsoleModel>().set_loading(false);
+                    app.global::<LogsModel>().set_loading(false);
+                    app.global::<crate::LaunchModel>().invoke_close();
+                    app.global::<crate::FilesModel>().invoke_close();
+                    app.global::<crate::WorldsModel>().invoke_close();
+                    app.global::<crate::ModsModel>().invoke_close();
+                    app.global::<crate::PlayersModel>().invoke_close();
+                    app.global::<crate::ConfigModel>().invoke_close();
+                    app.global::<crate::VelocityModel>().invoke_close();
+                }
+            }
+        });
+        app.global::<ServerView>().on_select_tab({
+            let b = this.clone();
+            move |tab| {
+                if !matches!(
+                    tab.as_str(),
+                    "console"
+                        | "logs"
+                        | "launch"
+                        | "files"
+                        | "worlds"
+                        | "mods"
+                        | "players"
+                        | "config"
+                        | "velocity"
+                ) {
+                    return;
+                }
+                if let Some(app) = b.weak.upgrade() {
+                    if crate::provision_view::busy(&app) {
+                        return;
+                    }
+                    if matches!(tab.as_str(), "config" | "velocity" | "players")
+                        && tab == app.global::<ServerView>().get_active_tab()
+                    {
+                        return;
+                    }
+                    if (tab == "config" && app.global::<ServerView>().get_is_proxy())
+                        || (tab == "velocity" && !app.global::<ServerView>().get_is_proxy())
+                    {
+                        return;
+                    }
+                    if tab == "mods"
+                        && (app.global::<ServerView>().get_is_proxy()
+                            || !app.global::<ServerView>().get_mods_available())
+                    {
+                        return;
+                    }
+                    if tab == "worlds" && app.global::<ServerView>().get_is_proxy() {
+                        return;
+                    }
+                    if !crate::details_view::request_navigation(&app, "tab", tab.as_str())
+                        || !crate::files_view::request_navigation(&app, "tab", tab.as_str())
+                    {
+                        return;
+                    }
+                    app.global::<ServerView>().set_active_tab(tab.clone());
+                    if tab != "players" {
+                        app.global::<crate::PlayersModel>().invoke_close();
+                    }
+                    // The shared draft controller closes once, before opening
+                    // either editor. Closing is not permission to discard.
+                    app.global::<crate::ConfigModel>().invoke_close();
+                    if tab == "players" {
+                        app.global::<crate::PlayersModel>()
+                            .invoke_open(app.global::<ServerView>().get_server_id());
+                    }
+                    if tab == "config" {
+                        app.global::<crate::ExportModel>()
+                            .invoke_open(app.global::<ServerView>().get_server_id());
+                        app.global::<crate::ConfigModel>()
+                            .invoke_open(app.global::<ServerView>().get_server_id());
+                    }
+                    if tab == "velocity" {
+                        app.global::<crate::VelocityModel>()
+                            .invoke_open(app.global::<ServerView>().get_server_id());
+                    }
+                    if tab != "mods" {
+                        app.global::<crate::ModsModel>().invoke_close();
+                    }
+                    if tab == "mods" {
+                        app.global::<crate::ModsModel>()
+                            .invoke_open(app.global::<ServerView>().get_server_id());
+                    }
+                    if tab != "worlds" {
+                        app.global::<crate::WorldsModel>().invoke_close();
+                    }
+                    if tab == "worlds" {
+                        app.global::<crate::WorldsModel>()
+                            .invoke_open(app.global::<ServerView>().get_server_id());
+                    }
+                    if tab == "logs" {
+                        b.refresh_logs(&app);
+                    }
+                    if tab == "launch" {
+                        app.global::<crate::LaunchModel>()
+                            .invoke_open(app.global::<ServerView>().get_server_id());
+                    }
+                    if tab == "files" {
+                        app.global::<crate::FilesModel>()
+                            .invoke_open(app.global::<ServerView>().get_server_id());
+                    }
+                }
+            }
+        });
+        app.global::<ConsoleModel>().on_clear({
+            let b = this.clone();
+            move || {
+                let Some(app) = b.weak.upgrade() else {
+                    return;
+                };
+                if let Ok(mut d) = b.data.lock() {
+                    if d.console.server.is_empty() {
+                        return;
+                    }
+                    let generation = d.console.clear();
+                    let _ = b.tail.send(TailRequest {
+                        id: d.console.server.clone(),
+                        generation,
+                        clear: true,
+                    });
+                    d.dirty = true;
+                }
+                b.flush(&app);
+            }
+        });
+        app.global::<ConsoleModel>().on_search({
+            let b = this.clone();
+            move |query| {
+                if let Ok(mut d) = b.data.lock() {
+                    d.console.query = query.to_string();
+                    d.dirty = true;
+                }
+                if let Some(app) = b.weak.upgrade() {
+                    b.flush(&app);
+                }
+            }
+        });
+        app.global::<ConsoleModel>().on_input_edited({
+            let b = this.clone();
+            move |text| {
+                if let Some(app) = b.weak.upgrade() {
+                    if let Ok(mut d) = b.data.lock() {
+                        d.input_revision += 1;
+                        let id = d.console.server.clone();
+                        d.histories.entry(id).or_default().reset();
+                    }
+                    input(&app, text, true);
+                }
+            }
+        });
+        app.global::<ConsoleModel>().on_send({
+            let b = this.clone();
+            move || b.send()
+        });
+        app.global::<ConsoleModel>().on_history_up({
+            let b = this.clone();
+            move || b.history(true)
+        });
+        app.global::<ConsoleModel>().on_history_down({
+            let b = this.clone();
+            move || b.history(false)
+        });
+        app.global::<ConsoleModel>().on_suggest_next({
+            let b = this.clone();
+            move || b.choose(1)
+        });
+        app.global::<ConsoleModel>().on_suggest_previous({
+            let b = this.clone();
+            move || b.choose(-1)
+        });
+        app.global::<ConsoleModel>().on_accept_suggestion({
+            let b = this.clone();
+            move |index| {
+                let Some(app) = b.weak.upgrade() else {
+                    return;
+                };
+                if index < 0 {
+                    return;
+                }
+                if let Some(s) = app
+                    .global::<ConsoleModel>()
+                    .get_suggestions()
+                    .row_data(index as usize)
+                {
+                    if let Ok(mut d) = b.data.lock() {
+                        d.input_revision += 1;
+                    }
+                    input(&app, format!("{} ", s.name).into(), false);
+                }
+            }
+        });
+        app.global::<ConsoleModel>().on_dismiss_hints({
+            let weak = app.as_weak();
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.global::<ConsoleModel>().set_hints_visible(false);
+                }
+            }
+        });
+        app.global::<LogsModel>().on_refresh({
+            let b = this.clone();
+            move || {
+                if let Some(app) = b.weak.upgrade() {
+                    b.refresh_logs(&app);
+                }
+            }
+        });
+        app.global::<LogsModel>().on_copy({
+            let weak = app.as_weak();
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    let lines = app.global::<LogsModel>().get_lines();
+                    if lines.row_count() != 0 {
+                        app.invoke_copy_text(
+                            lines
+                                .iter()
+                                .map(|line| line.to_string())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                                .into(),
+                        );
+                        app.global::<ToastsModel>().invoke_push(
+                            crate::settings_view::translate(&app, "Logs copied").into(),
+                            "success".into(),
+                        );
+                    }
+                }
+            }
+        });
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, Duration::from_secs(2), {
+            let b = this.clone();
+            move || {
+                let Some(app) = b.weak.upgrade() else {
+                    return;
+                };
+                if poll_allowed(&app, &b.core) {
+                    b.refresh_logs(&app);
+                }
+            }
+        });
+        (this, timer)
+    }
+
+    fn open(&self, id: &str) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        if crate::provision_view::busy(&app)
+            || !crate::details_view::request_navigation(&app, "server", id)
+            || !crate::files_view::request_navigation(&app, "server", id)
+        {
+            return;
+        }
+        app.global::<crate::FilesModel>().invoke_close();
+        app.global::<crate::WorldsModel>().invoke_close();
+        app.global::<crate::ModsModel>().invoke_close();
+        app.global::<crate::PlayersModel>().invoke_close();
+        app.global::<crate::ConfigModel>().invoke_close();
+        app.global::<Nav>().set_server_id(id.into());
+        app.global::<crate::LaunchModel>().invoke_close();
+        app.global::<Nav>().set_current_screen("server".into());
+        let view = app.global::<ServerView>();
+        view.set_server_id(id.into());
+        view.set_name(id.into());
+        view.set_status("stopped".into());
+        view.set_is_proxy(false);
+        view.set_mods_available(false);
+        view.set_uses_plugins(false);
+        view.set_active_tab("console".into());
+        sync_header(&app);
+        if let Ok(mut d) = self.data.lock() {
+            d.selection += 1;
+            d.input_revision += 1;
+            d.logs_pending = false;
+            let generation = d.console.open(id, view.get_status().as_str());
+            d.dirty = true;
+            let _ = self.tail.send(TailRequest {
+                id: id.into(),
+                generation,
+                clear: false,
+            });
+        }
+        input(&app, "".into(), false);
+        let c = app.global::<ConsoleModel>();
+        c.set_query("".into());
+        c.set_following(true);
+        let l = app.global::<LogsModel>();
+        l.set_lines(ModelRc::default());
+        l.set_total_lines("0".into());
+        l.set_path("".into());
+        l.set_error("".into());
+        l.set_loading(false);
+        l.set_truncated(false);
+        l.set_following(true);
+        self.flush(&app);
+    }
+
+    pub fn event(&self, app: &AppWindow, event: &SinkEvent) {
+        if app.global::<Nav>().get_current_screen() != "server" {
+            return;
+        }
+        if let Ok(mut d) = self.data.lock() {
+            match event {
+                SinkEvent::ConsoleScoped {
+                    id,
+                    sequence,
+                    line,
+                    scope,
+                } if id == &d.console.server && scope.is_current_for(id) => {
+                    d.console.live(id, *sequence, line.clone());
+                    d.dirty = true;
+                }
+                SinkEvent::ConsoleRecord { id, sequence, line } if id == &d.console.server => {
+                    d.console.live(id, *sequence, line.clone());
+                    d.dirty = true;
+                }
+                SinkEvent::ConsoleLine { id, line } if id == &d.console.server => {
+                    d.console.append(line);
+                    d.dirty = true;
+                }
+                SinkEvent::Status { id, state, .. } if id == &d.console.server => {
+                    d.console.status(state);
+                    d.dirty = true;
+                    app.global::<ServerView>().set_status(state.into());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Synchronize changed rows only, once per channel batch. No joined text,
+    /// and unchanged prefixes of the virtual ListView retain their model rows.
+    pub fn flush(&self, app: &AppWindow) {
+        let Ok(mut d) = self.data.lock() else {
+            return;
+        };
+        if !d.dirty {
+            return;
+        }
+        d.dirty = false;
+        let model = app.global::<ConsoleModel>();
+        sync_lines(
+            model.get_lines(),
+            d.console
+                .visible()
+                .map(|s| {
+                    if s == "=== Server stopped ===" {
+                        SharedString::from(crate::settings_view::translate(app, s.as_str()))
+                    } else {
+                        SharedString::from(s.as_str())
+                    }
+                })
+                .collect(),
+            |lines| model.set_lines(lines),
+        );
+        model.set_line_count(d.console.lines.len() as i32);
+        model.set_loading(d.console.loading);
+        model.set_booted(d.console.booted);
+    }
+
+    fn send(&self) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        let command = app
+            .global::<ConsoleModel>()
+            .get_command()
+            .trim()
+            .to_string();
+        if command.trim_start_matches('/').trim().is_empty() {
+            return;
+        }
+        let (id, selection, revision) = {
+            let Ok(mut d) = self.data.lock() else {
+                return;
+            };
+            let id = d.console.server.clone();
+            let revision = d.input_revision;
+            if id.is_empty() || !d.sending.insert((id.clone(), revision)) {
+                return;
+            }
+            (id, d.selection, revision)
+        };
+        let b = self.clone();
+        tokio::spawn(async move {
+            let result = process::send_input(&b.core.process, &id, &command).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(app) = b.weak.upgrade() else {
+                    return;
+                };
+                if let Ok(mut d) = b.data.lock() {
+                    d.sending.remove(&(id.clone(), revision));
+                    match result {
+                        Ok(()) => {
+                            d.histories.entry(id).or_default().record(command);
+                            if d.selection == selection && d.input_revision == revision {
+                                d.input_revision += 1;
+                                input(&app, "".into(), false);
+                            }
+                        }
+                        Err(e) => error(&app, &e),
+                    }
+                }
+            });
+        });
+    }
+
+    fn history(&self, up: bool) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        if let Ok(mut d) = self.data.lock() {
+            let id = d.console.server.clone();
+            d.input_revision += 1;
+            let history = d.histories.entry(id).or_default();
+            let text = if up {
+                history.up(app.global::<ConsoleModel>().get_command().as_str())
+            } else {
+                history.down()
+            };
+            input(&app, text.into(), false);
+        }
+    }
+    fn choose(&self, delta: i32) {
+        if let Some(app) = self.weak.upgrade() {
+            let c = app.global::<ConsoleModel>();
+            let n = c.get_suggestions().row_count() as i32;
+            if n > 0 && c.get_hints_visible() {
+                c.set_suggestion_index((c.get_suggestion_index() + delta).rem_euclid(n));
+            }
+        }
+    }
+
+    fn refresh_logs(&self, app: &AppWindow) {
+        if app.global::<Nav>().get_current_screen() != "server" {
+            return;
+        }
+        let (id, selection) = {
+            let Ok(mut d) = self.data.lock() else {
+                return;
+            };
+            if d.console.server.is_empty() {
+                return;
+            }
+            if d.logs_inflight {
+                d.logs_pending = true;
+                app.global::<LogsModel>().set_loading(true);
+                return;
+            }
+            d.logs_inflight = true;
+            d.logs_pending = false;
+            (d.console.server.clone(), d.selection)
+        };
+        app.global::<LogsModel>().set_loading(true);
+        let b = self.clone();
+        tokio::spawn(async move {
+            let settings = b.core.settings.lock().await.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                logs::read(&settings.server_folder(&id), logs::UI_MAX_LINES)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(app) = b.weak.upgrade() else {
+                    return;
+                };
+                let (current, pending) = if let Ok(mut d) = b.data.lock() {
+                    d.logs_inflight = false;
+                    (
+                        d.selection == selection,
+                        std::mem::take(&mut d.logs_pending),
+                    )
+                } else {
+                    return;
+                };
+                if current {
+                    let model = app.global::<LogsModel>();
+                    model.set_loading(false);
+                    match result {
+                        Ok(view) => {
+                            sync_lines(
+                                model.get_lines(),
+                                view.lines.into_iter().map(Into::into).collect(),
+                                |lines| model.set_lines(lines),
+                            );
+                            model.set_path(view.path.into());
+                            model.set_total_lines(view.total_lines.to_string().into());
+                            model.set_truncated(view.truncated);
+                            model.set_error("".into());
+                        }
+                        Err(e) => {
+                            model.set_error(e.into());
+                            model.set_lines(ModelRc::default());
+                            model.set_path("".into());
+                            model.set_total_lines("0".into());
+                            model.set_truncated(false);
+                        }
+                    }
+                }
+                if pending
+                    && app.global::<Nav>().get_current_screen() == "server"
+                    && app.global::<ServerView>().get_active_tab() == "logs"
+                {
+                    b.refresh_logs(&app);
+                }
+            });
+        });
+    }
+}
+
+fn poll_allowed(app: &AppWindow, core: &CoreState) -> bool {
+    app.window().is_visible()
+        && core.ui_visible.load(std::sync::atomic::Ordering::Relaxed)
+        && app.global::<Nav>().get_current_screen() == "server"
+        && app.global::<ServerView>().get_active_tab() == "logs"
+        && matches!(
+            app.global::<ServerView>().get_status().as_str(),
+            "running" | "starting" | "stopping"
+        )
+}
+
+pub(crate) fn sync_header(app: &AppWindow) {
+    let view = app.global::<ServerView>();
+    let id = view.get_server_id();
+    if let Some(item) = app
+        .global::<ServersModel>()
+        .get_items()
+        .iter()
+        .find(|item| item.id == id)
+    {
+        view.set_name(item.name);
+        view.set_status(item.status);
+        view.set_is_proxy(item.is_proxy);
+        let capability = crate::services::server::mods::capability(item.core.as_str());
+        view.set_mods_available(capability.visible);
+        view.set_uses_plugins(capability.project_type == "plugin");
+    }
+}
+
+fn input(app: &AppWindow, text: SharedString, show: bool) {
+    let c = app.global::<ConsoleModel>();
+    let list: Vec<_> = suggestions(text.as_str())
+        .into_iter()
+        .map(|(name, hint)| CommandSuggestion {
+            name: name.into(),
+            hint: crate::settings_view::translate(app, hint).into(),
+        })
+        .collect();
+    c.set_hints_visible(show && !list.is_empty());
+    c.set_suggestion_index(0);
+    c.set_suggestions(ModelRc::new(VecModel::from(list)));
+    c.set_command(text);
+}
+fn error(app: &AppWindow, message: &str) {
+    app.global::<ToastsModel>().invoke_push(
+        crate::settings_view::translate(app, message).into(),
+        "error".into(),
+    );
+}
+fn sync_lines(
+    model: ModelRc<SharedString>,
+    lines: Vec<SharedString>,
+    set: impl FnOnce(ModelRc<SharedString>),
+) {
+    let Some(rows) = model.as_any().downcast_ref::<VecModel<SharedString>>() else {
+        set(ModelRc::new(VecModel::from(lines)));
+        return;
+    };
+    for (i, line) in lines.iter().enumerate() {
+        if i >= rows.row_count() {
+            rows.push(line.clone());
+        } else if rows.row_data(i).as_ref() != Some(line) {
+            rows.set_row_data(i, line.clone());
+        }
+    }
+    while rows.row_count() > lines.len() {
+        rows.remove(rows.row_count() - 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

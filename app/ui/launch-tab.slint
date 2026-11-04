@@ -1,0 +1,165 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { LaunchModel } from "launch-model.slint";
+import { ServerView, ActionButton } from "widgets.slint";
+import { ThemedLineEdit as LineEdit, ThemedCheckBox as CheckBox, ThemedComboBox as ComboBox } from "themed-widgets.slint";
+
+component LaunchSection inherits Rectangle {
+    in property <string> title;
+    background: Theme.surface1; border-radius: 8px; border-width: 1px; border-color: Theme.edge;
+    VerticalLayout {
+        padding: 16px; spacing: 9px;
+        Text { text: root.title; color: Theme.fg; font-size: 17px; font-weight: 600; }
+        @children
+    }
+}
+component LaunchField inherits Rectangle {
+    in property <string> label;
+    in-out property <string> value;
+    callback edited();
+    min-height: 58px;
+    accessible-role: text-input; accessible-label: root.label; accessible-value: root.value;
+    accessible-action-set-value(value) => { if !LaunchModel.loading { root.value = value; root.edited(); } }
+    VerticalLayout {
+        spacing: 4px;
+        Text { text: root.label; color: Theme.fg-dim; font-size: 12px; }
+        input := LineEdit { enabled: !LaunchModel.loading; text <=> root.value; accessible-label: root.label; edited => { root.edited(); } }
+    }
+}
+export component LaunchTab inherits Rectangle {
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            Text { text: @tr("Launch settings"); color: Theme.fg; font-size: 19px; }
+            Text { text: LaunchModel.dirty ? @tr("Unsaved changes") : ""; color: Theme.fg-dim; }
+            Rectangle { horizontal-stretch: 1; }
+            save := ActionButton { label: LaunchModel.saving ? @tr("Saving…") : @tr("Save"); accent: true; enabled: LaunchModel.ready && !LaunchModel.loading && !LaunchModel.saving && !LaunchModel.applying; clicked => { LaunchModel.save(); } }
+        }
+        if LaunchModel.loading : Text { text: @tr("Loading launch settings…"); color: Theme.fg-dim; }
+        if LaunchModel.error != "" : Text { text: LaunchModel.error; color: #f38ba8; wrap: word-wrap; }
+        // Destroy focusable draft controls during baseline loading: disabling
+        // ScrollView alone does not disable its children in Slint.
+        if !LaunchModel.loading && LaunchModel.ready : scroll := ScrollView {
+            VerticalLayout {
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    LaunchSection {
+                        title: @tr("Memory allocation");
+                        HorizontalLayout {
+                            spacing: 10px;
+                            min-ram := LaunchField { label: @tr("Min RAM (MB)"); value <=> LaunchModel.min-ram; edited => { LaunchModel.edited(); } }
+                            max-ram := LaunchField { label: @tr("Max RAM (MB)"); value <=> LaunchModel.max-ram; edited => { LaunchModel.edited(); } }
+                        }
+                        Text { text: @tr("Applied next time the server starts."); color: Theme.fg-dim; wrap: word-wrap; }
+                        Text { text: @tr("JVM flags"); color: Theme.fg; }
+                        preset := ComboBox {
+                            accessible-label: @tr("Preset"); model: [@tr("Auto"), @tr("Aikar"), @tr("Vanilla"), @tr("Custom")];
+                            current-value: LaunchModel.preset == "aikar" ? @tr("Aikar") : LaunchModel.preset == "vanilla" ? @tr("Vanilla") : LaunchModel.preset == "custom" ? @tr("Custom") : @tr("Auto");
+                            selected => { LaunchModel.preset = self.current-index == 1 ? "aikar" : self.current-index == 2 ? "vanilla" : self.current-index == 3 ? "custom" : "auto"; LaunchModel.edited(); }
+                        }
+                        args := LaunchField { label: @tr("Custom JVM arguments"); value <=> LaunchModel.args; edited => { LaunchModel.edited(); } }
+                    }
+                    LaunchSection {
+                        title: @tr("Java");
+                        HorizontalLayout {
+                            java-auto := ActionButton { label: @tr("Auto (Java {0})", LaunchModel.java-major); accent: LaunchModel.java-choice == "auto"; clicked => { LaunchModel.select-java(""); } }
+                            rescan-java := ActionButton { label: LaunchModel.scanning ? @tr("Scanning…") : @tr("Re-scan"); enabled: !LaunchModel.scanning; clicked => { LaunchModel.rescan-java(); } }
+                        }
+                        java-path := LaunchField { label: @tr("Java executable path"); value <=> LaunchModel.java-path; edited => { LaunchModel.java-choice = LaunchModel.java-path == "" ? "auto" : "manual"; LaunchModel.edited(); } }
+                        pick-java := ActionButton { label: @tr("Choose Java executable"); enabled: !LaunchModel.picking; clicked => { LaunchModel.pick-java(); } }
+                        for j in LaunchModel.java-installs : ActionButton { label: @tr("Java {0}: {1}", j.major, j.path); clicked => { LaunchModel.select-java(j.path); } }
+                        Text { text: LaunchModel.resolving ? @tr("Resolving Java…") : LaunchModel.resolved-path; color: Theme.accent; wrap: word-wrap; }
+                        if LaunchModel.preview-error != "" : Text { text: LaunchModel.preview-error; color: #f38ba8; wrap: word-wrap; }
+                    }
+                }
+                LaunchSection {
+                    title: @tr("Launch command (draft)");
+                    command := Text { text: LaunchModel.command; color: Theme.accent; wrap: word-wrap; font-family: "monospace"; font-size: 12px; accessible-role: text; accessible-label: self.text; }
+                }
+                LaunchSection {
+                    title: @tr("Automation");
+                    auto-start := CheckBox { text: @tr("Start with the app"); checked <=> LaunchModel.auto-start; toggled => { LaunchModel.edited(); } }
+                    watchdog := CheckBox { text: @tr("Restart on crash"); checked <=> LaunchModel.watchdog; toggled => { LaunchModel.edited(); } }
+                    Text { text: @tr("Automation changes are saved only when you press Save."); color: Theme.fg-dim; wrap: word-wrap; }
+                    HorizontalLayout {
+                        Text { text: @tr("Schedule"); color: Theme.fg; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        add-rule := ActionButton { label: @tr("Add rule"); clicked => { LaunchModel.add-rule(); } }
+                        save-schedule := ActionButton { label: @tr("Save schedule"); enabled: !LaunchModel.saving && !LaunchModel.applying; clicked => { LaunchModel.save(); } }
+                    }
+                    if LaunchModel.schedule.length == 0 : Text { text: @tr("No rules yet — the server stays up as you leave it."); color: Theme.fg-dim; }
+                    for rule[index] in LaunchModel.schedule : HorizontalLayout {
+                        spacing: 8px;
+                        rule-action := ComboBox { accessible-label: @tr("Rule action"); model: [@tr("Start"), @tr("Stop")]; current-value: rule.action == "start" ? @tr("Start") : @tr("Stop"); selected => { LaunchModel.update-rule(index, "action", self.current-index == 0 ? "start" : "stop"); } }
+                        rule-day := ComboBox { accessible-label: @tr("Rule day"); model: [@tr("Every day"), @tr("Monday"), @tr("Tuesday"), @tr("Wednesday"), @tr("Thursday"), @tr("Friday"), @tr("Saturday"), @tr("Sunday")]; current-value: rule.day == "mon" ? @tr("Monday") : rule.day == "tue" ? @tr("Tuesday") : rule.day == "wed" ? @tr("Wednesday") : rule.day == "thu" ? @tr("Thursday") : rule.day == "fri" ? @tr("Friday") : rule.day == "sat" ? @tr("Saturday") : rule.day == "sun" ? @tr("Sunday") : @tr("Every day"); selected => { LaunchModel.update-rule(index,"day", self.current-index == 1 ? "mon" : self.current-index == 2 ? "tue" : self.current-index == 3 ? "wed" : self.current-index == 4 ? "thu" : self.current-index == 5 ? "fri" : self.current-index == 6 ? "sat" : self.current-index == 7 ? "sun" : "every"); } }
+                        rule-hour := LineEdit { min-width: 50px; accessible-label: @tr("Rule hour"); text: rule.hour; edited(value) => { LaunchModel.update-rule(index, "hour", value); } }
+                        Text { text: ":"; color: Theme.fg; vertical-alignment: center; }
+                        rule-minute := LineEdit { min-width: 50px; accessible-label: @tr("Rule minute"); text: rule.minute; edited(value) => { LaunchModel.update-rule(index, "minute", value); } }
+                        remove-rule := ActionButton { label: @tr("Remove rule"); clicked => { LaunchModel.remove-rule(index); } }
+                    }
+                }
+                LaunchSection {
+                    title: @tr("Version");
+                    Text { text: @tr("Dangerous: changing the version can make the world and your mods or plugins incompatible."); color: #fab387; wrap: word-wrap; }
+                    Text { text: LaunchModel.current-version + " " + LaunchModel.current-loader; color: Theme.fg; }
+                    Text { text: @tr("The world and configs are kept — only the server jar is replaced."); color: Theme.fg-dim; wrap: word-wrap; }
+                    change-version := ActionButton { label: @tr("Change version"); enabled: ServerView.status == "stopped" && !LaunchModel.saving && !LaunchModel.applying; clicked => { LaunchModel.open-versions(); } }
+                    if ServerView.status != "stopped" : Text { text: @tr("Stop the server before switching versions."); color: #fab387; }
+                }
+            }
+        }
+    }
+    if LaunchModel.version-open : Rectangle {
+        width: 100%; height: 100%; background: Theme.surface0.with-alpha(0.85);
+        TouchArea { }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: 12px;
+            width: min(parent.width - 20px, 700px); height: min(parent.height - 24px, 600px);
+            background: Theme.surface1; border-width: 1px; border-color: Theme.edge; border-radius: 8px;
+            VerticalLayout {
+                padding: 18px; spacing: 9px;
+                Text { text: @tr("Change version"); color: Theme.fg; font-size: 21px; }
+                Text { text: @tr("Current: {0} {1}", LaunchModel.current-version, LaunchModel.current-loader); color: Theme.fg-dim; }
+                version-scroll := ScrollView { vertical-stretch: 1; VerticalLayout { spacing: 9px;
+                Text { text: @tr("Backup first. The world and configs stay, but the core will be replaced and there is no automatic rollback."); color: #fab387; wrap: word-wrap; }
+                if LaunchModel.versions-loading || LaunchModel.loaders-loading : Text { text: @tr("Loading versions…"); color: Theme.fg-dim; }
+                version-options := ComboBox { enabled: !LaunchModel.applying; accessible-label: @tr("Available Minecraft versions"); model: LaunchModel.versions; current-value: LaunchModel.picked-version; selected(value) => { LaunchModel.select-version(value); } }
+                version-input := LineEdit { enabled: !LaunchModel.applying; accessible-label: @tr("Minecraft version"); text: LaunchModel.picked-version; edited(value) => { LaunchModel.select-version(value); } }
+                if LaunchModel.needs-loader : VerticalLayout {
+                    spacing: 6px;
+                    loader-options := ComboBox { enabled: !LaunchModel.applying; accessible-label: @tr("Available loader versions"); model: LaunchModel.loaders; current-value: LaunchModel.picked-loader; selected(value) => { LaunchModel.select-loader(value); } }
+                    loader-input := LineEdit { enabled: !LaunchModel.applying; accessible-label: @tr("Loader version"); text: LaunchModel.picked-loader; edited(value) => { LaunchModel.select-loader(value); } }
+                }
+                if LaunchModel.version-error != "" : Text { text: LaunchModel.version-error; color: #f38ba8; wrap: word-wrap; }
+                Text { text: @tr("If the catalog is unavailable, enter versions manually."); color: Theme.fg-dim; wrap: word-wrap; }
+                if LaunchModel.applying : Text { text: LaunchModel.stage + (LaunchModel.progress < 0 ? @tr(" (unknown size)") : " " + round(LaunchModel.progress) + "%"); color: Theme.accent; }
+                } }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    cancel-version := ActionButton { label: @tr("Cancel"); enabled: !LaunchModel.applying; clicked => { LaunchModel.cancel(); } }
+                    apply-version := ActionButton { label: LaunchModel.applying ? @tr("Applying…") : @tr("I understand, change it"); accent: true; enabled: !LaunchModel.applying && !LaunchModel.saving && LaunchModel.picked-version != ""; clicked => { LaunchModel.request-apply(); } }
+                }
+            }
+        }
+    }
+    if LaunchModel.confirm-open : Rectangle {
+        width: 100%; height: 100%; background: Theme.surface0.with-alpha(0.9);
+        TouchArea { }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: 25px; width: min(parent.width - 20px, 600px); height: 250px;
+            background: Theme.surface2; border-color: #f38ba8; border-width: 1px; border-radius: 8px;
+            VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Text { text: @tr("Change version?"); color: Theme.fg; font-size: 20px; }
+                Text { text: @tr("{0} ({1}) → {2} ({3})", LaunchModel.current-version, LaunchModel.current-loader, LaunchModel.picked-version, LaunchModel.picked-loader); color: Theme.fg; wrap: word-wrap; }
+                Text { text: @tr("Backup first. The world and configs stay, but the core will be replaced and there is no automatic rollback."); color: #fab387; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    cancel-confirm := ActionButton { label: @tr("Cancel"); clicked => { LaunchModel.confirm-open = false; } }
+                    confirm-apply := ActionButton { label: @tr("Change version"); accent: true; clicked => { LaunchModel.confirm(); } }
+                }
+            }
+        }
+    }
+}

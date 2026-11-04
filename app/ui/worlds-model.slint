@@ -1,0 +1,51 @@
+export struct WorldItem { name: string, size-text: string, modified: string, has-backup: bool, selected: bool }
+export struct BackupItem { name: string }
+export struct DatapackItem { name: string, enabled: bool, kind: string }
+export struct GameruleItem { name: string, value: string }
+export struct DatapackProject { project-id: string, title: string, description: string, downloads: string, icon: image }
+export global WorldsModel {
+    in-out property <string> server-id;
+    in-out property <bool> loading;
+    in-out property <bool> ready;
+    in-out property <bool> busy;
+    in-out property <string> error;
+    in-out property <[WorldItem]> worlds;
+    in-out property <string> selected-world;
+    in-out property <[DatapackItem]> datapacks;
+    in-out property <bool> settings-loading;
+    in-out property <string> settings-error;
+    in-out property <string> seed: "unknown";
+    in-out property <string> difficulty: "unknown";
+    in-out property <bool> hardcore;
+    in-out property <bool> allow-cheats;
+    in-out property <[GameruleItem]> gamerules;
+    in-out property <[BackupItem]> backups;
+    in-out property <int> backup-count;
+    in-out property <bool> backup-dialog;
+    in-out property <bool> auto-loading;
+    in-out property <string> auto-days: "0";
+    in-out property <string> auto-keep: "0";
+    in-out property <bool> saving-auto;
+    in-out property <string> auto-error;
+    in-out property <string> restore-target;
+    in-out property <string> confirm-kind;
+    in-out property <string> confirm-target;
+    in-out property <string> rename-name;
+    in-out property <string> confirm-error;
+    in-out property <bool> picking;
+    in-out property <bool> installing;
+    in-out property <string> download-url;
+    in-out property <bool> mr-dialog;
+    in-out property <string> mr-query;
+    in-out property <bool> mr-searching;
+    in-out property <string> mr-error;
+    in-out property <[DatapackProject]> mr-results;
+    callback open(string); callback close(); callback refresh(); callback select-world(string);
+    callback backup(string); callback delete-world(string);
+    callback open-backups(); callback close-backups(); callback save-auto();
+    callback rename-backup(string); callback restore-backup(string); callback delete-backup(string);
+    callback confirm(); callback cancel(); callback cancel-work();
+    callback pick-install(bool); callback download(); callback toggle-pack(string,bool); callback delete-pack(string,bool);
+    callback open-modrinth(); callback close-modrinth(); callback search-modrinth(); callback install-modrinth(string);
+    callback edit-rule(int,string); callback apply-rule(int); callback apply-difficulty();
+}

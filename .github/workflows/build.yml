@@ -1,225 +1,165 @@
-name: release
+name: Rust Slint checks and packages
 
 on:
+  pull_request:
   push:
-    tags: ["v*"]
+    branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  linux:
-    name: Linux bundles
+  checks:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
-
-      - uses: pnpm/action-setup@v5
-        with:
-          version: 10.34.5
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Install system dependencies (Tauri v2)
+      - name: Native build and private DBus test dependencies
         run: |
           sudo apt-get update
-          # libayatana-appindicator3-dev Conflicts with libappindicator3-dev, so
-          # only the ayatana fork is installed — it provides the same tray API.
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libssl-dev \
-            patchelf \
-            rpm
-
+          sudo apt-get install -y pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxcb1-dev \
+            dbus-x11 xkb-data fonts-dejavu-core
       - uses: dtolnay/rust-toolchain@stable
-
-      - run: pnpm install --frozen-lockfile
-
-      - name: Build bundles
-        run: pnpm tauri build --bundles appimage deb rpm
-
-      # Release assets shouldn't contain spaces ("MC Server Manager_1.1.5_amd64.AppImage")
-      # — lowercase-with-dashes is friendlier for curl/wget.
-      - name: Normalize bundle file names
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+      - name: Rust gates (headless testing backend, no Minecraft/Java)
         run: |
-          cd target/release/bundle/appimage
-          for f in *.AppImage; do
-            lower="$(echo "${f%.AppImage}" | tr 'A-Z' 'a-z' | tr ' ' '-').AppImage"
-            [ "$f" != "$lower" ] && mv "$f" "$lower" || true
-          done
-          # Stable name for curl'ing `releases/latest/download/...`
-          cp -f mc-server-manager_*_amd64.AppImage mc-server-manager_amd64.AppImage
-          ls -la
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          cargo build --locked --features slint/mcp
+      - name: Validate release tag before packaging
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: cargo run --quiet --locked --example package -- tag "$RELEASE_TAG"
 
+  linux:
+    needs: checks
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Native Slint and packaging dependencies (glibc 2.35 build host)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxcb1-dev \
+            xkb-data fonts-dejavu-core xdg-utils file patchelf rpm cpio libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Never restore packaging staging/output, including empty directories.
+          cache-targets: 'false'
+          prefix-key: v1-packaging-cargo-only
+      - name: Install pinned standalone packager
+        run: cargo install cargo-packager --version 0.11.8 --locked
+      - name: AppImage, Debian and separate rpmbuild RPM
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: bash scripts/package-linux.sh
       - uses: actions/upload-artifact@v4
         with:
           name: bundles-linux
-          path: |
-            target/release/bundle/appimage/*.AppImage
-            target/release/bundle/deb/*.deb
-            target/release/bundle/rpm/*.rpm
+          path: target/release-assets/linux/*
           if-no-files-found: error
 
   windows:
-    name: Windows installers
+    needs: checks
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
-
-      - uses: pnpm/action-setup@v5
-        with:
-          version: 10.34.5
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-
       - uses: dtolnay/rust-toolchain@stable
-
-      - run: pnpm install --frozen-lockfile
-
-      # Fails fast on Windows-only Rust errors (cfg(windows) code is invisible
-      # to the Linux job), instead of waiting for the full frontend + bundle.
-      - name: Check Rust sources
-        run: cargo check --workspace --locked
-
-      - name: Build installers (NSIS + MSI)
-        run: pnpm tauri build
-
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Keep Cargo caches, but recompile rather than restore stale staging.
+          cache-targets: 'false'
+          prefix-key: v1-packaging-cargo-only
+      - name: Check native Windows configuration
+        run: cargo check --workspace --all-targets --locked
+      - name: Install pinned standalone packager
+        if: github.event_name != 'pull_request'
+        run: cargo install cargo-packager --version 0.11.8 --locked
+      - name: Native release, NSIS and WiX MSI (English and Russian)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: bundles-windows
-          path: |
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/msi/*.msi
+          path: target/release-assets/windows/*
           if-no-files-found: error
 
   nix:
-    name: Nix package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: DeterminateSystems/nix-installer-action@v4
-
-      - uses: cachix/install-nix-action@v27
-
-      - name: Build the flake package
-        run: nix build .#default
-
-      - name: Run flake checks
-        run: nix flake check --no-build
-
-  # Public binary cache, so `nix build` on a user's machine downloads the
-  # package instead of compiling it for ~10 minutes. Requires a free Cachix
-  # account: create one, run `cachix use <name>`, and add the resulting
-  # token as the CACHIX_AUTH_TOKEN repository secret. Skipped when unset.
-  #
-  # Note: `secrets` is NOT usable in `if:` (job-level or step-level), so the
-  # token is injected through a job-level `env` and the step checks the `env`
-  # context instead — an unset secret becomes an empty string and the step is
-  # skipped.
-  cachix:
-    name: Push to Cachix
-    needs: nix
+    needs: checks
     runs-on: ubuntu-latest
     env:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      # PRs (including same-repo PRs) never receive a cache credential.
+      CACHIX_AUTH_TOKEN: ${{ github.event_name != 'pull_request' && github.repository == 'BlockedSte899/mc-server-manager' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && secrets.CACHIX_AUTH_TOKEN || '' }}
     steps:
       - uses: actions/checkout@v6
-
       - uses: DeterminateSystems/nix-installer-action@v4
-
-      - uses: cachix/install-nix-action@v27
-
-      # The action has TWO phases: main (records the store listing BEFORE the
-      # build and sets up the substituter) and post (pushes the DELTA after
-      # the build). It must therefore run BEFORE `nix build` — placed after it
-      # the delta is empty and nothing is ever pushed.
-      - name: Set up Cachix
-        if: ${{ env.CACHIX_AUTH_TOKEN != '' }}
+      - name: Set up trusted optional cache BEFORE building
+        if: env.CACHIX_AUTH_TOKEN != ''
         uses: cachix/cachix-action@v16
         with:
           name: mc-server-manager
-          # NOTE: the action only reads the token from this INPUT (the env
-          # var CACHIX_AUTH_TOKEN is used by the `if:` guard above); without
-          # it the push is silently skipped.
-          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-          # The default daemon mode registers its post-build-hook in the USER
-          # nix config, but the builds run through the multi-user nix-daemon,
-          # whose builds never trigger a user-config hook — the daemon
-          # received nothing and the step still reported success. StoreScan
-          # (the delta of the store listing after the build) is deterministic.
+          authToken: ${{ env.CACHIX_AUTH_TOKEN }}
           useDaemon: false
           skipPush: false
-
-      # Rebuild in this fresh runner so the store holds the derivations to push
-      # (jobs don't share a store, so the `nix` job's build is not visible here).
-      - name: Build the flake package
-        run: nix build .#default
+      - name: Lint workflows and shell helpers with locked development tools
+        run: |
+          nix develop -c actionlint
+          nix develop -c shellcheck scripts/build-rpm.sh scripts/package-linux.sh scripts/inspect-linux-packages.sh
+          nix develop -c python3 scripts/validate-packager-configs.py
+      - run: nix build .#default
+      - run: nix flake check --no-build
 
   publish:
-    name: Publish GitHub Release
-    needs: [linux, windows, nix]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [checks, linux, windows, nix]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'BlockedSte899/mc-server-manager'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          merge-multiple: true
-
-      # NOTE: artifacts land in subdirectories (upload-artifact@v4 keeps paths
-      # relative to their common ancestor), so the glob must be recursive — a
-      # single-level `artifacts/*` used to produce an empty release.
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*
+          files: |
+            artifacts/bundles-linux/*.AppImage
+            artifacts/bundles-linux/*.deb
+            artifacts/bundles-linux/*.rpm
+            artifacts/bundles-windows/*.exe
+            artifacts/bundles-windows/*.msi
+            artifacts/bundles-linux/LICENSE
+            artifacts/bundles-linux/README.md
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
-            ## NixOS — AppImage (zero setup)
+            Rust + Slint packages; GPL-3.0-only. Corresponding source is the
+            repository source archive at this exact tag (GitHub's Source code
+            links), including Cargo.lock, packaging scripts and build instructions.
+            These unsigned packages need native-platform testing; do not assume
+            that older Tauri release assets have the same runtime requirements.
 
-            ```bash
-            curl -LO "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/mc-server-manager_${{ github.ref_name }}_amd64.AppImage"
-            chmod +x "mc-server-manager_${{ github.ref_name }}_amd64.AppImage"
-            ./mc-server-manager_${{ github.ref_name }}_amd64.AppImage
-            ```
+            Linux: download mc-server-manager_amd64.AppImage, chmod +x it, then
+            run it. FUSE may be required; --appimage-extract-and-run is available.
+            Cross-distro/NixOS graphics compatibility is not guaranteed: prefer
+            the Nix package on NixOS. Debian/RPM need the declared distro libraries.
 
-            If FUSE is unavailable, run it with `--appimage-extract-and-run`.
+            Windows: choose the NSIS .exe or an English/Russian .msi.
+            Java is not bundled; configure a suitable JDK in Settings.
 
-            ## NixOS — flake (desktop entry, tray, nix profile)
-
-            ```nix
-            inputs.mc-server-manager.url = "github:${{ github.repository }}/${{ github.ref_name }}";
-            ```
-
-            Then add `inputs.mc-server-manager.packages.x86_64-linux.default` to
-            `environment.systemPackages`, or run it directly:
-
-            ```bash
-            nix run github:${{ github.repository }}/${{ github.ref_name }}
-            ```
-
-            Prebuilt binaries are published to Cachix. Without configuring it,
-            Nix compiles the app itself (dependencies always come from
-            cache.nixos.org). To download prebuilt instead:
-
-            ```nix
-            nix.settings.substituters = [ "https://mc-server-manager.cachix.org" ];
-            nix.settings.trusted-public-keys = [ "mc-server-manager.cachix.org-1:Hsl2QiUTpR2soBiVT3OMX+whjLoGkMooh05O0dGMbiI=" ];
-            ```
-
-            ## Windows
-
-            Grab the NSIS `…_x64-setup.exe` installer or the `.msi` from the
-            assets below.
+            Nix: nix run github:BlockedSte899/mc-server-manager/${{ github.ref_name }}
+            Optional public cache: https://mc-server-manager.cachix.org
+            Public key: mc-server-manager.cachix.org-1:Hsl2QiUTpR2soBiVT3OMX+whjLoGkMooh05O0dGMbiI=

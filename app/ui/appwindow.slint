@@ -1,0 +1,709 @@
+// Root window for the native Slint application.
+//
+// Owns all five navigation routes (Nav global) and draws the toast stack.
+// The fallback is unreachable from supported navigation. Screen content lives in dedicated
+// files; shared types/globals live in widgets.slint.
+
+import { Palette } from "std-widgets.slint";
+import { Nav, ServersModel, TestProbe, ToastsModel, ServerView, ConsoleModel, LogsModel } from "widgets.slint";
+import { ServersScreen } from "servers-screen.slint";
+import { ServerScreen } from "server-screen.slint";
+import { SettingsScreen } from "settings-screen.slint";
+import { SettingsModel } from "settings-model.slint";
+import { Theme } from "theme.slint";
+import { DesktopModel } from "desktop-model.slint";
+export { DesktopModel } from "desktop-model.slint";
+import { LaunchModel } from "launch-model.slint";
+import { FilesModel, EditorModel, ImageViewerModel } from "files-model.slint";
+import { WorldsModel } from "worlds-model.slint";
+import { ModsModel } from "mods-model.slint";
+import { ConfigModel } from "config-model.slint";
+import { VelocityModel } from "velocity-model.slint";
+import { PlayersModel } from "players-model.slint";
+import { WizardModel, ImportModel, ExportModel } from "provision-models.slint";
+import { WizardScreen } from "wizard-screen.slint";
+import { ImportScreen } from "import-screen.slint";
+export { WizardModel, ImportModel, ExportModel } from "provision-models.slint";
+export { ConfigModel, QuickProperty } from "config-model.slint";
+export { VelocityModel, VelocityBackend, VelocityCandidate } from "velocity-model.slint";
+export { PlayersModel, OnlinePlayer } from "players-model.slint";
+export { ModsModel, InstalledMod, ModProject, GalleryImage } from "mods-model.slint";
+export { WorldsModel, WorldItem, BackupItem, DatapackItem, GameruleItem, DatapackProject } from "worlds-model.slint";
+export { FilesModel, EditorModel, ImageViewerModel, FileItem, Breadcrumb } from "files-model.slint";
+export { LaunchModel, ScheduleItem } from "launch-model.slint";
+export { SettingsModel, JavaInstallItem, JavaOverrideItem } from "settings-model.slint";
+export { Theme } from "theme.slint";
+
+// Re-export the UI contract so the Rust side reaches everything
+// through include_modules!(). (ConfirmDialog is exported from
+// widgets.slint and consumed inside servers-screen.slint, which the
+// contract considers sufficient. TestProbe is a testing helper — kept
+// out of the Rust API on purpose.)
+export { Nav, ServersModel, ToastsModel, ServerItem, ToastItem } from "widgets.slint";
+export { ServerView, ConsoleModel, LogsModel, CommandSuggestion } from "widgets.slint";
+
+// ─── Flat button used by the placeholder screen ───
+
+component GhostButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+
+    height: 34px;
+    min-width: 140px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: ghost-ta.has-hover ? Theme.accent : Theme.edge;
+    background: ghost-ta.has-hover ? Theme.surface2 : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    ghost-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        // The wrapped button already carries the label; do not duplicate
+        // it in the accessibility tree.
+        accessible-role: none;
+    }
+}
+
+// ─── Defensive fallback for an unknown route, not a supported screen ───
+
+component PlaceholderScreen inherits Rectangle {
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 520px;
+                height: 216px;
+                background: Theme.surface1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.edge;
+                VerticalLayout {
+                    padding: 28px;
+                    spacing: 10px;
+                    alignment: center;
+                    Text {
+                        text: Nav.current-screen;
+                        font-size: 20px;
+                        font-weight: 700;
+                        color: Theme.fg;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: @tr("This screen arrives in a later migration stage");
+                        font-size: 13px;
+                        color: Theme.fg-dim;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        visible: Nav.current-screen == "server" && Nav.server-id != "";
+                        text: @tr("Server ID: {0}", Nav.server-id);
+                        font-size: 12px;
+                        color: Theme.accent;
+                        horizontal-alignment: center;
+                    }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        alignment: center;
+                        GhostButton {
+                            label: @tr("Back to Servers");
+                            clicked => { Nav.current-screen = "servers"; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── Root window ───
+
+export component AppWindow inherits Window {
+    out property <bool> desktop-tray-enabled: DesktopModel.tray-enabled;
+    out property <bool> desktop-tray-ready: DesktopModel.tray-ready;
+    out property <string> desktop-tray-status: DesktopModel.tray-status;
+    out property <string> desktop-tray-error: DesktopModel.tray-error;
+    out property <bool> desktop-window-visible: DesktopModel.window-visible;
+    out property <bool> desktop-quitting: DesktopModel.quitting;
+    out property <string> desktop-shutdown-state: DesktopModel.shutdown-state;
+    out property <bool> desktop-notifications-enabled: DesktopModel.notifications-enabled;
+    out property <int> desktop-notifications-pending: DesktopModel.notifications-pending;
+    out property <bool> desktop-notification-error: DesktopModel.notification-error;
+    probe-desktop-tray-enabled := TestProbe {value: root.desktop-tray-enabled ? "true" : "false";}
+    probe-desktop-tray-ready := TestProbe {value: root.desktop-tray-ready ? "true" : "false";}
+    probe-desktop-tray-status := TestProbe {value: root.desktop-tray-status;}
+    probe-desktop-tray-error := TestProbe {value: root.desktop-tray-error;}
+    probe-desktop-window-visible := TestProbe {value: root.desktop-window-visible ? "true" : "false";}
+    probe-desktop-quitting := TestProbe {value: root.desktop-quitting ? "true" : "false";}
+    probe-desktop-shutdown-state := TestProbe {value: root.desktop-shutdown-state;}
+    probe-desktop-notifications-enabled := TestProbe {value: root.desktop-notifications-enabled ? "true" : "false";}
+    probe-desktop-notifications-pending := TestProbe {value: "\{root.desktop-notifications-pending}";}
+    probe-desktop-notification-error := TestProbe {value: root.desktop-notification-error ? "true" : "false";}
+    out property <bool> wizard-ready: WizardModel.ready;
+    out property <string> wizard-core: WizardModel.core;
+    out property <string> wizard-version: WizardModel.mc-version;
+    out property <string> wizard-java: WizardModel.java-major;
+    out property <bool> wizard-java-touched: WizardModel.java-touched;
+    out property <bool> wizard-eula: WizardModel.accept-eula;
+    out property <bool> wizard-snapshots: WizardModel.include-snapshots;
+    out property <bool> wizard-busy: WizardModel.busy;
+    out property <bool> wizard-cancelling: WizardModel.cancelling;
+    out property <string> wizard-error: WizardModel.error;
+    out property <string> wizard-stage: WizardModel.stage;
+    out property <int> wizard-percent: WizardModel.percent;
+    out property <bool> wizard-indeterminate: WizardModel.indeterminate;
+    out property <string> wizard-job: WizardModel.job-id;
+    out property <string> wizard-result: WizardModel.result-id;
+    out property <bool> wizard-loading-versions: WizardModel.loading-versions;
+    out property <bool> wizard-loading-loaders: WizardModel.loading-loaders;
+    out property <bool> wizard-loading-java: WizardModel.loading-java;
+    out property <int> wizard-version-count: WizardModel.versions.length;
+    out property <int> wizard-loader-count: WizardModel.loaders.length;
+    out property <int> wizard-java-count: WizardModel.javas.length;
+    out property <bool> import-ready: ImportModel.ready;
+    out property <string> import-path: ImportModel.path;
+    out property <string> import-summary: ImportModel.summary;
+    out property <bool> import-eula: ImportModel.accept-eula;
+    out property <bool> import-picking: ImportModel.picking;
+    out property <bool> import-inspecting: ImportModel.inspecting;
+    out property <bool> import-busy: ImportModel.busy;
+    out property <bool> import-cancelling: ImportModel.cancelling;
+    out property <string> import-error: ImportModel.error;
+    out property <string> import-stage: ImportModel.stage;
+    out property <int> import-percent: ImportModel.percent;
+    out property <bool> import-indeterminate: ImportModel.indeterminate;
+    out property <string> import-job: ImportModel.job-id;
+    out property <string> import-result: ImportModel.result-id;
+    out property <int> import-warning-count: ImportModel.warnings.length;
+    out property <string> export-server: ExportModel.server-id;
+    out property <bool> export-busy: ExportModel.busy;
+    out property <bool> export-cancelling: ExportModel.cancelling;
+    out property <string> export-error: ExportModel.error;
+    out property <string> export-stage: ExportModel.stage;
+    out property <int> export-percent: ExportModel.percent;
+    out property <bool> export-indeterminate: ExportModel.indeterminate;
+    out property <string> export-job: ExportModel.job-id;
+    out property <string> export-result-path: ExportModel.result-path;
+    out property <string> export-result-name: ExportModel.result-name;
+    out property <int> export-files: ExportModel.files;
+    probe-wizard-ready := TestProbe {value: root.wizard-ready ? "true" : "false";}
+    probe-wizard-core := TestProbe {value: root.wizard-core;}
+    probe-wizard-version := TestProbe {value: root.wizard-version;}
+    probe-wizard-java := TestProbe {value: root.wizard-java;}
+    probe-wizard-java-touched := TestProbe {value: root.wizard-java-touched ? "true" : "false";}
+    probe-wizard-eula := TestProbe {value: root.wizard-eula ? "true" : "false";}
+    probe-wizard-snapshots := TestProbe {value: root.wizard-snapshots ? "true" : "false";}
+    probe-wizard-busy := TestProbe {value: root.wizard-busy ? "true" : "false";}
+    probe-wizard-cancelling := TestProbe {value: root.wizard-cancelling ? "true" : "false";}
+    probe-wizard-error := TestProbe {value: root.wizard-error;}
+    probe-wizard-stage := TestProbe {value: root.wizard-stage;}
+    probe-wizard-percent := TestProbe {value: "\{root.wizard-percent}";}
+    probe-wizard-indeterminate := TestProbe {value: root.wizard-indeterminate ? "true" : "false";}
+    probe-wizard-job := TestProbe {value: root.wizard-job;}
+    probe-wizard-result := TestProbe {value: root.wizard-result;}
+    probe-wizard-loading-versions := TestProbe {value: root.wizard-loading-versions ? "true" : "false";}
+    probe-wizard-loading-loaders := TestProbe {value: root.wizard-loading-loaders ? "true" : "false";}
+    probe-wizard-loading-java := TestProbe {value: root.wizard-loading-java ? "true" : "false";}
+    probe-wizard-version-count := TestProbe {value: "\{root.wizard-version-count}";}
+    probe-wizard-loader-count := TestProbe {value: "\{root.wizard-loader-count}";}
+    probe-wizard-java-count := TestProbe {value: "\{root.wizard-java-count}";}
+    probe-import-ready := TestProbe {value: root.import-ready ? "true" : "false";}
+    probe-import-path := TestProbe {value: root.import-path;}
+    probe-import-summary := TestProbe {value: root.import-summary;}
+    probe-import-eula := TestProbe {value: root.import-eula ? "true" : "false";}
+    probe-import-picking := TestProbe {value: root.import-picking ? "true" : "false";}
+    probe-import-inspecting := TestProbe {value: root.import-inspecting ? "true" : "false";}
+    probe-import-busy := TestProbe {value: root.import-busy ? "true" : "false";}
+    probe-import-cancelling := TestProbe {value: root.import-cancelling ? "true" : "false";}
+    probe-import-error := TestProbe {value: root.import-error;}
+    probe-import-stage := TestProbe {value: root.import-stage;}
+    probe-import-percent := TestProbe {value: "\{root.import-percent}";}
+    probe-import-indeterminate := TestProbe {value: root.import-indeterminate ? "true" : "false";}
+    probe-import-job := TestProbe {value: root.import-job;}
+    probe-import-result := TestProbe {value: root.import-result;}
+    probe-import-warning-count := TestProbe {value: "\{root.import-warning-count}";}
+    probe-export-server := TestProbe {value: root.export-server;}
+    probe-export-busy := TestProbe {value: root.export-busy ? "true" : "false";}
+    probe-export-cancelling := TestProbe {value: root.export-cancelling ? "true" : "false";}
+    probe-export-error := TestProbe {value: root.export-error;}
+    probe-export-stage := TestProbe {value: root.export-stage;}
+    probe-export-percent := TestProbe {value: "\{root.export-percent}";}
+    probe-export-indeterminate := TestProbe {value: root.export-indeterminate ? "true" : "false";}
+    probe-export-job := TestProbe {value: root.export-job;}
+    probe-export-result-path := TestProbe {value: root.export-result-path;}
+    probe-export-result-name := TestProbe {value: root.export-result-name;}
+    probe-export-files := TestProbe {value: "\{root.export-files}";}
+    out property <string> players-server: PlayersModel.server-id;
+    out property <bool> players-ready: PlayersModel.ready;
+    out property <bool> players-loading: PlayersModel.loading;
+    out property <bool> players-refreshing: PlayersModel.refreshing;
+    out property <bool> players-busy: PlayersModel.busy;
+    out property <bool> players-syncing: PlayersModel.syncing;
+    out property <string> players-error: PlayersModel.error;
+    out property <int> players-online-count: PlayersModel.online.length;
+    out property <int> players-whitelist-count: PlayersModel.whitelist.length;
+    out property <int> players-ops-count: PlayersModel.ops.length;
+    out property <int> players-banned-count: PlayersModel.banned.length;
+    out property <int> players-banned-ip-count: PlayersModel.banned-ips.length;
+    out property <int> players-cache-count: PlayersModel.cache-count;
+    out property <string> config-server: ConfigModel.server-id;
+    out property <bool> config-ready: ConfigModel.ready;
+    out property <bool> config-loading: ConfigModel.loading;
+    out property <bool> config-saving: ConfigModel.saving;
+    out property <bool> config-picking: ConfigModel.picking;
+    out property <bool> config-dirty: ConfigModel.dirty;
+    out property <bool> config-discard-open: ConfigModel.discard-open;
+    out property <string> config-error: ConfigModel.error;
+    out property <bool> config-has-icon: ConfigModel.has-icon;
+    out property <string> velocity-server: VelocityModel.server-id;
+    out property <bool> velocity-ready: VelocityModel.ready;
+    out property <bool> velocity-loading: VelocityModel.loading;
+    out property <bool> velocity-saving: VelocityModel.saving;
+    out property <bool> velocity-dirty: VelocityModel.dirty;
+    out property <bool> velocity-discard-open: VelocityModel.discard-open;
+    out property <bool> velocity-has-secret: VelocityModel.has-secret;
+    out property <bool> velocity-native-format: VelocityModel.native-format;
+    out property <string> velocity-error: VelocityModel.error;
+    out property <int> velocity-server-count: VelocityModel.servers.length;
+    out property <int> velocity-candidate-count: VelocityModel.candidates.length;
+    out property <bool> velocity-add-dialog: VelocityModel.add-dialog;
+    probe-players-server := TestProbe { value: root.players-server; }
+    probe-players-ready := TestProbe { value: root.players-ready ? "true" : "false"; }
+    probe-players-loading := TestProbe { value: root.players-loading ? "true" : "false"; }
+    probe-players-refreshing := TestProbe { value: root.players-refreshing ? "true" : "false"; }
+    probe-players-busy := TestProbe { value: root.players-busy ? "true" : "false"; }
+    probe-players-syncing := TestProbe { value: root.players-syncing ? "true" : "false"; }
+    probe-players-error := TestProbe { value: root.players-error; }
+    probe-players-online-count := TestProbe { value: "\{root.players-online-count}"; }
+    probe-players-whitelist-count := TestProbe { value: "\{root.players-whitelist-count}"; }
+    probe-players-ops-count := TestProbe { value: "\{root.players-ops-count}"; }
+    probe-players-banned-count := TestProbe { value: "\{root.players-banned-count}"; }
+    probe-players-banned-ip-count := TestProbe { value: "\{root.players-banned-ip-count}"; }
+    probe-players-cache-count := TestProbe { value: "\{root.players-cache-count}"; }
+    probe-config-server := TestProbe { value: root.config-server; }
+    probe-config-ready := TestProbe { value: root.config-ready ? "true" : "false"; }
+    probe-config-loading := TestProbe { value: root.config-loading ? "true" : "false"; }
+    probe-config-saving := TestProbe { value: root.config-saving ? "true" : "false"; }
+    probe-config-picking := TestProbe { value: root.config-picking ? "true" : "false"; }
+    probe-config-dirty := TestProbe { value: root.config-dirty ? "true" : "false"; }
+    probe-config-discard-open := TestProbe { value: root.config-discard-open ? "true" : "false"; }
+    probe-config-error := TestProbe { value: root.config-error; }
+    probe-config-has-icon := TestProbe { value: root.config-has-icon ? "true" : "false"; }
+    probe-velocity-server := TestProbe { value: root.velocity-server; }
+    probe-velocity-ready := TestProbe { value: root.velocity-ready ? "true" : "false"; }
+    probe-velocity-loading := TestProbe { value: root.velocity-loading ? "true" : "false"; }
+    probe-velocity-saving := TestProbe { value: root.velocity-saving ? "true" : "false"; }
+    probe-velocity-dirty := TestProbe { value: root.velocity-dirty ? "true" : "false"; }
+    probe-velocity-discard-open := TestProbe { value: root.velocity-discard-open ? "true" : "false"; }
+    probe-velocity-has-secret := TestProbe { value: root.velocity-has-secret ? "true" : "false"; }
+    probe-velocity-native-format := TestProbe { value: root.velocity-native-format ? "true" : "false"; }
+    probe-velocity-error := TestProbe { value: root.velocity-error; }
+    probe-velocity-server-count := TestProbe { value: "\{root.velocity-server-count}"; }
+    probe-velocity-candidate-count := TestProbe { value: "\{root.velocity-candidate-count}"; }
+    probe-velocity-add-dialog := TestProbe { value: root.velocity-add-dialog ? "true" : "false"; }
+    out property <string> mods-server: ModsModel.server-id;
+    out property <string> mods-folder: ModsModel.folder;
+    out property <bool> mods-ready: ModsModel.ready;
+    out property <bool> mods-loading: ModsModel.loading;
+    out property <bool> mods-refreshing: ModsModel.refreshing;
+    out property <bool> mods-busy: ModsModel.busy;
+    out property <bool> mods-picking: ModsModel.picking;
+    out property <string> mods-error: ModsModel.error;
+    out property <string> mods-source: ModsModel.source;
+    out property <bool> mods-searching: ModsModel.searching;
+    out property <string> mods-search-error: ModsModel.search-error;
+    out property <int> mods-result-count: ModsModel.remote-results.length;
+    out property <int> mods-installed-count: ModsModel.installed.length;
+    out property <string> mods-expanded-key: ModsModel.expanded-key;
+    out property <int> mods-gallery-count: ModsModel.gallery.length;
+    out property <bool> mods-gallery-loading: ModsModel.gallery-loading;
+    out property <string> mods-gallery-error: ModsModel.gallery-error;
+    out property <bool> mods-delete-confirm: ModsModel.delete-confirm;
+    out property <string> mods-target: ModsModel.target;
+    out property <string> mods-progress: ModsModel.progress;
+    out property <int> mods-cache-count: ModsModel.cache-count;
+    probe-mods-server := TestProbe { value: root.mods-server; }
+    probe-mods-folder := TestProbe { value: root.mods-folder; }
+    probe-mods-ready := TestProbe { value: root.mods-ready ? "true" : "false"; }
+    probe-mods-loading := TestProbe { value: root.mods-loading ? "true" : "false"; }
+    probe-mods-refreshing := TestProbe { value: root.mods-refreshing ? "true" : "false"; }
+    probe-mods-busy := TestProbe { value: root.mods-busy ? "true" : "false"; }
+    probe-mods-picking := TestProbe { value: root.mods-picking ? "true" : "false"; }
+    probe-mods-error := TestProbe { value: root.mods-error; }
+    probe-mods-source := TestProbe { value: root.mods-source; }
+    probe-mods-searching := TestProbe { value: root.mods-searching ? "true" : "false"; }
+    probe-mods-search-error := TestProbe { value: root.mods-search-error; }
+    probe-mods-result-count := TestProbe { value: "\{root.mods-result-count}"; }
+    probe-mods-installed-count := TestProbe { value: "\{root.mods-installed-count}"; }
+    probe-mods-expanded-key := TestProbe { value: root.mods-expanded-key; }
+    probe-mods-gallery-count := TestProbe { value: "\{root.mods-gallery-count}"; }
+    probe-mods-gallery-loading := TestProbe { value: root.mods-gallery-loading ? "true" : "false"; }
+    probe-mods-gallery-error := TestProbe { value: root.mods-gallery-error; }
+    probe-mods-delete-confirm := TestProbe { value: root.mods-delete-confirm ? "true" : "false"; }
+    probe-mods-target := TestProbe { value: root.mods-target; }
+    probe-mods-progress := TestProbe { value: root.mods-progress; }
+    probe-mods-cache-count := TestProbe { value: "\{root.mods-cache-count}"; }
+    title: "MC Server Manager";
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 940px;
+    min-height: 620px;
+    background: Theme.surface0;
+
+    out property <string> worlds-server: WorldsModel.server-id;
+    out property <int> worlds-count: WorldsModel.worlds.length;
+    out property <string> worlds-selected: WorldsModel.selected-world;
+    out property <bool> worlds-loading: WorldsModel.loading;
+    out property <bool> worlds-ready: WorldsModel.ready;
+    out property <bool> worlds-busy: WorldsModel.busy;
+    out property <string> worlds-error: WorldsModel.error;
+    out property <bool> worlds-settings-loading: WorldsModel.settings-loading;
+    out property <string> worlds-settings-error: WorldsModel.settings-error;
+    out property <string> worlds-seed: WorldsModel.seed;
+    out property <string> worlds-difficulty: WorldsModel.difficulty;
+    out property <bool> worlds-hardcore: WorldsModel.hardcore;
+    out property <bool> worlds-allow-cheats: WorldsModel.allow-cheats;
+    out property <int> worlds-rule-count: WorldsModel.gamerules.length;
+    out property <int> worlds-pack-count: WorldsModel.datapacks.length;
+    out property <int> worlds-backup-count: WorldsModel.backup-count;
+    out property <bool> worlds-backup-dialog: WorldsModel.backup-dialog;
+    out property <string> worlds-confirm-kind: WorldsModel.confirm-kind;
+    out property <string> worlds-confirm-target: WorldsModel.confirm-target;
+    out property <string> worlds-confirm-error: WorldsModel.confirm-error;
+    out property <bool> worlds-auto-loading: WorldsModel.auto-loading;
+    out property <bool> worlds-saving-auto: WorldsModel.saving-auto;
+    out property <string> worlds-auto-days: WorldsModel.auto-days;
+    out property <string> worlds-auto-keep: WorldsModel.auto-keep;
+    out property <string> worlds-auto-error: WorldsModel.auto-error;
+    out property <bool> worlds-picking: WorldsModel.picking;
+    out property <bool> worlds-installing: WorldsModel.installing;
+    out property <bool> worlds-mr-searching: WorldsModel.mr-searching;
+    out property <bool> worlds-mr-dialog: WorldsModel.mr-dialog;
+    out property <string> worlds-mr-error: WorldsModel.mr-error;
+    out property <int> worlds-mr-count: WorldsModel.mr-results.length;
+    probe-worlds-server := TestProbe { value: root.worlds-server; }
+    probe-worlds-count := TestProbe { value: "\{root.worlds-count}"; }
+    probe-worlds-selected := TestProbe { value: root.worlds-selected; }
+    probe-worlds-loading := TestProbe { value: root.worlds-loading ? "true" : "false"; }
+    probe-worlds-ready := TestProbe { value: root.worlds-ready ? "true" : "false"; }
+    probe-worlds-busy := TestProbe { value: root.worlds-busy ? "true" : "false"; }
+    probe-worlds-error := TestProbe { value: root.worlds-error; }
+    probe-worlds-settings-loading := TestProbe { value: root.worlds-settings-loading ? "true" : "false"; }
+    probe-worlds-settings-error := TestProbe { value: root.worlds-settings-error; }
+    probe-worlds-seed := TestProbe { value: root.worlds-seed; }
+    probe-worlds-difficulty := TestProbe { value: root.worlds-difficulty; }
+    probe-worlds-hardcore := TestProbe { value: root.worlds-hardcore ? "true" : "false"; }
+    probe-worlds-allow-cheats := TestProbe { value: root.worlds-allow-cheats ? "true" : "false"; }
+    probe-worlds-rule-count := TestProbe { value: "\{root.worlds-rule-count}"; }
+    probe-worlds-pack-count := TestProbe { value: "\{root.worlds-pack-count}"; }
+    probe-worlds-backup-count := TestProbe { value: "\{root.worlds-backup-count}"; }
+    probe-worlds-backup-dialog := TestProbe { value: root.worlds-backup-dialog ? "true" : "false"; }
+    probe-worlds-confirm-kind := TestProbe { value: root.worlds-confirm-kind; }
+    probe-worlds-confirm-target := TestProbe { value: root.worlds-confirm-target; }
+    probe-worlds-confirm-error := TestProbe { value: root.worlds-confirm-error; }
+    probe-worlds-auto-loading := TestProbe { value: root.worlds-auto-loading ? "true" : "false"; }
+    probe-worlds-saving-auto := TestProbe { value: root.worlds-saving-auto ? "true" : "false"; }
+    probe-worlds-auto-days := TestProbe { value: root.worlds-auto-days; }
+    probe-worlds-auto-keep := TestProbe { value: root.worlds-auto-keep; }
+    probe-worlds-auto-error := TestProbe { value: root.worlds-auto-error; }
+    probe-worlds-picking := TestProbe { value: root.worlds-picking ? "true" : "false"; }
+    probe-worlds-installing := TestProbe { value: root.worlds-installing ? "true" : "false"; }
+    probe-worlds-mr-searching := TestProbe { value: root.worlds-mr-searching ? "true" : "false"; }
+    probe-worlds-mr-dialog := TestProbe { value: root.worlds-mr-dialog ? "true" : "false"; }
+    probe-worlds-mr-error := TestProbe { value: root.worlds-mr-error; }
+    probe-worlds-mr-count := TestProbe { value: "\{root.worlds-mr-count}"; }
+
+    out property <string> files-server: FilesModel.server-id;
+    out property <string> files-path: FilesModel.path;
+    out property <int> files-count: FilesModel.entries.length;
+    out property <int> files-selected: FilesModel.selected-count;
+    out property <bool> files-loading: FilesModel.loading;
+    out property <bool> files-ready: FilesModel.ready;
+    out property <bool> files-can-unzip: FilesModel.can-unzip;
+    out property <bool> files-busy: FilesModel.busy;
+    out property <bool> files-picking: FilesModel.picking;
+    out property <string> files-error: FilesModel.error;
+    out property <string> files-dialog: FilesModel.dialog;
+    out property <int> files-clipboard-count: FilesModel.clipboard-count;
+    out property <string> files-clipboard-mode: FilesModel.clipboard-mode;
+    out property <string> files-view: FilesModel.view;
+    out property <string> files-sort-key: FilesModel.sort-key;
+    out property <bool> files-sort-desc: FilesModel.sort-desc;
+    out property <bool> editor-open: EditorModel.open;
+    out property <bool> editor-ready: EditorModel.ready;
+    out property <bool> editor-loading: EditorModel.loading;
+    out property <bool> editor-saving: EditorModel.saving;
+    out property <bool> editor-dirty: EditorModel.dirty;
+    out property <bool> editor-discard-open: EditorModel.discard-open;
+    out property <string> editor-name: EditorModel.name;
+    out property <string> editor-error: EditorModel.error;
+    out property <bool> image-open: ImageViewerModel.open;
+    out property <bool> image-loading: ImageViewerModel.loading;
+    out property <string> image-name: ImageViewerModel.name;
+    out property <string> image-size: ImageViewerModel.size;
+    out property <string> image-error: ImageViewerModel.error;
+    probe-files-server := TestProbe { value: root.files-server; }
+    probe-files-path := TestProbe { value: root.files-path; }
+    probe-files-count := TestProbe { value: "\{root.files-count}"; }
+    probe-files-selected := TestProbe { value: "\{root.files-selected}"; }
+    probe-files-loading := TestProbe { value: root.files-loading ? "true" : "false"; }
+    probe-files-ready := TestProbe { value: root.files-ready ? "true" : "false"; }
+    probe-files-can-unzip := TestProbe { value: root.files-can-unzip ? "true" : "false"; }
+    probe-files-busy := TestProbe { value: root.files-busy ? "true" : "false"; }
+    probe-files-picking := TestProbe { value: root.files-picking ? "true" : "false"; }
+    probe-files-error := TestProbe { value: root.files-error; }
+    probe-files-dialog := TestProbe { value: root.files-dialog; }
+    probe-files-clipboard-count := TestProbe { value: "\{root.files-clipboard-count}"; }
+    probe-files-clipboard-mode := TestProbe { value: root.files-clipboard-mode; }
+    probe-files-view := TestProbe { value: root.files-view; }
+    probe-files-sort-key := TestProbe { value: root.files-sort-key; }
+    probe-files-sort-desc := TestProbe { value: root.files-sort-desc ? "true" : "false"; }
+    probe-editor-open := TestProbe { value: root.editor-open ? "true" : "false"; }
+    probe-editor-ready := TestProbe { value: root.editor-ready ? "true" : "false"; }
+    probe-editor-loading := TestProbe { value: root.editor-loading ? "true" : "false"; }
+    probe-editor-saving := TestProbe { value: root.editor-saving ? "true" : "false"; }
+    probe-editor-dirty := TestProbe { value: root.editor-dirty ? "true" : "false"; }
+    probe-editor-discard-open := TestProbe { value: root.editor-discard-open ? "true" : "false"; }
+    probe-editor-name := TestProbe { value: root.editor-name; }
+    probe-editor-error := TestProbe { value: root.editor-error; }
+    probe-image-open := TestProbe { value: root.image-open ? "true" : "false"; }
+    probe-image-loading := TestProbe { value: root.image-loading ? "true" : "false"; }
+    probe-image-name := TestProbe { value: root.image-name; }
+    probe-image-size := TestProbe { value: root.image-size; }
+    probe-image-error := TestProbe { value: root.image-error; }
+
+    // ─── Testable state mirrors (Slint 1.18 has no @testable) ────────
+    // Contract state mirrored twice: as plain out properties for the
+    // Rust side (tests read the getters) and as TestProbe children for
+    // agent tooling (addressed by element id, value readable through
+    // accessible-label). Source of both mirrors is the same global.
+    out property <string> current-screen: Nav.current-screen; // servers|server|settings|import|wizard
+    out property <int> server-count: ServersModel.items.length;
+    out property <bool> has-servers: ServersModel.items.length > 0;
+    out property <int> toast-count: ToastsModel.items.length;
+    out property <string> active-tab: ServerView.active-tab;
+    out property <string> selected-server: ServerView.server-id;
+    out property <string> selected-status: ServerView.status;
+    out property <int> console-total: ConsoleModel.line-count;
+    out property <int> console-visible: ConsoleModel.lines.length;
+    out property <bool> console-loading: ConsoleModel.loading;
+    out property <bool> console-booted: ConsoleModel.booted;
+    out property <string> console-query: ConsoleModel.query;
+    out property <string> console-input: ConsoleModel.command;
+    out property <bool> console-hints: ConsoleModel.hints-visible;
+    out property <bool> console-following: ConsoleModel.following;
+    out property <int> logs-count: LogsModel.lines.length;
+    out property <string> logs-total: LogsModel.total-lines;
+    out property <bool> logs-truncated: LogsModel.truncated;
+    out property <bool> logs-loading: LogsModel.loading;
+    out property <string> logs-error: LogsModel.error;
+    out property <bool> logs-following: LogsModel.following;
+    out property <bool> settings-loading: SettingsModel.loading;
+    out property <bool> settings-saving: SettingsModel.saving;
+    out property <bool> settings-scanning: SettingsModel.scanning;
+    out property <bool> settings-picking: SettingsModel.picking;
+    out property <bool> settings-dirty: SettingsModel.dirty;
+    out property <string> settings-error: SettingsModel.error;
+    out property <string> settings-query: SettingsModel.query;
+    out property <string> settings-category: SettingsModel.category;
+    out property <string> settings-language: SettingsModel.lang;
+    out property <string> theme-id: Theme.theme-id;
+    out property <string> settings-directory: SettingsModel.servers-dir;
+    out property <int> settings-java-count: SettingsModel.java-installs.length;
+    out property <int> settings-override-count: SettingsModel.java-overrides.length;
+    out property <bool> settings-autostart: SettingsModel.autostart;
+    out property <bool> settings-autostart-known: SettingsModel.autostart-known;
+    out property <string> launch-server: LaunchModel.server-id;
+    out property <bool> launch-loading: LaunchModel.loading;
+    out property <bool> launch-ready: LaunchModel.ready;
+    out property <bool> launch-saving: LaunchModel.saving;
+    out property <bool> launch-dirty: LaunchModel.dirty;
+    out property <string> launch-error: LaunchModel.error;
+    out property <string> launch-min-ram: LaunchModel.min-ram;
+    out property <string> launch-max-ram: LaunchModel.max-ram;
+    out property <string> launch-preset: LaunchModel.preset;
+    out property <string> launch-java-choice: LaunchModel.java-choice;
+    out property <string> launch-resolved-path: LaunchModel.resolved-path;
+    out property <string> launch-command: LaunchModel.command;
+    out property <string> launch-preview-error: LaunchModel.preview-error;
+    out property <bool> launch-resolving: LaunchModel.resolving;
+    out property <bool> launch-scanning: LaunchModel.scanning;
+    out property <bool> launch-picking: LaunchModel.picking;
+    out property <int> launch-java-count: LaunchModel.java-installs.length;
+    out property <int> launch-rule-count: LaunchModel.schedule.length;
+    out property <bool> launch-auto-start: LaunchModel.auto-start;
+    out property <bool> launch-watchdog: LaunchModel.watchdog;
+    out property <bool> launch-version-open: LaunchModel.version-open;
+    out property <bool> launch-confirm-open: LaunchModel.confirm-open;
+    out property <bool> launch-applying: LaunchModel.applying;
+    out property <bool> launch-versions-loading: LaunchModel.versions-loading;
+    out property <bool> launch-loaders-loading: LaunchModel.loaders-loading;
+    out property <string> launch-version: LaunchModel.current-version;
+    out property <string> launch-picked-version: LaunchModel.picked-version;
+    out property <string> launch-picked-loader: LaunchModel.picked-loader;
+    out property <string> launch-version-error: LaunchModel.version-error;
+    out property <float> launch-progress: LaunchModel.progress;
+    out property <string> launch-stage: LaunchModel.stage;
+
+    // Native Slint clipboard; joined text is built only on explicit Copy.
+    callback copy-text(string);
+    copy-text(text) => { clipboard.text = text; clipboard.select-all(); clipboard.copy(); }
+    clipboard := TextInput { width: 1px; height: 1px; opacity: 0; accessible-role: none; }
+
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+    }
+
+    // Test probes: silent 1×1 elements; element ids are the test address,
+    // accessible-label is the value (slint MCP / ElementHandle API).
+    probe-current-screen := TestProbe {
+        value: root.current-screen;
+    }
+    probe-server-count := TestProbe {
+        value: "\{root.server-count}";
+    }
+    probe-has-servers := TestProbe {
+        value: root.has-servers ? "true" : "false";
+    }
+    probe-toast-count := TestProbe {
+        value: "\{root.toast-count}";
+    }
+    probe-active-tab := TestProbe { value: root.active-tab; }
+    probe-selected-server := TestProbe { value: root.selected-server; }
+    probe-selected-status := TestProbe { value: root.selected-status; }
+    probe-console-total := TestProbe { value: "\{root.console-total}"; }
+    probe-console-visible := TestProbe { value: "\{root.console-visible}"; }
+    probe-console-loading := TestProbe { value: root.console-loading ? "true" : "false"; }
+    probe-console-booted := TestProbe { value: root.console-booted ? "true" : "false"; }
+    probe-console-query := TestProbe { value: root.console-query; }
+    probe-console-input := TestProbe { value: root.console-input; }
+    probe-console-hints := TestProbe { value: root.console-hints ? "true" : "false"; }
+    probe-console-following := TestProbe { value: root.console-following ? "true" : "false"; }
+    probe-logs-count := TestProbe { value: "\{root.logs-count}"; }
+    probe-logs-total := TestProbe { value: root.logs-total; }
+    probe-logs-truncated := TestProbe { value: root.logs-truncated ? "true" : "false"; }
+    probe-logs-loading := TestProbe { value: root.logs-loading ? "true" : "false"; }
+    probe-logs-error := TestProbe { value: root.logs-error; }
+    probe-logs-following := TestProbe { value: root.logs-following ? "true" : "false"; }
+    probe-settings-loading := TestProbe { value: root.settings-loading ? "true" : "false"; }
+    probe-settings-saving := TestProbe { value: root.settings-saving ? "true" : "false"; }
+    probe-settings-scanning := TestProbe { value: root.settings-scanning ? "true" : "false"; }
+    probe-settings-picking := TestProbe { value: root.settings-picking ? "true" : "false"; }
+    probe-settings-dirty := TestProbe { value: root.settings-dirty ? "true" : "false"; }
+    probe-settings-error := TestProbe { value: root.settings-error; }
+    probe-settings-query := TestProbe { value: root.settings-query; }
+    probe-settings-category := TestProbe { value: root.settings-category; }
+    probe-settings-language := TestProbe { value: root.settings-language; }
+    probe-theme-id := TestProbe { value: root.theme-id; }
+    probe-settings-directory := TestProbe { value: root.settings-directory; }
+    probe-settings-java-count := TestProbe { value: "\{root.settings-java-count}"; }
+    probe-settings-override-count := TestProbe { value: "\{root.settings-override-count}"; }
+    probe-settings-autostart := TestProbe { value: root.settings-autostart ? "true" : "false"; }
+    probe-settings-autostart-known := TestProbe { value: root.settings-autostart-known ? "true" : "false"; }
+    probe-launch-server := TestProbe { value: root.launch-server; }
+    probe-launch-loading := TestProbe { value: root.launch-loading ? "true" : "false"; }
+    probe-launch-ready := TestProbe { value: root.launch-ready ? "true" : "false"; }
+    probe-launch-saving := TestProbe { value: root.launch-saving ? "true" : "false"; }
+    probe-launch-dirty := TestProbe { value: root.launch-dirty ? "true" : "false"; }
+    probe-launch-error := TestProbe { value: root.launch-error; }
+    probe-launch-min-ram := TestProbe { value: root.launch-min-ram; }
+    probe-launch-max-ram := TestProbe { value: root.launch-max-ram; }
+    probe-launch-preset := TestProbe { value: root.launch-preset; }
+    probe-launch-java-choice := TestProbe { value: root.launch-java-choice; }
+    probe-launch-resolved-path := TestProbe { value: root.launch-resolved-path; }
+    probe-launch-command := TestProbe { value: root.launch-command; }
+    probe-launch-preview-error := TestProbe { value: root.launch-preview-error; }
+    probe-launch-resolving := TestProbe { value: root.launch-resolving ? "true" : "false"; }
+    probe-launch-scanning := TestProbe { value: root.launch-scanning ? "true" : "false"; }
+    probe-launch-picking := TestProbe { value: root.launch-picking ? "true" : "false"; }
+    probe-launch-java-count := TestProbe { value: "\{root.launch-java-count}"; }
+    probe-launch-rule-count := TestProbe { value: "\{root.launch-rule-count}"; }
+    probe-launch-auto-start := TestProbe { value: root.launch-auto-start ? "true" : "false"; }
+    probe-launch-watchdog := TestProbe { value: root.launch-watchdog ? "true" : "false"; }
+    probe-launch-version-open := TestProbe { value: root.launch-version-open ? "true" : "false"; }
+    probe-launch-confirm-open := TestProbe { value: root.launch-confirm-open ? "true" : "false"; }
+    probe-launch-applying := TestProbe { value: root.launch-applying ? "true" : "false"; }
+    probe-launch-versions-loading := TestProbe { value: root.launch-versions-loading ? "true" : "false"; }
+    probe-launch-loaders-loading := TestProbe { value: root.launch-loaders-loading ? "true" : "false"; }
+    probe-launch-version := TestProbe { value: root.launch-version; }
+    probe-launch-picked-version := TestProbe { value: root.launch-picked-version; }
+    probe-launch-picked-loader := TestProbe { value: root.launch-picked-loader; }
+    probe-launch-version-error := TestProbe { value: root.launch-version-error; }
+    probe-launch-progress := TestProbe { value: "\{root.launch-progress}"; }
+    probe-launch-stage := TestProbe { value: root.launch-stage; }
+
+    if Nav.current-screen == "servers" : ServersScreen {
+        width: 100%;
+        height: 100%;
+    }
+    if Nav.current-screen == "server" : ServerScreen { width: 100%; height: 100%; }
+    if Nav.current-screen == "settings" : SettingsScreen { width: 100%; height: 100%; }
+    if Nav.current-screen == "wizard" : WizardScreen { width: 100%; height: 100%; }
+    if Nav.current-screen == "import" : ImportScreen { width: 100%; height: 100%; }
+    if Nav.current-screen != "servers" && Nav.current-screen != "server" && Nav.current-screen != "settings" && Nav.current-screen != "wizard" && Nav.current-screen != "import" : PlaceholderScreen {
+        width: 100%;
+        height: 100%;
+    }
+
+    if DesktopModel.quitting : shutdown-overlay := Rectangle {
+        width: 100%; height: 100%; background: Theme.surface0;
+        TouchArea { }
+        VerticalLayout {
+            padding: 40px; spacing: 18px; alignment: center;
+            shutdown-heading := Text {text: @tr("Shutting down…"); color: Theme.fg; font-size: 24px; horizontal-alignment: center; accessible-role: text; accessible-label: self.text;}
+            shutdown-detail := Text {text: DesktopModel.shutdown-state == "waiting-for-jobs" ? @tr("Waiting for active operations to finish safely.") : @tr("Stopping servers…"); color: Theme.fg; font-size: 16px; wrap: word-wrap; horizontal-alignment: center; accessible-role: text; accessible-label: self.text;}
+            Text {text: @tr("The window will close after cleanup. Installers may take up to 15 minutes."); color: Theme.fg-dim; font-size: 14px; wrap: word-wrap; horizontal-alignment: center;}
+        }
+    }
+
+    // Toast stack — topmost, anchored to the bottom-right corner.
+    // Visibility timing/auto-hide is handled on the Rust side by
+    // mutating ToastsModel.items.
+    Rectangle {
+        private property <int> n: ToastsModel.items.length;
+        x: parent.width - self.width - 24px;
+        y: parent.height - self.height - 24px;
+        width: 360px;
+        height: self.n == 0 ? 0px : self.n * 44px + (self.n - 1) * 8px;
+        VerticalLayout {
+            spacing: 8px;
+            for t in ToastsModel.items : Rectangle {
+                height: 44px;
+                border-radius: 8px;
+                background: Theme.surface2;
+                border-width: 1px;
+                border-color: Theme.edge;
+                clip: true;
+                HorizontalLayout {
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 4px;
+                        background: t.kind == "success" ? #a6e3a1 : t.kind == "error" ? #f38ba8 : Theme.accent;
+                    }
+                    Text {
+                        text: t.message;
+                        font-size: 13px;
+                        color: Theme.fg;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}

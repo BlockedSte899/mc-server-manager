@@ -1,0 +1,53 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionButton } from "widgets.slint";
+import { ThemedLineEdit, ThemedCheckBox, ThemedComboBox } from "themed-widgets.slint";
+import { ImportModel } from "provision-models.slint";
+export component ImportScreen inherits Rectangle {
+    background: Theme.surface0;
+    private property <bool> editable: ImportModel.ready && !ImportModel.busy;
+    VerticalLayout { padding: 24px; spacing: 12px;
+        HorizontalLayout { spacing: 16px;
+            back := ActionButton { label: @tr("Back to Servers"); min-width: 180px; enabled: !ImportModel.busy; clicked => { ImportModel.back(); } }
+            Text { text: @tr("Import modpack"); font-size: 22px; color: Theme.fg; vertical-alignment: center; }
+        }
+        body := ScrollView { vertical-stretch: 1; content-width: self.width;
+            VerticalLayout { spacing: 10px; padding-right: 18px;
+                Text { text: @tr("Modrinth .mrpack or CurseForge .zip — Choose a file or enter its full path. Native drag-and-drop is unavailable."); color: Theme.fg-dim; wrap: word-wrap; }
+                path := ThemedLineEdit { text: ImportModel.path; enabled: root.editable; accessible-label: @tr("Pack path"); accessible-description: ImportModel.path; edited(value) => { ImportModel.path-edited(value); } }
+                HorizontalLayout { spacing: 12px;
+                    choose := ActionButton { label: @tr("Choose file"); min-width: 180px; enabled: root.editable && !ImportModel.picking; clicked => { ImportModel.pick-file(); } }
+                    inspect := ActionButton { label: ImportModel.inspecting ? @tr("Inspecting…") : @tr("Inspect offline"); min-width: 220px; enabled: root.editable && !ImportModel.inspecting; clicked => { ImportModel.inspect(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if ImportModel.summary != "" : summary := Text { text: ImportModel.summary; color: Theme.fg; wrap: word-wrap; accessible-label: self.text; }
+                Text { text: @tr("Server name (optional; defaults to pack name)"); color: Theme.fg; }
+                name := ThemedLineEdit { text <=> ImportModel.name; enabled: root.editable; accessible-label: @tr("Server name"); }
+                HorizontalLayout { spacing: 12px;
+                    VerticalLayout { spacing: 6px;
+                        Text { text: @tr("Java major"); color: Theme.fg; }
+                        java := ThemedComboBox { model: ["21","17","8"]; current-value <=> ImportModel.java-major; enabled: root.editable; accessible-label: @tr("Java major"); }
+                    }
+                    VerticalLayout { spacing: 6px;
+                        Text { text: @tr("Minimum RAM (MB)"); color: Theme.fg; }
+                        min-ram := ThemedLineEdit { text <=> ImportModel.min-ram; enabled: root.editable; accessible-label: @tr("Minimum RAM (MB)"); }
+                    }
+                    VerticalLayout { spacing: 6px;
+                        Text { text: @tr("Maximum RAM (MB)"); color: Theme.fg; }
+                        max-ram := ThemedLineEdit { text <=> ImportModel.max-ram; enabled: root.editable; accessible-label: @tr("Maximum RAM (MB)"); }
+                    }
+                }
+                for message in ImportModel.warnings : Text { text: message; color: #f9e2af; wrap: word-wrap; }
+                Text { text: @tr("Inspect is offline. Install resolves the trusted server core and may download required files. Pack scripts are never executed."); color: Theme.fg-dim; wrap: word-wrap; }
+            }
+        }
+        if ImportModel.error != "" : error := Text { text: ImportModel.error; color: #f38ba8; wrap: word-wrap; max-height: 60px; overflow: elide; accessible-label: self.text; }
+        if ImportModel.busy : progress := Text { text: ImportModel.cancelling ? @tr("Cancelling… waiting for active installer to finish safely") : ImportModel.stage + (ImportModel.indeterminate ? " …" : " · \{ImportModel.percent}%"); color: Theme.fg; wrap: word-wrap; }
+        eula := ThemedCheckBox { text: @tr("I accept the Minecraft EULA (minecraft.net/eula)"); checked <=> ImportModel.accept-eula; enabled: root.editable; }
+        HorizontalLayout { spacing: 12px;
+            submit := ActionButton { label: @tr("Install pack"); min-width: 200px; accent: true; enabled: root.editable && !ImportModel.inspecting && !ImportModel.picking; clicked => { ImportModel.submit(); } }
+            if ImportModel.busy : cancel := ActionButton { label: @tr("Cancel job"); min-width: 180px; enabled: !ImportModel.cancelling; clicked => { ImportModel.cancel-job(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}

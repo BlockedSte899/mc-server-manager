@@ -1,0 +1,58 @@
+export struct FileItem { name: string, relative-path: string, is-dir: bool, size-text: string, modified: string, selected: bool }
+export struct Breadcrumb { name: string, path: string }
+export global FilesModel {
+    in-out property <string> server-id;
+    in-out property <string> path;
+    in-out property <[FileItem]> entries;
+    in-out property <[Breadcrumb]> breadcrumbs;
+    in-out property <bool> loading;
+    in-out property <bool> busy;
+    in-out property <bool> picking;
+    in-out property <bool> ready;
+    in-out property <bool> can-unzip;
+    in-out property <bool> dragging;
+    in-out property <string> error;
+    in-out property <string> sort-key: "name";
+    in-out property <bool> sort-desc;
+    in-out property <string> view: "list";
+    in-out property <int> selected-count;
+    in-out property <int> clipboard-count;
+    in-out property <string> clipboard-mode;
+    in-out property <string> dialog;
+    in-out property <string> dialog-name;
+    in-out property <string> dialog-error;
+    callback open(string); callback close(); callback refresh();
+    callback navigate(string); callback up(); callback select(string,bool); callback select-all();
+    callback sort(string); callback toggle-sort(); callback set-view(string); callback open-entry(string);
+    callback new-file(); callback new-folder(); callback rename(); callback delete();
+    callback confirm(); callback cancel(); callback copy(); callback cut(); callback paste();
+    callback clear-clipboard(); callback upload(); callback zip(); callback unzip(); callback open-folder();
+}
+export global EditorModel {
+    in-out property <bool> open;
+    in-out property <bool> ready;
+    in-out property <bool> loading;
+    in-out property <bool> saving;
+    in-out property <bool> dirty;
+    in-out property <bool> discard-open;
+    in-out property <string> path;
+    in-out property <string> name;
+    in-out property <string> content;
+    in-out property <string> saved-content;
+    in-out property <string> error;
+    in-out property <int> line-count;
+    // Deferred navigation, not a second navigation implementation.
+    in-out property <string> pending-kind;
+    in-out property <string> pending-target;
+    callback edited(string); callback save(); callback request-close();
+    callback confirm-discard(); callback cancel-discard();
+}
+export global ImageViewerModel {
+    in-out property <bool> open;
+    in-out property <bool> loading;
+    in-out property <string> name;
+    in-out property <string> error;
+    in-out property <string> size;
+    in-out property <image> image;
+    callback close();
+}

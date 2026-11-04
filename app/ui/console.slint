@@ -1,0 +1,87 @@
+import { Theme } from "theme.slint";
+import { ConsoleModel, ActionButton } from "widgets.slint";
+import { LogView } from "log-view.slint";
+import { ThemedLineEdit as LineEdit } from "themed-widgets.slint";
+
+export component Console inherits Rectangle {
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text { text: ConsoleModel.loading ? @tr("Loading console…") : @tr("Server Console · {0} lines", ConsoleModel.line-count); color: Theme.fg-dim; vertical-alignment: center; }
+            search := LineEdit { placeholder-text: @tr("Search console"); accessible-label: @tr("Search console"); text <=> ConsoleModel.query; edited(text) => { ConsoleModel.search(text); } }
+            follow := ActionButton { label: ConsoleModel.following ? @tr("Following console") : @tr("Follow console"); accent: ConsoleModel.following; clicked => { ConsoleModel.following = !ConsoleModel.following; } }
+            clear := ActionButton { label: @tr("Clear console"); clicked => { ConsoleModel.clear(); } }
+        }
+        output := LogView { lines: ConsoleModel.lines; following <=> ConsoleModel.following; label: @tr("Console output"); vertical-stretch: 1; }
+        if ConsoleModel.hints-visible : Rectangle {
+            height: ConsoleModel.suggestions.length * 28px;
+            background: Theme.surface1;
+            VerticalLayout {
+                for suggestion[index] in ConsoleModel.suggestions : Rectangle {
+                    height: 28px;
+                    background: index == ConsoleModel.suggestion-index ? Theme.surface2 : transparent;
+                    accessible-role: button;
+                    accessible-label: @tr("Suggest {0}", suggestion.name);
+                    HorizontalLayout {
+                        padding-left: 12px; spacing: 16px;
+                        Text { text: suggestion.name; color: Theme.accent; width: 150px; accessible-role: none; }
+                        Text { text: suggestion.hint; color: Theme.fg-dim; overflow: elide; accessible-role: none; }
+                    }
+                    TouchArea {
+                        clicked => {
+                            ConsoleModel.accept-suggestion(index);
+                            command.focus();
+                            // The callback replaces the text through the model,
+                            // which does not move the caret — place it at the
+                            // end so the next keystroke appends, not inserts.
+                            command.set-selection-offsets(command.text.character-count, command.text.character-count);
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                height: 38px;
+                horizontal-stretch: 1;
+                background: Theme.surface1;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: command.has-focus ? Theme.accent : Theme.edge;
+                command := TextInput {
+                    x: 12px; y: 5px; width: parent.width - 24px; height: parent.height - 10px;
+                    single-line: true;
+                    color: Theme.fg;
+                    font-family: "monospace";
+                    font-size: 14px;
+                    accessible-label: @tr("Server command");
+                    text <=> ConsoleModel.command;
+                    edited => { ConsoleModel.input-edited(self.text); }
+                    accepted => { ConsoleModel.send(); }
+                    key-pressed(event) => {
+                        if event.text == Key.Tab && ConsoleModel.hints-visible {
+                            ConsoleModel.accept-suggestion(ConsoleModel.suggestion-index);
+                            // Same caret realignment as the suggestion click:
+                            // the model-side text swap leaves the caret behind.
+                            command.set-selection-offsets(command.text.character-count, command.text.character-count);
+                            return accept;
+                        }
+                        if event.text == Key.Escape { ConsoleModel.dismiss-hints(); return accept; }
+                        if event.text == Key.UpArrow {
+                            if event.modifiers.control { ConsoleModel.suggest-previous(); } else { ConsoleModel.history-up(); }
+                            return accept;
+                        }
+                        if event.text == Key.DownArrow {
+                            if event.modifiers.control { ConsoleModel.suggest-next(); } else { ConsoleModel.history-down(); }
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
+            send := ActionButton { label: @tr("Send"); clicked => { ConsoleModel.send(); command.focus(); } }
+        }
+    }
+}

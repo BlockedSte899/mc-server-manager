@@ -1,254 +1,192 @@
 # MC Server Manager
 
-Desktop application for managing Minecraft servers, built with **Tauri v2**, **Svelte 5**,
-**Tailwind CSS 4** and **Rust**. It runs servers, watches them, picks Java runtimes,
-schedules restarts and backups, streams the console, and can stay resident in the system
-tray.
+Native **Rust + Slint** desktop manager for local Minecraft servers. Version
+**1.1.7**, binary `mc-server-manager`, app ID `dev.mcsm.manager`.
+Licensed **GPL-3.0-only**; see [LICENSE](LICENSE).
 
-https://github.com/user-attachments/assets/0d7bf8e1-1959-477e-b0c5-97e9bdf6a281
+## Features and limits
 
-## Features
+- Servers/proxies, start/stop/restart/kill, bounded console with command history,
+  log tails, Java selection, launch settings, scheduler and watchdog.
+- Files and text/image preview, worlds/backups/datapacks, Mods/Plugins catalogs,
+  Players actions, Java Properties/MOTD/icon and Velocity configuration.
+- Ten-core creation wizard, MRPACK/CurseForge ZIP imports, artifact export,
+  English/Russian, seven themes/custom palette, settings, tray and notifications.
+- Catalog requests are explicit/offline-first in creation. Custom exact versions
+  remain editable. CurseForge catalog/import downloads need a permitted API key;
+  required unavailable pack files fail, optional files warn, restricted downloads
+  are not bypassed. Import never runs scripts supplied by the pack.
+- Export is **mods/plugins artifacts, not a whole-server backup**. Worlds and
+  configuration are not exported. Use world backups for worlds.
+- Native Wayland file drag-and-drop is unsupported by the pinned winit backend.
+  Use the Choose/Upload buttons or editable import path. Linux choosers need a
+  running, desktop-appropriate `xdg-desktop-portal` service/backend.
+- Text editing/console are native plain text, not CodeMirror/xterm; MOTD preview
+  is bounded plain text, not HTML/MiniMessage. Scale changes require restart.
+- Close hides only with a confirmed usable, enabled tray. Otherwise it gracefully
+  quits. Quit waits for owned server/job cleanup; an already-running installer
+  can take up to its **900-second timeout**, followed by kill/reap. There is no
+  unsafe global force-exit deadline. Notifications are bounded/best effort and
+  require desktop services; failures never fail server operations.
 
-- Multiple Minecraft (and Velocity) servers, each with its own settings
-- Start / stop / restart with a configurable watchdog
-- Java runtime discovery: `JAVA_HOME`, `PATH`, `/usr/lib/jvm`, Nix store, Prism Launcher
-- Memory limits, JVM presets and custom arguments
-- Scheduled start/stop, automatic startup and automatic backups
-- Live console (xterm.js) with log search, file browsing and file management
-- Worlds, mods, players and backups management
-- Server version download and switching
-- System tray mode with notifications for start, stop, crash and backup events
-- Launch at login (OS autostart)
+## Platform coverage
 
-## Installation
+| Platform | Status |
+|---|---|
+| Linux, NixOS niri/Wayland | Stage-8 native offline all-screen acceptance + production/headless tests; stage-6 native SNI functional and stage-7 packaged Nix checkpoints passed. Tray/toast **visual** presentation remains manual/unconfirmed |
+| Linux AppImage/deb/rpm | Stage-7 standalone build recipes; new bundles are **not yet locally built/smoke-tested** |
+| Windows | Native check/release + NSIS/WiX recipes in CI; not locally compiled or run |
+| macOS | Source has native adapters; no stage-7 installer or native verification |
 
-### NixOS — AppImage (zero setup)
+**Rust + Slint migration implementation and agreed offline acceptance are
+complete (2026-11-04):** all planned native screens/service equivalents,
+cross-screen and legacy-data regressions, and native Wayland semantic workflows
+are covered. This is not platform certification or a release. Native screenshots
+used one 946×1035 window; the EN/RU 1280×820 and 940×620 matrix is automated headless
+presentation coverage, not native proof. Live Minecraft/core installs/catalogs,
+portal choosers and other external delivery/platform checks remain unverified.
 
-The release ships a self-contained AppImage (all libraries bundled, ~80 MB). No
-Cachix subscription, no compilation:
+The [final coverage and exact build evidence](docs/stage8-check.md) distinguish
+production tests, injected external I/O, native observations and remaining
+delivery gates; earlier checkpoints remain in [stage7](docs/stage7-check.md) and
+the stage3–6 ledgers. Existing GitHub Releases may still contain **old Tauri**
+installers; this change publishes no replacement assets.
 
-```bash
-curl -LO "https://github.com/BlockedSte899/mc-server-manager/releases/latest/download/mc-server-manager_amd64.AppImage"
-chmod +x mc-server-manager_amd64.AppImage
-./mc-server-manager_amd64.AppImage
-```
+## Run / install
 
-- If FUSE is unavailable, run `./mc-server-manager_amd64.AppImage --appimage-extract-and-run`.
-- Prefer nix to fetch it for you? `nix run nixpkgs#appimage-run -- ./mc-server-manager_amd64.AppImage`
+### Nix (recommended on NixOS)
 
-The trade-off: no desktop-entry integration — launch it from a terminal or wire
-your own `.desktop` file. For full integration use the flake below.
-
-### NixOS — flake (desktop entry, tray, system install)
-
-The flake exposes `packages.<system>.default`, so the app can be installed system-wide or
-per-user straight from your configuration.
-
-Add it as an input — in your `flake.nix`:
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    mc-server-manager = {
-      url = "github:BlockedSte899/mc-server-manager";
-      # pin to a release tag once you have one:
-      # inputs.mc-server-manager.url = "github:BlockedSte899/mc-server-manager/v1.1.7";
-    };
-  };
-
-  outputs = { nixpkgs, mc-server-manager, ... }: {
-    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux";
-      modules = [
-        ./configuration.nix
-        ({ ... }: {
-          environment.systemPackages = [ mc-server-manager.packages.x86_64-linux.default ];
-        })
-      ];
-    };
-  };
-}
-```
-
-Then rebuild:
-
-```bash
-sudo nixos-rebuild switch --flake
-```
-
-`mc-server-manager` is available as `mc-server-manager` afterwards:
-
-```bash
-mc-server-manager          # launch
-mc-server-manager --help   # CLI options
-```
-
-To try it without adding it to your configuration:
-
-```bash
+```sh
 nix run github:BlockedSte899/mc-server-manager
+nix build github:BlockedSte899/mc-server-manager
 ```
 
-#### Prebuilt binaries via Cachix
+The Linux flake builds Rust/Slint without Node or a webview. It installs icons,
+desktop entry, license and README, adds native dlopen libraries to the binary's
+RPATH and embeds an XKB-data fallback in its closure. No WebKit/AppIndicator or
+GSettings wrapper is needed. Normal graphics-driver and desktop services are
+still required. The default package **does not bundle Java**. The optional
+`packages.<system>.withJava` adds **OpenJDK 17**, not a promise that it suits every
+server: modern Minecraft needs Java 21/25 depending on version. Choose the
+appropriate installed Java in Settings; Java is never silently installed.
 
-Without any extra configuration Nix downloads all *dependencies* from
-`cache.nixos.org` (they are regular nixpkgs packages) and compiles only the app
-itself (~5–10 minutes). To skip that compile too, point Nix at the project's
-binary cache:
+Optional public Cachix configuration (public key, **not** a secret):
 
 ```nix
 nix.settings.substituters = [ "https://mc-server-manager.cachix.org" ];
 nix.settings.trusted-public-keys = [ "mc-server-manager.cachix.org-1:Hsl2QiUTpR2soBiVT3OMX+whjLoGkMooh05O0dGMbiI=" ];
 ```
 
-The exact public key is shown at <https://app.cachix.org/cache/mc-server-manager>
-(or run `nix run nixpkgs#cachix -- use mc-server-manager` once, which writes the
-configuration for you). No authentication is needed to download — the Cachix
-token only authorizes CI to publish new builds.
+Cache availability depends on an authorized CI build and configured token; an
+absent cache falls back to building. No upload was performed for this checkpoint.
 
-#### With Home Manager
+### Planned standalone artifacts
 
-```nix
-home.packages = [ inputs.mc-server-manager.packages.${pkgs.system}.default ];
-```
+The new workflow collects a stable `mc-server-manager_amd64.AppImage` alias,
+versioned `.AppImage`, `.deb`, `.rpm`, NSIS `.exe` and localized `.msi` files.
+Only use these commands **after the new assets actually exist**:
 
-#### Non-NixOS Linux with flakes
-
-```bash
-# run without installing
-nix run github:BlockedSte899/mc-server-manager
-
-# or build the store path
-nix build github:BlockedSte899/mc-server-manager
-./result/bin/mc-server-manager
-```
-
-The package is Linux-only. Windows and macOS users should take the installers from
-[Releases](https://github.com/BlockedSte899/mc-server-manager/releases).
-
-#### What the flake packages
-
-The Nix package wraps the binary so it works on a clean NixOS install:
-
-- `GSETTINGS_SCHEMA_DIR` points at a merged, compiled bundle of GTK3 + GLib +
-  desktop GSettings schemas, which GTK file dialogs require
-- `LD_LIBRARY_PATH` includes `libayatana-appindicator`, which the tray icon `dlopen()`s
-
-Building the Nix package needs no network access; pnpm dependencies are fetched by a
-fixed-output derivation, so the build is fully sandboxed and reproducible.
-
-#### Java is not bundled
-
-The default package deliberately ships **without** a JDK: a full OpenJDK adds roughly
-770 MiB to the runtime closure, which is about a third of the total download. The app
-finds Java itself — check Settings → Java, which scans `JAVA_HOME`, `PATH`,
-`/usr/lib/jvm`, the Nix store and Prism Launcher.
-
-If you would rather have it bundled (and are happy to pay the download), use the
-`withJava` variant, which puts OpenJDK 17 on `PATH`:
-
-```nix
-environment.systemPackages = [ inputs.mc-server-manager.packages.${pkgs.system}.withJava ];
-```
-
-#### First build vs. binary cache
-
-Until a cache is configured, `nix build` compiles the whole Rust/Tauri app from
-source, which takes roughly ten minutes on a normal machine. To download a ready
-binary instead, add the project's binary cache as a substituter:
-
-```nix
-# /etc/nix/nix.conf  (or nix.settings.substituters in NixOS)
-substituters = https://cache.nixos.org https://mc-server-manager.cachix.org
-trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= mc-server-manager.cachix.org-1:<key from the cache>
-```
-
-then verify and build:
-
-```bash
-nix store verify --check-contents --repair   # only if needed
-nix build github:BlockedSte899/mc-server-manager
-```
-
-CI publishes every build to that cache, so once a release has been through CI the
-package is fetched instead of compiled.
-
-### AppImage (other Linux)
-
-Grab the `.AppImage` from [Releases](https://github.com/BlockedSte899/mc-server-manager/releases):
-
-```bash
-chmod +x mc-server-manager_1.1.7_amd64.AppImage
-./mc-server-manager_1.1.7_amd64.AppImage
-```
-
-The AppImage bundles its own libraries, so it runs on Ubuntu, Fedora, Arch and friends
-without installing dependencies. Some distributions (Fedora, some Arch setups) require FUSE:
-
-```bash
-sudo apt install libfuse2      # Debian / Ubuntu
-./MC_Server_Manager_1.1.7_amd64.AppImage --appimage-extract-and-run   # no FUSE
-```
-
-### .deb / .rpm
-
-```bash
-# Debian / Ubuntu
+```sh
+chmod +x mc-server-manager_amd64.AppImage
+./mc-server-manager_amd64.AppImage
+# Without FUSE: ./mc-server-manager_amd64.AppImage --appimage-extract-and-run
 sudo apt install ./mc-server-manager_1.1.7_amd64.deb
-
-# Fedora / openSUSE
 sudo dnf install ./mc-server-manager-1.1.7-1.x86_64.rpm
 ```
 
-### Windows
-
-Download the NSIS installer (`MC Server Manager_1.1.7_x64-setup.exe`) from
-[Releases](https://github.com/BlockedSte899/mc-server-manager/releases). It installs per
-user, needs no separate runtime, and ships English and Russian. An MSI is provided too.
-
-Windows users need a Java runtime to launch servers — either install Temurin/OpenJDK
-yourself or point the app at a runtime from Settings → Java. The app also discovers
-runtimes bundled with Prism Launcher and MultiMC.
+Linux release binaries are built on Ubuntu 22.04 (glibc 2.35 baseline). AppImage
+explicitly includes Wayland/XKB/EGL/GL/font/DBus/X11 dlopen libraries and XKB data;
+GPU drivers remain system-provided. AppImage compatibility across distributions,
+especially NixOS/nixGL, is **unverified**, not “zero setup.” FUSE or extraction
+may be needed. Deb/RPM declare native library/font/XKB requirements. Running a
+portal, tray host and notification daemon remains the desktop's responsibility.
+Windows installers are unsigned, offer English/Russian, and do not bundle Java.
 
 ## Development
 
-```bash
-nix develop          # dev shell with cargo, node, pnpm and the Tauri CLI
-pnpm install
-pnpm tauri dev
+```sh
+nix develop -c cargo run -p mc-server-manager
+nix develop -c cargo fmt --all -- --check
+nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+nix develop -c cargo test --workspace --locked
+# Embedded MCP (GUI launch is reserved for the GUI checkpoint):
+SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=9223 nix develop -c cargo run -p mc-server-manager --features slint/mcp
 ```
 
-Other useful commands:
+Rust dependencies are locked; Slint/testing backend are pinned to 1.18.1. Unit and
+headless GUI integration tests run without a display. Linux adapter tests use
+private `dbus-run-session` instances, not the user's real notification panel.
+Non-Nix builders need Rust, pkg-config and native Slint/DBus development libraries
+(see the Ubuntu dependency list in `.github/workflows/build.yml`). No npm/pnpm,
+Svelte, TypeScript or Tauri CLI is part of development/build/runtime.
 
-```bash
-pnpm check           # svelte-check / TypeScript
-nix develop --command cargo test --workspace
-nix develop --command cargo clippy --workspace
+**Uncommitted rename caveat:** Git flakes omit untracked `app/` and packaging
+files. Until the owner commits them, use the clean **path snapshot** recipe in
+[stage7-check](docs/stage7-check.md), not `git add` as a workaround. `nix develop`
+can then target that snapshot while commands still run in the working tree.
+
+```text
+app/src/           UI-independent services + Rust Slint controllers
+app/ui/            Slint presentation
+app/tests/         headless GUI + build-contract regressions
+app/translations/  gettext catalogs
+app/icons/         canonical icons; source-logo.svg preserves the former SVG
+packaging/         packager templates, shared Rust helper, desktop entry, RPM spec
+scripts/           package drivers and optional maintenance/test tools
+docs/              UI contracts and checkpoint coverage
 ```
 
-Build release bundles (outside the Nix sandbox, because the AppImage bundler downloads
-`linuxdeploy` at build time):
+`scripts/stage5e-fixtures.mjs` is an **optional standalone Node builtins-only test
+fixture/verifier**, not a frontend/runtime/build dependency. `gen_icons.py` is an
+optional stdlib Python maintenance tool; normal builds use existing icon bytes.
+`scripts/stage8-fixtures.py` is an optional **stdlib Python test-only** generator
+and independent archive/canary verifier. It creates fresh owned artifact roots,
+never real user settings, starts no Java/Minecraft and adds no runtime dependency.
+Smoke/safety checks: `python3 -B -m unittest discover -s scripts -p 'test_stage8_fixtures.py'`.
 
-```bash
-# Linux: appimage + deb + rpm
-# Note: AppImage bundling resolves libraries through distro pkg-config, so it needs
-# a real distro system (Ubuntu/Fedora) rather than a Nix store dev shell. deb and
-# rpm build fine inside `nix develop`.
-pnpm tauri build --bundles appimage deb rpm
+## Build standalone packages
 
-# Windows (on windows-latest): nsis + msi
-pnpm tauri build
+Run at repository root, in a **fresh build workspace**, on the target platform:
+
+```sh
+cargo install cargo-packager --version 0.11.8 --locked
+# Ubuntu 22.04 with workflow dependencies (not a Nix-RPATH release binary):
+bash scripts/package-linux.sh
+# Windows PowerShell:
+./scripts/package-windows.ps1
 ```
 
-Release binaries are produced by [`.github/workflows/build.yml`](.github/workflows/build.yml)
-on tag pushes and are published to GitHub Releases automatically:
+The helper reads the workspace version, generates absolute-path configs under
+`target/package-config/`, invokes `cargo packager --release --config ...`, and
+collects only required package formats in `target/release-assets/<platform>/`.
+It refuses stale/missing/empty/colliding artifacts and overwrites; use a fresh
+workspace for a repeat build. RPM is a separate `rpmbuild` spec/script because
+cargo-packager **does not support RPM**. No source/user data/credential globs go
+into binary packages. GPL text and README are installed; exact tag source/build
+scripts remain available with a release. See [packaging contract](docs/ui-contract.md#18-build-layout-and-delivery-stage-7).
 
-```bash
-git tag v1.1.7
-git push origin v1.1.7
-```
+PRs run checks without secrets; trusted pushes/dispatch can build artifacts.
+Only a successful, version-matching `vVERSION` **push** can publish a release;
+only that job gets `contents: write`. These workflow definitions have not been
+run remotely for this checkpoint. No release/tag/cache push is implied here.
+
+## Data compatibility
+
+The source rename changes **no** user location or file format:
+`<config_dir>/mc-server-manager/settings.json`, configured `servers_dir`, each
+`server.json`, Java Properties, Velocity TOML, player lists, worlds, backups and
+exports are read in place. No directory migration/alias or uninstall data cleanup
+is introduced. Environment defaults are set **before window creation**:
+
+- An explicitly set `SLINT_SCALE_FACTOR` wins, including an empty/invalid value
+  (Slint decides its meaning). Otherwise `Settings.ui_scale` supplies a clamped
+  50–300% factor; default 100% leaves native DPI detection intact.
+- Explicit `XKB_CONFIG_ROOT` wins. Otherwise a valid AppImage `$APPDIR` XKB tree
+  wins, then the Nix build-time data path; distro builds use system XKB defaults.
 
 ## License
 
-MIT
+**GPL-3.0-only**, selected by the project owner for this migration on 2026-11-04.
+The full GNU GPL v3 text is [LICENSE](LICENSE). Dependency licenses remain their
+respective owners' licenses. The former MIT declaration is superseded for this
+version; this is not a grant to relicense third-party dependencies.

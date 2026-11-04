@@ -1,0 +1,72 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ServerView, ActionButton } from "widgets.slint";
+import { PlayersModel, OnlinePlayer } from "players-model.slint";
+import { ThemedLineEdit } from "themed-widgets.slint";
+component PlayerList inherits Rectangle {
+    in property <string> heading;
+    in property <[string]> entries;
+    in property <string> action;
+    in property <bool> enabled;
+    min-height: 70px;
+    VerticalLayout { spacing: 6px;
+        Text { text: root.heading; color: Theme.fg; font-weight: 700; }
+        for name in root.entries : HorizontalLayout { spacing: 12px;
+            Text { text: name; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-label: name; }
+            remove := ActionButton { label: @tr("Remove") + " (" + root.heading + ") · " + name; display-label: @tr("Remove"); enabled: root.enabled; clicked => { PlayersModel.action(root.action,name); } }
+        }
+    }
+}
+component OnlinePlayerRow inherits Rectangle {
+    in property <OnlinePlayer> player;
+    in property <bool> is-proxy;
+    in property <bool> actions-enabled;
+    height: 38px;
+    HorizontalLayout { spacing: 8px;
+        if !root.player.placeholder : avatar := Image { source: root.player.avatar; width: 32px; height: 32px; image-fit: contain; }
+        if root.player.placeholder : Text { text: "◇"; color: Theme.fg-dim; width: 32px; }
+        name := Text { text: root.player.name; font-size: 14px; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-label: root.player.name; }
+        if !root.is-proxy : kick := ActionButton { label: @tr("Kick") + " · " + root.player.name; display-label: @tr("Kick"); enabled: root.actions-enabled; clicked => { PlayersModel.action("kick",root.player.name); } }
+        if !root.is-proxy : ban := ActionButton { label: @tr("Ban") + " · " + root.player.name; display-label: @tr("Ban"); enabled: root.actions-enabled; clicked => { PlayersModel.action("ban",root.player.name); } }
+        if !root.is-proxy : op := ActionButton { label: "Op · " + root.player.name; display-label: "Op"; enabled: root.actions-enabled; clicked => { PlayersModel.action("op",root.player.name); } }
+    }
+}
+export component PlayersTab inherits Rectangle {
+    private property <bool> actions-enabled: PlayersModel.ready && !PlayersModel.busy && ServerView.status == "running";
+    VerticalLayout { spacing: 10px;
+        HorizontalLayout { spacing: 10px;
+            refresh := ActionButton { label: @tr("Refresh"); enabled: !PlayersModel.loading && !PlayersModel.busy; clicked => { PlayersModel.refresh(); } }
+            Text { text: @tr("Online: {0} / {1}",PlayersModel.online.length,PlayersModel.max-online); color: Theme.fg; vertical-alignment: center; }
+        }
+        if ServerView.status != "running" : Text { text: @tr("Server is stopped. Disk lists only; actions require a running server."); color: Theme.fg-dim; wrap: word-wrap; }
+        if PlayersModel.error != "" : Text { text: PlayersModel.error; color: #f38ba8; wrap: word-wrap; max-height: 60px; overflow: elide; }
+        ScrollView { content-width: self.width; vertical-stretch: 1;
+            VerticalLayout { spacing: 14px; padding-right: 16px;
+                for player in PlayersModel.online : OnlinePlayerRow { player: player; is-proxy: PlayersModel.is-proxy; actions-enabled: root.actions-enabled; }
+                if PlayersModel.is-proxy : HorizontalLayout { spacing: 8px;
+                    command := ThemedLineEdit { text <=> PlayersModel.command; placeholder-text: @tr("Proxy console command"); edited(v) => { PlayersModel.input-edited("command",v); } accepted => { PlayersModel.send-command(); } }
+                    send := ActionButton { label: @tr("Send"); enabled: root.actions-enabled && PlayersModel.can-send; clicked => { PlayersModel.send-command(); } }
+                }
+                if !PlayersModel.is-proxy : VerticalLayout { spacing: 12px;
+                    Text { text: PlayersModel.whitelist-enabled ? @tr("Whitelist enabled") : @tr("Whitelist disabled"); color: Theme.fg-dim; }
+                    HorizontalLayout { spacing: 8px;
+                        whitelist-name := ThemedLineEdit { text <=> PlayersModel.whitelist-name; placeholder-text: @tr("Whitelist player"); edited(v) => { PlayersModel.input-edited("whitelist",v); } }
+                        whitelist-add := ActionButton { label: @tr("Add to whitelist"); min-width: 200px; enabled: root.actions-enabled && PlayersModel.whitelist-name != ""; clicked => { PlayersModel.action("whitelist-add",PlayersModel.whitelist-name); } }
+                    }
+                    PlayerList { heading: @tr("Whitelist"); entries: PlayersModel.whitelist; action: "whitelist-remove"; enabled: root.actions-enabled; }
+                    HorizontalLayout { spacing: 8px;
+                        op-name := ThemedLineEdit { text <=> PlayersModel.op-name; placeholder-text: @tr("Operator player"); edited(v) => { PlayersModel.input-edited("op",v); } }
+                        op-add := ActionButton { label: @tr("Make operator"); enabled: root.actions-enabled && PlayersModel.op-name != ""; clicked => { PlayersModel.action("op",PlayersModel.op-name); } }
+                    }
+                    PlayerList { heading: @tr("Operators"); entries: PlayersModel.ops; action: "deop"; enabled: root.actions-enabled; }
+                    HorizontalLayout { spacing: 8px;
+                        ban-target := ThemedLineEdit { text <=> PlayersModel.ban-target; placeholder-text: @tr("Player name or IP"); edited(v) => { PlayersModel.input-edited("ban",v); } }
+                        ban := ActionButton { label: @tr("Ban"); enabled: root.actions-enabled && PlayersModel.ban-target != ""; clicked => { PlayersModel.action("ban-target",PlayersModel.ban-target); } }
+                    }
+                    PlayerList { heading: @tr("Banned players"); entries: PlayersModel.banned; action: "pardon"; enabled: root.actions-enabled; }
+                    PlayerList { heading: @tr("Banned IP addresses"); entries: PlayersModel.banned-ips; action: "pardon-ip"; enabled: root.actions-enabled; }
+                }
+            }
+        }
+    }
+}

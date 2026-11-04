@@ -1,0 +1,238 @@
+import { ScrollView } from "std-widgets.slint";
+import { ThemedLineEdit as LineEdit, ThemedCheckBox as CheckBox, ThemedComboBox as ComboBox } from "themed-widgets.slint";
+import { Theme } from "theme.slint";
+import { SettingsModel } from "settings-model.slint";
+import { DesktopModel } from "desktop-model.slint";
+import { ActionButton } from "widgets.slint";
+
+component Section inherits Rectangle {
+    in property <string> title;
+    background: Theme.surface1;
+    border-radius: 8px; border-width: 1px; border-color: Theme.edge;
+    VerticalLayout {
+        padding: 18px; spacing: 10px;
+        Text { text: root.title; color: Theme.fg; font-size: 17px; font-weight: 600; }
+        @children
+    }
+}
+component Field inherits Rectangle {
+    in property <string> label;
+    in-out property <string> value;
+    in property <bool> secret;
+    callback edited();
+    min-height: 62px;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value: root.secret ? "" : root.value;
+    accessible-action-set-value(value) => { if !SettingsModel.loading { root.value = value; root.edited(); } }
+    VerticalLayout {
+        spacing: 5px;
+        Text { text: root.label; color: Theme.fg-dim; font-size: 12px; }
+        input := LineEdit {
+            enabled: !SettingsModel.loading;
+            text <=> root.value;
+            input-type: root.secret ? password : text;
+            accessible-label: root.label;
+            edited => { root.edited(); }
+        }
+    }
+}
+component ColorField inherits Rectangle {
+    in property <string> label;
+    in-out property <string> value;
+    in property <color> swatch;
+    min-height: 62px;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-action-set-value(value) => { if !SettingsModel.loading { root.value = value; SettingsModel.edited(); } }
+    HorizontalLayout {
+        spacing: 10px;
+        Rectangle { width: 28px; height: 28px; background: root.swatch; border-width: 1px; border-color: Theme.edge; }
+        Field { label: root.label; value <=> root.value; edited => { SettingsModel.edited(); } }
+    }
+}
+
+component ThemeChoice inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent;
+    in property <color> brand;
+    in property <color> highlight;
+    in property <color> magenta;
+    callback clicked();
+    min-height: 48px; min-width: 130px;
+    background: area.has-hover ? Theme.surface3 : Theme.surface2;
+    border-radius: 6px; border-width: 1px; border-color: root.accent ? Theme.accent : Theme.edge;
+    accessible-role: button; accessible-label: root.label;
+    VerticalLayout {
+        padding: 5px; spacing: 4px;
+        Text { text: root.label; color: Theme.fg; horizontal-alignment: center; font-size: 13px; accessible-role: none; }
+        HorizontalLayout {
+            alignment: center; spacing: 5px;
+            Rectangle { width: 12px; height: 6px; background: root.brand; border-radius: 3px; }
+            Rectangle { width: 12px; height: 6px; background: root.highlight; border-radius: 3px; }
+            Rectangle { width: 12px; height: 6px; background: root.magenta; border-radius: 3px; }
+        }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component SettingsScreen inherits Rectangle {
+    private property <bool> busy: SettingsModel.loading || SettingsModel.saving;
+    background: Theme.surface0;
+    VerticalLayout {
+        padding: 24px; spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            back := ActionButton { label: @tr("Back to Servers"); min-width: 150px; enabled: !SettingsModel.saving; clicked => { SettingsModel.back(); } }
+            heading := Text { text: @tr("SettingsScreen" => "Settings"); accessible-role: text; accessible-label: self.text; color: Theme.fg; font-size: 24px; font-weight: 700; vertical-alignment: center; }
+            Text { text: SettingsModel.dirty ? @tr("Unsaved changes") : ""; color: Theme.fg-dim; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            save := ActionButton { label: SettingsModel.saving ? @tr("Saving…") : @tr("Save"); accent: true; enabled: !root.busy; clicked => { SettingsModel.save(); } }
+        }
+        Text { text: @tr("Storage, Java and default resources."); color: Theme.fg-dim; }
+        search := LineEdit { height: 36px; vertical-stretch: 0; placeholder-text: @tr("Search settings…"); accessible-label: @tr("Search settings…"); text <=> SettingsModel.query; edited => { SettingsModel.filter(); } }
+        HorizontalLayout {
+            spacing: 6px;
+            category-all := ActionButton { label: @tr("All"); accent: SettingsModel.category == "all"; clicked => { SettingsModel.category = "all"; SettingsModel.filter(); } }
+            category-general := ActionButton { label: @tr("General"); accent: SettingsModel.category == "general"; clicked => { SettingsModel.category = "general"; SettingsModel.filter(); } }
+            category-servers := ActionButton { label: @tr("Servers"); accent: SettingsModel.category == "servers"; clicked => { SettingsModel.category = "servers"; SettingsModel.filter(); } }
+            category-java := ActionButton { label: @tr("Java"); accent: SettingsModel.category == "java"; clicked => { SettingsModel.category = "java"; SettingsModel.filter(); } }
+            category-interface := ActionButton { label: @tr("Interface"); accent: SettingsModel.category == "interface"; clicked => { SettingsModel.category = "interface"; SettingsModel.filter(); } }
+            category-notifications := ActionButton { label: @tr("Notifications"); accent: SettingsModel.category == "notifications"; clicked => { SettingsModel.category = "notifications"; SettingsModel.filter(); } }
+        }
+        if SettingsModel.loading : Text { text: @tr("Loading settings…"); color: Theme.fg-dim; }
+        if SettingsModel.error != "" : Text { text: SettingsModel.error; color: #f38ba8; wrap: word-wrap; }
+        // No draft controls (including keyboard focus) until both baselines
+        // have loaded. Search/category and Back remain available.
+        if !SettingsModel.loading : scroll := ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 14px;
+                if SettingsModel.show-general : Section {
+                    title: @tr("Language");
+                    HorizontalLayout {
+                        language-en := ActionButton { label: "English"; accent: SettingsModel.lang == "en"; clicked => { SettingsModel.select-language("en"); } }
+                        language-ru := ActionButton { label: "Русский"; accent: SettingsModel.lang == "ru"; clicked => { SettingsModel.select-language("ru"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+                if SettingsModel.show-servers : Section {
+                    title: @tr("Servers Directory");
+                    Text { text: @tr("Existing servers are not moved. Stop all servers before changing this directory."); color: Theme.fg-dim; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        servers-dir := Field { label: @tr("Servers Directory"); value <=> SettingsModel.servers-dir; edited => { SettingsModel.edited(); } }
+                        pick-directory := ActionButton { label: SettingsModel.picking ? @tr("Choosing…") : @tr("Choose folder…"); enabled: !SettingsModel.picking; min-width: 150px; clicked => { SettingsModel.pick-directory(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        min-ram := Field { label: @tr("Default min RAM (MB)"); value <=> SettingsModel.min-ram; edited => { SettingsModel.edited(); } }
+                        max-ram := Field { label: @tr("Default max RAM (MB)"); value <=> SettingsModel.max-ram; edited => { SettingsModel.edited(); } }
+                        console-max-lines := Field { label: @tr("Console buffer lines"); value <=> SettingsModel.console-max-lines; edited => { SettingsModel.edited(); } }
+                    }
+                    api-key := Field { label: @tr("CurseForge API Key"); secret: true; value <=> SettingsModel.api-key; edited => { SettingsModel.edited(); } }
+                    HorizontalLayout {
+                        curseforge-link := ActionButton { label: "console.curseforge.com"; min-width: 210px; clicked => { SettingsModel.open-curseforge(); } }
+                        Text { text: @tr("Leave empty to use Modrinth only."); color: Theme.fg-dim; vertical-alignment: center; }
+                    }
+                }
+                if SettingsModel.show-java : Section {
+                    title: @tr("Java");
+                    HorizontalLayout {
+                        Text { text: @tr("Detected JVMs plus manual overrides per major version"); color: Theme.fg-dim; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        rescan := ActionButton { label: SettingsModel.scanning ? @tr("Scanning…") : @tr("Re-scan"); min-width: 150px; enabled: !SettingsModel.scanning; clicked => { SettingsModel.rescan(); } }
+                    }
+                    if SettingsModel.java-installs.length == 0 : Text { text: @tr("Run a scan to detect installed Java runtimes."); color: Theme.fg-dim; }
+                    for j in SettingsModel.java-installs : Text { text: @tr("Java {0} · {1} · {2}\n{3}", j.major, j.vendor, j.source, j.path); color: Theme.fg; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        override-major := Field { label: @tr("Major"); value <=> SettingsModel.override-major; max-width: 120px; }
+                        override-path := Field { label: @tr("Java executable path (override)"); value <=> SettingsModel.override-path; }
+                        add-override := ActionButton { label: @tr("Add override"); min-width: 230px; clicked => { SettingsModel.add-override(); } }
+                    }
+                    for j in SettingsModel.java-overrides : HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Java {0}: {1}", j.major, j.path); color: Theme.fg; overflow: elide; vertical-alignment: center; }
+                        ActionButton { label: @tr("Remove"); clicked => { SettingsModel.remove-override(j.major); } }
+                    }
+                }
+                if SettingsModel.show-interface : Section {
+                    title: @tr("Interface");
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("UI scale"); color: Theme.fg; vertical-alignment: center; }
+                        ui-scale := ComboBox {
+                            model: ["75%", "90%", "100%", "110%", "125%", "150%", "175%", "200%"];
+                            current-value: SettingsModel.ui-scale + "%";
+                            selected(value) => {
+                                SettingsModel.ui-scale = ["75", "90", "100", "110", "125", "150", "175", "200"][self.current-index];
+                                SettingsModel.edited();
+                            }
+                        }
+                        Text { text: @tr("Scale changes require restarting the application."); color: Theme.fg-dim; vertical-alignment: center; }
+                    }
+                    tray-enabled := CheckBox { text: @tr("Keep running in the tray"); checked <=> SettingsModel.tray-enabled; toggled => { SettingsModel.edited(); } }
+                    Text { text: @tr("Tray behavior will be restored in migration stage 6."); color: Theme.fg-dim; }
+                    autostart := CheckBox { text: @tr("Launch app at system startup"); checked: SettingsModel.autostart; enabled: SettingsModel.autostart-known; toggled => { SettingsModel.set-autostart(self.checked); } }
+                    Text { text: @tr("Login startup is applied on Save, not while editing other settings."); color: Theme.fg-dim; wrap: word-wrap; }
+                    Text { text: @tr("Color palette — applied instantly"); color: Theme.fg; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        theme-dark := ThemeChoice { label: @tr("Dark"); brand: #27c985; highlight: #38bdf8; magenta: #c084fc; accent: SettingsModel.theme == "dark"; clicked => { SettingsModel.select-theme("dark"); } }
+                        theme-midnight := ThemeChoice { label: @tr("Midnight"); brand: #27c985; highlight: #60a5fa; magenta: #c084fc; accent: SettingsModel.theme == "midnight"; clicked => { SettingsModel.select-theme("midnight"); } }
+                        theme-kanagawa := ThemeChoice { label: "Kanagawa Paper"; brand: #8ea49e; highlight: #c4b28a; magenta: #938aa9; min-width: 145px; accent: SettingsModel.theme == "kanagawa-paper"; clicked => { SettingsModel.select-theme("kanagawa-paper"); } }
+                        theme-catppuccin := ThemeChoice { label: "Catppuccin Mocha"; brand: #a6e3a1; highlight: #89b4fa; magenta: #f5c2e7; min-width: 160px; accent: SettingsModel.theme == "catppuccin"; clicked => { SettingsModel.select-theme("catppuccin"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        theme-gruvbox := ThemeChoice { label: "Gruvbox Dark"; brand: #b8bb26; highlight: #83a598; magenta: #d3869b; min-width: 145px; accent: SettingsModel.theme == "gruvbox"; clicked => { SettingsModel.select-theme("gruvbox"); } }
+                        theme-tokyonight := ThemeChoice { label: "Tokyo Night"; brand: #7aa2f7; highlight: #7dcfff; magenta: #bb9af7; min-width: 145px; accent: SettingsModel.theme == "tokyonight"; clicked => { SettingsModel.select-theme("tokyonight"); } }
+                        theme-nord := ThemeChoice { label: "Nord"; brand: #88c0d0; highlight: #81a1c1; magenta: #b48ead; accent: SettingsModel.theme == "nord"; clicked => { SettingsModel.select-theme("nord"); } }
+                        theme-custom := ThemeChoice { label: @tr("Custom"); brand: Theme.brand; highlight: Theme.accent; magenta: Theme.magenta; accent: SettingsModel.theme == "custom"; clicked => { SettingsModel.select-theme("custom"); } }
+                    }
+                    if SettingsModel.theme == "custom" : VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            custom-surface0 := ColorField { label: @tr("Background"); value <=> SettingsModel.custom-surface0; swatch: Theme.surface0; }
+                            custom-surface1 := ColorField { label: @tr("Panel"); value <=> SettingsModel.custom-surface1; swatch: Theme.surface1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            custom-surface2 := ColorField { label: @tr("Input field"); value <=> SettingsModel.custom-surface2; swatch: Theme.surface2; }
+                            custom-surface3 := ColorField { label: @tr("Hover"); value <=> SettingsModel.custom-surface3; swatch: Theme.surface3; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            custom-edge := ColorField { label: @tr("Border"); value <=> SettingsModel.custom-edge; swatch: Theme.edge; }
+                            custom-fg := ColorField { label: @tr("Text"); value <=> SettingsModel.custom-fg; swatch: Theme.fg; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            custom-fg-dim := ColorField { label: @tr("Muted text"); value <=> SettingsModel.custom-fg-dim; swatch: Theme.fg-dim; }
+                            custom-brand := ColorField { label: @tr("Primary"); value <=> SettingsModel.custom-brand; swatch: Theme.brand; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            custom-accent := ColorField { label: @tr("Accent"); value <=> SettingsModel.custom-accent; swatch: Theme.accent; }
+                            custom-magenta := ColorField { label: @tr("Highlight"); value <=> SettingsModel.custom-magenta; swatch: Theme.magenta; }
+                        }
+                        reset-custom := ActionButton { label: @tr("Reset to default"); min-width: 170px; clicked => { SettingsModel.reset-custom(); } }
+                    }
+                }
+                if SettingsModel.show-notifications : Section {
+                    title: @tr("Notifications");
+                    notify-desktop := CheckBox { text: @tr("Desktop notifications"); checked <=> SettingsModel.notify-desktop; toggled => { SettingsModel.edited(); } }
+                    notify-on-start := CheckBox { text: @tr("Notify on start"); checked <=> SettingsModel.notify-on-start; toggled => { SettingsModel.edited(); } }
+                    notify-on-stop := CheckBox { text: @tr("Notify on stop"); checked <=> SettingsModel.notify-on-stop; toggled => { SettingsModel.edited(); } }
+                    notify-on-crash := CheckBox { text: @tr("Notify on crash"); checked <=> SettingsModel.notify-on-crash; toggled => { SettingsModel.edited(); } }
+                    notify-on-backup := CheckBox { text: @tr("Notify on backup"); checked <=> SettingsModel.notify-on-backup; toggled => { SettingsModel.edited(); } }
+                    test-notification := ActionButton { label: @tr("Test notification"); min-width: 250px; enabled: DesktopModel.notifications-enabled && !DesktopModel.quitting; clicked => { DesktopModel.test-notification(); } }
+                    test-notification-hint := Text { text: @tr("Uses saved notification preferences"); color: Theme.fg-dim; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,73 @@
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ConfigModel, QuickProperty } from "config-model.slint";
+import { ThemedLineEdit, ThemedCheckBox } from "themed-widgets.slint";
+import { ActionButton } from "widgets.slint";
+import { ExportPanel } from "export-panel.slint";
+component QuickPropertyRow inherits Rectangle {
+    in property <QuickProperty> item;
+    height: 38px;
+    private property <string> human-label: root.property-label(root.item.key);
+    pure function property-label(key:string)->string {
+        return key=="motd" ? @tr("MOTD")
+            : key=="server-port" ? @tr("Server port")
+            : key=="online-mode" ? @tr("Online mode (auth)")
+            : key=="max-players" ? @tr("Max players")
+            : key=="white-list" ? @tr("Whitelist")
+            : key=="view-distance" ? @tr("View distance (chunks)")
+            : key=="simulation-distance" ? @tr("Simulation distance")
+            : key=="difficulty" ? @tr("Difficulty")
+            : key=="gamemode" ? @tr("Default gamemode")
+            : key=="pvp" ? @tr("PvP")
+            : key=="hardcore" ? @tr("Hardcore")
+            : key=="spawn-protection" ? @tr("Spawn protection")
+            : key=="enable-command-block" ? @tr("Enable command blocks")
+            : key=="spawn-monsters" ? @tr("Spawn monsters")
+            : key=="spawn-animals" ? @tr("Spawn animals")
+            : key=="allow-nether" ? @tr("Allow nether")
+            : key=="enforce-secure-profile" ? @tr("Enforce secure profile")
+            : key=="sync-chunk-writes" ? @tr("Sync chunk writes")
+            : key=="prevent-proxy-connections" ? @tr("Prevent proxy connections")
+            : key=="max-tick-time" ? @tr("Max tick time (ms)") : key;
+    }
+    HorizontalLayout { spacing: 12px;
+        if !root.item.boolean : label := Text { text: root.human-label; color: Theme.fg; width: 260px; vertical-alignment: center; overflow: elide; accessible-label: root.human-label; }
+        if root.item.boolean : toggle := ThemedCheckBox { text: root.human-label; accessible-label: root.human-label + " · " + root.item.key; checked: root.item.value == "true"; enabled: root.item.editable; toggled => { ConfigModel.quick-edited(root.item.key,self.checked ? "true" : "false"); } }
+        if !root.item.boolean : value := ThemedLineEdit { text: root.item.value; read-only: !root.item.editable; accessible-label: root.human-label + " · " + root.item.key; placeholder-text: root.human-label; edited(value) => { ConfigModel.quick-edited(root.item.key,value); } }
+    }
+}
+export component ConfigTab inherits Rectangle {
+    VerticalLayout { spacing: 8px;
+        HorizontalLayout { spacing: 8px;
+            save := ActionButton { label: ConfigModel.saving ? @tr("Saving…") : @tr("Save"); enabled: ConfigModel.ready && !ConfigModel.saving && !ConfigModel.discard-open; accent: true; clicked => { ConfigModel.save(); } }
+            reload := ActionButton { label: @tr("Reload"); enabled: !ConfigModel.loading && !ConfigModel.saving && !ConfigModel.picking; clicked => { ConfigModel.reload(); } }
+            raw-mode := ActionButton { label: ConfigModel.raw-mode ? @tr("Quick settings") : @tr("Raw properties"); min-width: 190px; clicked => { ConfigModel.raw-mode = !ConfigModel.raw-mode; } }
+            Text { text: ConfigModel.dirty ? @tr("Unsaved changes") : @tr("Saved"); color: Theme.fg-dim; vertical-alignment: center; overflow: elide; }
+        }
+        ExportPanel {}
+        Text { text: @tr("Changes apply after restart. PNG icon: exactly 64×64."); color: Theme.fg-dim; wrap: word-wrap; }
+        if ConfigModel.loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
+        if ConfigModel.error != "" : Text { text: ConfigModel.error; color: #f38ba8; wrap: word-wrap; max-height: 60px; overflow: elide; }
+        if ConfigModel.ready && ConfigModel.raw-mode : raw := TextEdit { text <=> ConfigModel.raw; font-family: "monospace"; font-size: 14px; accessible-label: @tr("Raw properties"); edited(text) => { ConfigModel.raw-edited(text); } }
+        if ConfigModel.ready && !ConfigModel.raw-mode : body := ScrollView { vertical-stretch: 1; content-width: self.width;
+            VerticalLayout { spacing: 10px; padding-right: 16px;
+                HorizontalLayout { spacing: 12px;
+                    if ConfigModel.has-icon : Image { source: ConfigModel.icon; width: 64px; height: 64px; image-fit: contain; }
+                    pick-icon := ActionButton { label: @tr("Choose PNG icon"); enabled: !ConfigModel.picking && !ConfigModel.saving; clicked => { ConfigModel.pick-icon(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text { text: "MOTD"; color: Theme.fg; }
+                motd := TextInput { height: 60px; text <=> ConfigModel.motd; read-only: !ConfigModel.motd-editable; color: Theme.fg; wrap: word-wrap; accessible-label: "MOTD"; edited => { ConfigModel.quick-edited("motd",self.text); } }
+                HorizontalLayout { spacing: 2px;
+                    for code in ["0","1","2","3","4","5","6","7","8","9","a","b","c","d","e","f"] : ActionButton { label: "&" + code; min-width: 34px; enabled: ConfigModel.motd-editable; clicked => { ConfigModel.format(code,motd.anchor-position-byte-offset,motd.cursor-position-byte-offset); } }
+                }
+                HorizontalLayout { spacing: 4px;
+                    for code in ["l","o","n","m","k","r"] : ActionButton { label: "&" + code; min-width: 40px; enabled: ConfigModel.motd-editable; clicked => { ConfigModel.format(code,motd.anchor-position-byte-offset,motd.cursor-position-byte-offset); } }
+                    Text { text: @tr("Plain text preview (no HTML)"); color: Theme.fg-dim; vertical-alignment: center; }
+                }
+                Text { text: ConfigModel.preview; color: Theme.fg; wrap: word-wrap; max-height: 80px; overflow: elide; }
+                for item in ConfigModel.quick : QuickPropertyRow { item: item; }
+            }
+        }
+    }
+}

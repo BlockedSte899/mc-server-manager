@@ -1,0 +1,18 @@
+{
+  "name": "mc-server-manager",
+  "productName": "MC Server Manager",
+  "identifier": "dev.mcsm.manager",
+  "description": "Rust + Slint desktop manager for Minecraft servers",
+  "homepage": "https://github.com/BlockedSte899/mc-server-manager",
+  "authors": ["BlockedSte899"],
+  "publisher": "BlockedSte899",
+  "licenseFile": "LICENSE",
+  "binariesDir": "target/release",
+  "binaries": [{"path": "mc-server-manager", "main": true}],
+  "outDir": "target/packages/windows",
+  "formats": ["nsis", "wix"],
+  "icons": ["app/icons/icon.ico"],
+  "resources": [{"src": "LICENSE", "target": "LICENSE"}, {"src": "README.md", "target": "README.md"}],
+  "nsis": {"installMode": "currentUser", "languages": ["English", "Russian"], "displayLanguageSelector": true},
+  "wix": {"languages": ["en-US", "ru-RU"]}
+}
