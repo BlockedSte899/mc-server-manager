@@ -1,4 +1,12 @@
+mod build_support;
+
 fn main() {
+    println!("cargo:rerun-if-changed=build_support.rs");
+    build_support::run_build(build)
+        .unwrap_or_else(|error| panic!("failed to spawn Slint build worker: {error}"));
+}
+
+fn build() {
     println!("cargo:rerun-if-env-changed=MCSM_XKB_CONFIG_ROOT");
     if let Ok(path) = std::env::var("MCSM_XKB_CONFIG_ROOT") {
         println!("cargo:rustc-env=MCSM_XKB_CONFIG_ROOT={path}");

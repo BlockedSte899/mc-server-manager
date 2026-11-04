@@ -2061,6 +2061,19 @@ are not active build instructions. No UI API, callback, root getter, permanent
 TestProbe or serialized user data/location from §§1–17 changes in this stage.
 No new `@testable` syntax: pinned Slint still requires the existing probes.
 
+### Build-script stack policy
+
+`app/build.rs` delegates all existing build work to `app/build_support.rs`'s
+named `slint-build` worker with an explicit **16 MiB** stack on every host.
+This avoids Windows/MSVC main-thread stack exhaustion (`0xc00000fd`) without
+global linker flags or reliance on `RUST_MIN_STACK` (which does not affect the
+main thread). Compiler configuration is constructed inside the worker; main
+joins it, propagates its original panic payload, and fails if spawning fails.
+The helper is a watched Cargo build input. Slint entry point, debug info,
+translation expansion/bundling, XKB directives and write-if-changed semantics
+are unchanged. Runtime thread policy and all UI APIs/probes are unchanged.
+Native Windows validation remains a CI gate, not a locally verified result.
+
 ### Startup environment (before threads and Window)
 
 Explicit `SLINT_SCALE_FACTOR` has priority even if empty or invalid; it is

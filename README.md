@@ -120,6 +120,13 @@ Non-Nix builders need Rust, pkg-config and native Slint/DBus development librari
 (see the Ubuntu dependency list in `.github/workflows/build.yml`). No npm/pnpm,
 Svelte, TypeScript or Tauri CLI is part of development/build/runtime.
 
+The build script runs Slint compilation and translation generation on a named
+worker with an explicit 16 MiB stack on every host. This avoids relying on the
+small Windows/MSVC main-thread stack (`STATUS_STACK_OVERFLOW`, `0xc00000fd`);
+`RUST_MIN_STACK` does not change that main-thread stack. No environment override
+or global linker flags are required. Native Windows CI must still validate the
+fix; this is not a Windows build/runtime PASS claim.
+
 **Uncommitted rename caveat:** Git flakes omit untracked `app/` and packaging
 files. Until the owner commits them, use the clean **path snapshot** recipe in
 [stage7-check](docs/stage7-check.md), not `git add` as a workaround. `nix develop`
