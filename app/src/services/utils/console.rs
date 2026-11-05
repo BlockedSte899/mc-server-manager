@@ -10,7 +10,6 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// On non-Windows platforms this is a no-op, so call sites stay portable.
 #[cfg(windows)]
 pub fn hide_console(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    use std::os::windows::process::CommandExt;
     cmd.creation_flags(CREATE_NO_WINDOW)
 }
 

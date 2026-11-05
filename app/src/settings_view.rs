@@ -697,5 +697,7 @@ pub(crate) fn translate(app: &AppWindow, text: &str) -> String {
     crate::translations::message(text, app.global::<SettingsModel>().get_lang() == "ru").into()
 }
 
-#[cfg(test)]
+// This production-chain fixture uses a Unix shell and desktop autostart file.
+// Keep its platform scope aligned with the server_view::tests caller.
+#[cfg(all(test, unix))]
 pub(crate) mod tests;

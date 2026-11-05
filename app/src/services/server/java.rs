@@ -35,6 +35,7 @@ pub fn parse_java_major(line: &str) -> Option<u32> {
     }
 }
 
+#[cfg(not(windows))]
 fn xdg_data_home() -> PathBuf {
     std::env::var("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -45,6 +46,7 @@ fn xdg_data_home() -> PathBuf {
         })
 }
 
+#[cfg(not(windows))]
 fn home_dir() -> PathBuf {
     std::env::var("HOME").map(PathBuf::from).unwrap_or_default()
 }
