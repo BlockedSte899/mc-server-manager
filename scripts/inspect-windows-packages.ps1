@@ -19,8 +19,9 @@ foreach ($installer in $installers) {
         $process = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
         if ($process.ExitCode -ne 0) { throw "MSI administrative extraction failed: $($process.ExitCode)" }
     }
-    foreach ($name in @('LICENSE', 'README.md')) {
-        $expected = (Get-FileHash (Join-Path $root $name) -Algorithm SHA256).Hash
+    foreach ($name in @('LICENSE', 'README.md', 'cargo-packager-LICENSE_MIT')) {
+        $source = if ($name -eq 'cargo-packager-LICENSE_MIT') { 'packaging/windows/LICENSE_MIT' } else { $name }
+        $expected = (Get-FileHash (Join-Path $root $source) -Algorithm SHA256).Hash
         $matches = @(Get-ChildItem $destination -Recurse -File -Filter $name)
         if ($matches.Count -eq 0) { throw "Missing installed $name in $($installer.Name)" }
         foreach ($file in $matches) {

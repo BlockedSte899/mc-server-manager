@@ -68,6 +68,15 @@ pub fn config(root: &Path, target: &str) -> Result<Value, String> {
             absolutize(root, &mut resource["src"])?;
         }
     }
+    if target == "windows" {
+        absolutize(root, &mut value["nsis"]["template"])?;
+        let languages = value["nsis"]["customLanguageFiles"]
+            .as_object_mut()
+            .ok_or("Missing NSIS custom language files")?;
+        for path in languages.values_mut() {
+            absolutize(root, path)?;
+        }
+    }
     if target == "linux" {
         absolutize(root, &mut value["deb"]["desktopTemplate"])?;
         for format in ["deb", "appimage"] {
@@ -190,6 +199,12 @@ pub fn collect(root: &Path, target: &str) -> Result<PathBuf, String> {
     }
     for name in ["LICENSE", "README.md"] {
         copy_new(&root.join(name), &output.join(name))?;
+    }
+    if target == "windows" {
+        copy_new(
+            &root.join("packaging/windows/LICENSE_MIT"),
+            &output.join("cargo-packager-LICENSE_MIT"),
+        )?;
     }
     Ok(output)
 }

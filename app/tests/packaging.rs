@@ -2,6 +2,7 @@
 #[path = "../../packaging/tools.rs"]
 mod tools;
 
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -142,6 +143,22 @@ fn packager_paths_resources_and_runtime_dependencies_are_explicit() {
                 root.join("LICENSE").to_string_lossy().as_ref()
             );
             assert!(config["nsis"].get("appdataPaths").is_none());
+            assert_eq!(config["nsis"]["installMode"], "currentUser");
+            assert_eq!(
+                config["nsis"]["languages"],
+                serde_json::json!(["English", "Russian"])
+            );
+            assert_eq!(config["nsis"]["displayLanguageSelector"], true);
+            assert!(config["nsis"]["customLanguageFiles"]
+                .get("English")
+                .is_none());
+            for path in [
+                &config["nsis"]["template"],
+                &config["nsis"]["customLanguageFiles"]["Russian"],
+            ] {
+                let path = Path::new(path.as_str().unwrap());
+                assert!(path.is_absolute() && path.is_file());
+            }
         }
     }
     assert!(tools::config(&root, "../escape").is_err());
@@ -174,6 +191,12 @@ fn fixture() -> tempfile::TempDir {
     .unwrap();
     fs::write(dir.path().join("LICENSE"), "license fixture").unwrap();
     fs::write(dir.path().join("README.md"), "readme fixture").unwrap();
+    fs::create_dir_all(dir.path().join("packaging/windows")).unwrap();
+    fs::write(
+        dir.path().join("packaging/windows/LICENSE_MIT"),
+        "third-party license fixture",
+    )
+    .unwrap();
     fs::create_dir_all(dir.path().join("target/packages/linux")).unwrap();
     dir
 }
@@ -236,15 +259,35 @@ fn artifacts_reject_stale_empty_unsafe_and_colliding_names() {
 #[test]
 fn generated_config_is_owned_new_and_root_relative() {
     let dir = fixture();
-    fs::create_dir(dir.path().join("packaging")).unwrap();
     fs::copy(
         root().join("packaging/packager-windows.json"),
         dir.path().join("packaging/packager-windows.json"),
     )
     .unwrap();
+    for name in ["installer.nsi", "Russian.nsh"] {
+        fs::copy(
+            root().join("packaging/windows").join(name),
+            dir.path().join("packaging/windows").join(name),
+        )
+        .unwrap();
+    }
     let path = tools::generate(dir.path(), "windows").unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    // The generated config lives elsewhere, as does the caller (the real repo
+    // cwd, not this fixture). Relative paths would resolve to the wrong tree.
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(value["version"], "1.1.7");
+    for (field, file) in [
+        (&value["nsis"]["template"], "installer.nsi"),
+        (
+            &value["nsis"]["customLanguageFiles"]["Russian"],
+            "Russian.nsh",
+        ),
+    ] {
+        let resolved = path.parent().unwrap().join(field.as_str().unwrap());
+        let expected = dir.path().join("packaging/windows").join(file);
+        assert_eq!(resolved, expected);
+        assert_eq!(fs::read(&resolved).unwrap(), fs::read(expected).unwrap());
+    }
     assert!(tools::generate(dir.path(), "windows").is_err());
 }
 
@@ -269,4 +312,143 @@ fn windows_collection_requires_both_localized_installers() {
     .unwrap();
     let out = tools::collect(dir.path(), "windows").unwrap();
     assert!(out.join("mc-server-manager_1.1.7_x64_ru-RU.msi").is_file());
+    assert_eq!(
+        fs::read(out.join("cargo-packager-LICENSE_MIT")).unwrap(),
+        b"third-party license fixture"
+    );
+}
+
+fn lang_strings(text: &str, language: &str) -> std::collections::BTreeMap<String, String> {
+    let mut strings = std::collections::BTreeMap::new();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some("LangString") {
+            continue;
+        }
+        let name = fields.next().unwrap();
+        let lang = fields.next().unwrap();
+        if lang != format!("${{LANG_{language}}}") {
+            continue;
+        }
+        let value = fields.collect::<Vec<_>>().join(" ");
+        assert!(value.starts_with('"') && value.ends_with('"'), "{line}");
+        assert!(!value.trim_matches('"').trim().is_empty(), "{name}");
+        assert!(strings.insert(name.into(), value).is_none(), "{name}");
+    }
+    strings
+}
+
+#[test]
+fn nsis_languages_cover_every_actual_template_reference_and_upstream_supplement() {
+    let root = root();
+    let template = fs::read_to_string(root.join("packaging/windows/installer.nsi"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let english = fs::read_to_string(root.join("packaging/windows/tests/English.nsh")).unwrap();
+    assert_eq!(
+        format!(
+            "{:x}",
+            Sha256::digest(english.replace("\r\n", "\n").as_bytes())
+        ),
+        "1421d5dff3dc4135a7579a33cc09ed7854290c0c9e210e2f42bfa3ebf05f1f52",
+        "Translation inventory must remain the pinned upstream supplement"
+    );
+    let russian = fs::read(root.join("packaging/windows/Russian.nsh")).unwrap();
+    assert!(russian.starts_with(&[0xef, 0xbb, 0xbf]), "NSIS UTF-8 BOM");
+    let russian = String::from_utf8(russian).unwrap();
+    let upstream = lang_strings(&english, "ENGLISH");
+    assert_eq!(upstream.len(), 21);
+    let supplement = lang_strings(&russian, "RUSSIAN");
+    assert_eq!(
+        upstream.keys().collect::<Vec<_>>(),
+        supplement.keys().collect::<Vec<_>>()
+    );
+    // This derives requirements from the actual production template, not a
+    // second hand-written list that could repeat the missing-key bug.
+    let references: std::collections::BTreeSet<_> = template
+        .split("$(")
+        .skip(1)
+        .map(|part| part.split_once(')').unwrap().0)
+        .filter(|name| !name.starts_with('^')) // NSIS built-in $(^RTL)
+        .collect();
+    for (language, mut strings) in [("ENGLISH", upstream), ("RUSSIAN", supplement)] {
+        for (name, value) in lang_strings(&template, language) {
+            assert!(strings.insert(name, value).is_none());
+        }
+        for name in &references {
+            assert!(strings.contains_key(*name), "missing {language} {name}");
+        }
+    }
+    assert!(references.contains("choowHowToInstall"));
+}
+
+#[test]
+fn nsis_guard_is_used_by_production_and_native_harness_without_msi_flags_or_deletion() {
+    // Structural regression only. Actual NSIS execution is a separate Windows
+    // CI harness, not proof that native maintenance UI was exercised here.
+    let root = root();
+    let template = fs::read_to_string(root.join("packaging/windows/installer.nsi"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let guard = template
+        .split_once("; BEGIN MCSM_UPGRADE_GUARD\n")
+        .unwrap()
+        .1
+        .split_once("; END MCSM_UPGRADE_GUARD")
+        .unwrap()
+        .0;
+    assert!(!guard.contains("Delete ") && !guard.contains("WriteReg"));
+    assert!(guard.contains("ExecWait '\"$PreviousUninstaller\" /P _?=$PreviousInstallDir'"));
+    assert!(guard.contains(
+        "Function RestorePreviousInstallLocation\n  Call ResolvePreviousNsisUninstaller"
+    ));
+    let resolver = guard
+        .split_once("Function ResolvePreviousNsisUninstaller\n")
+        .unwrap()
+        .1
+        .split_once("FunctionEnd")
+        .unwrap()
+        .0;
+    // The executable path itself may normalize successfully at a drive root.
+    // Its DERIVED parent must be normalized and rejected if empty, before any
+    // existence checks, registry-root comparisons or valid/fallback assignment.
+    // This is source-policy coverage, not a native pathological-root execution.
+    let parent_validation = resolver
+        .find("${GetParent} \"$0\" $2\n  Push $2\n  Call McsmNormalizePath\n  Pop $2\n  StrCmp $2 \"\" mcsm_resolve_done")
+        .unwrap();
+    for use_after_validation in [
+        "IfFileExists \"$0\"",
+        "IfFileExists \"$2\\${MAINBINARYNAME}.exe\"",
+        "StrCpy $PreviousUninstaller $0",
+        "StrCmp $0 $2 mcsm_root_found",
+        "StrCpy $0 $2",
+        "StrCpy $PreviousUninstallValid 1",
+    ] {
+        assert!(
+            parent_validation < resolver.find(use_after_validation).unwrap(),
+            "derived parent must be rejected before {use_after_validation}"
+        );
+    }
+    let page = template
+        .split_once("Function PageLeaveReinstall\n")
+        .unwrap()
+        .1
+        .split_once("FunctionEnd")
+        .unwrap()
+        .0;
+    assert!(page.contains("Call ResolvePreviousNsisUninstaller"));
+    assert!(page.contains("Call RunPreviousNsisUninstaller"));
+    assert!(page.contains("ExecWait '$R1' $0"));
+    assert!(!page.contains("ExecWait '$R1 /P"));
+    assert!(page.contains("ShowWindow $HWNDPARENT ${SW_SHOW}"));
+    assert!(!page.contains("Quit") && !page.contains("RMDir /r"));
+    assert!(!page.contains("Delete $R1"));
+    let harness =
+        fs::read_to_string(root.join("packaging/windows/tests/upgrade-guard.nsi")).unwrap();
+    assert!(harness.contains("!include \"upgrade-guard.nsh\""));
+    assert!(harness.contains("Call ResolvePreviousNsisUninstaller"));
+    assert!(harness.contains("Call RunPreviousNsisUninstaller"));
+    let driver = fs::read_to_string(root.join("scripts/test-windows-upgrade-guard.ps1")).unwrap();
+    assert!(driver.contains("; BEGIN MCSM_UPGRADE_GUARD"));
+    assert!(driver.contains("; END MCSM_UPGRADE_GUARD"));
 }

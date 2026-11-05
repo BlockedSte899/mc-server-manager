@@ -12,7 +12,13 @@
   "outDir": "target/packages/windows",
   "formats": ["nsis", "wix"],
   "icons": ["app/icons/icon.ico"],
-  "resources": [{"src": "LICENSE", "target": "LICENSE"}, {"src": "README.md", "target": "README.md"}],
-  "nsis": {"installMode": "currentUser", "languages": ["English", "Russian"], "displayLanguageSelector": true},
+  "resources": [{"src": "LICENSE", "target": "LICENSE"}, {"src": "README.md", "target": "README.md"}, {"src": "packaging/windows/LICENSE_MIT", "target": "cargo-packager-LICENSE_MIT"}],
+  "nsis": {
+    "installMode": "currentUser",
+    "languages": ["English", "Russian"],
+    "displayLanguageSelector": true,
+    "template": "packaging/windows/installer.nsi",
+    "customLanguageFiles": {"Russian": "packaging/windows/Russian.nsh"}
+  },
   "wix": {"languages": ["en-US", "ru-RU"]}
 }

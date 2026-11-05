@@ -91,6 +91,10 @@ jobs:
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: ./scripts/package-windows.ps1
+      - name: Isolated headless NSIS upgrade guard (not native UI acceptance)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: ./scripts/test-windows-upgrade-guard.ps1
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:

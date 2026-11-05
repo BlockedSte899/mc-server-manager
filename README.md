@@ -101,6 +101,16 @@ especially NixOS/nixGL, is **unverified**, not “zero setup.” FUSE or extract
 may be needed. Deb/RPM declare native library/font/XKB requirements. Running a
 portal, tray host and notification daemon remains the desktop's responsibility.
 Windows installers are unsigned, offer English/Russian, and do not bundle Java.
+NSIS uses per-user installation. Its Russian maintenance-page strings are
+supplied locally (cargo-packager 0.11.8 lacks that supplement); the upgrade
+guard validates the previous uninstaller and its original install directory.
+Native Windows interactive upgrade/rendering still requires verification.
+Use a newly built CI artifact and its **same-run `SHA256SUMS`**: the filename and
+version remain `mc-server-manager_2.0.0_x64-setup.exe`.
+If removal of a previous installation fails, cancel setup. If you choose to
+remove it through **Windows Settings → Apps**, back up your servers/settings
+first, keep application data, then retry. Do not delete server/config folders
+or bypass installer integrity/security checks. MSI remains a separate option.
 
 ## Development
 

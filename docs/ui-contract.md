@@ -2103,6 +2103,49 @@ Windows `nsis,wix` (localized MSI). `files` maps **source → destination** in t
 pinned API. Windows resources explicitly install LICENSE/README beside the exe;
 Linux installs them in `usr/share/{licenses,doc}/mc-server-manager/`.
 
+Windows NSIS retains `currentUser`, English/Russian and the language selector.
+`nsis.template` and every `nsis.customLanguageFiles` path are resolved from the
+repo root by the same generator, even when invoked from another working
+directory; the generated config's parent is not their source directory.
+The attributed `packaging/windows/installer.nsi` is pinned to 0.11.8's template
+and MIT option (`packaging/windows/LICENSE_MIT`); that notice is also installed
+as `cargo-packager-LICENSE_MIT` and collected with Windows artifacts. English
+keeps the built-in supplement; BOM-encoded `Russian.nsh` supplies all 21 keys
+(including upstream's `choowHowToInstall` spelling). Tests compare its inventory
+to the hash-pinned upstream English supplement AND all actual template uses.
+Missing supplementary Russian LangStrings are confirmed in pinned upstream;
+the user's white/light native NSIS page is not evidence of a Slint color bug.
+
+Before calling a prior NSIS uninstaller, the template checks our exact uninstall
+key's DisplayName, an existing absolute local `uninstall.exe`, and the sibling
+`mc-server-manager.exe`. Commands/relative paths/malformed quotes are rejected.
+The old root is resolved from the manufacturer key, then our uninstall key's
+quoted InstallLocation, then the validated executable's parent; a registry root
+must match that parent. The executable is quoted, while `_?=OLD_ROOT` is last,
+nonempty and unquoted, preserving spaces/Unicode. This addresses a source-level
+empty-root migration hazard, **not a confirmed native reproduction** of the
+reported “Error launching installer”. MSI still executes its original msiexec
+command without NSIS flags; no fallback executes foreign apps or silently
+continues after a failed removal. Failure/cancellation restores a visible page
+and aborts its transition; translated errors offer safe optional manual removal.
+Cleanup is limited to the validated uninstaller and nonrecursive empty old root;
+no appdataPaths, elevation, recursive recovery deletion or GUI API changes.
+
+Native CI compiles/runs a silent NSIS harness using the **same extracted guard**,
+GUID-owned staging and HKCU test keys (not installed application keys). It tests
+missing/stale registrations, quoted/spaced/Unicode roots, fallback, command
+rejection, child exit/launch errors and a preserved data canary. This is NOT a
+maintenance-page interaction/rendering test, nor a full app install smoke test.
+Only fresh GitHub-hosted Windows runners may execute it; it is not run locally.
+Native interactive fresh install/reinstall/upgrade, English/Russian warning
+dialogs, Back/Cancel and final app startup remain manual acceptance checkpoints.
+Startup restoration uses that same validated root rather than trusting a stale
+manufacturer value or losing the previous custom install directory.
+Existing NSIS extraction and both localized MSI inspections remain required.
+Windows artifact collection includes same-run `SHA256SUMS`; version 2.0.0 and
+dependency locks are unchanged. New artifacts must be identified by CI source
+commit/run and checksum, not by the unchanged filename alone.
+
 RPM is **not a cargo-packager format**: `scripts/build-rpm.sh` and
 `packaging/mc-server-manager.spec` package the existing distro-built binary,
 desktop entry and icons. A Nix-store RPATH binary is rejected. No data deletion
