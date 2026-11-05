@@ -19,8 +19,10 @@ foreach ($installer in $installers) {
         $process = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
         if ($process.ExitCode -ne 0) { throw "MSI administrative extraction failed: $($process.ExitCode)" }
     }
-    foreach ($name in @('LICENSE', 'README.md', 'cargo-packager-LICENSE_MIT')) {
-        $source = if ($name -eq 'cargo-packager-LICENSE_MIT') { 'packaging/windows/LICENSE_MIT' } else { $name }
+    # WiX 0.11.8 retains the source basename; both formats install LICENSE_MIT.
+    # The separately collected cargo-packager-LICENSE_MIT is only an artifact alias.
+    foreach ($name in @('LICENSE', 'README.md', 'LICENSE_MIT')) {
+        $source = if ($name -eq 'LICENSE_MIT') { 'packaging/windows/LICENSE_MIT' } else { $name }
         $expected = (Get-FileHash (Join-Path $root $source) -Algorithm SHA256).Hash
         $matches = @(Get-ChildItem $destination -Recurse -File -Filter $name)
         if ($matches.Count -eq 0) { throw "Missing installed $name in $($installer.Name)" }

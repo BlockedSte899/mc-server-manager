@@ -5,7 +5,9 @@
 https://github.com/crabnebula-dev/cargo-packager/tree/cargo-packager-v0.11.8
 
 Copyright (c) 2023 - Present CrabNebula Ltd. Used under its MIT option;
-see `LICENSE_MIT`, also included in the Windows payload and collected artifacts.
+see `LICENSE_MIT`, installed under that name by NSIS and both MSIs. The loose
+Windows artifact copy is named `cargo-packager-LICENSE_MIT`; it is not the
+installed filename. License bytes are unchanged in all copies.
 The upstream template has no file-level copyright header.
 
 Local changes: validate the previous NSIS uninstaller and restore/resolve its old root

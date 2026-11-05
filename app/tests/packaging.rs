@@ -138,6 +138,12 @@ fn packager_paths_resources_and_runtime_dependencies_are_explicit() {
             }
         } else {
             assert_eq!(config["formats"], serde_json::json!(["nsis", "wix"]));
+            for resource in config["resources"].as_array().unwrap() {
+                let source = Path::new(resource["src"].as_str().unwrap());
+                let destination = Path::new(resource["target"].as_str().unwrap());
+                assert!(source.is_absolute() && source.is_file());
+                assert_eq!(source.file_name(), destination.file_name());
+            }
             assert_eq!(
                 config["resources"][0]["src"],
                 root.join("LICENSE").to_string_lossy().as_ref()
@@ -256,26 +262,43 @@ fn artifacts_reject_stale_empty_unsafe_and_colliding_names() {
         .contains("collision"));
 }
 
-#[test]
-fn generated_config_is_owned_new_and_root_relative() {
+fn windows_fixture() -> tempfile::TempDir {
     let dir = fixture();
     fs::copy(
         root().join("packaging/packager-windows.json"),
         dir.path().join("packaging/packager-windows.json"),
     )
     .unwrap();
-    for name in ["installer.nsi", "Russian.nsh"] {
+    for name in ["installer.nsi", "Russian.nsh", "LICENSE_MIT"] {
         fs::copy(
             root().join("packaging/windows").join(name),
             dir.path().join("packaging/windows").join(name),
         )
         .unwrap();
     }
+    dir
+}
+
+#[test]
+fn generated_config_is_owned_new_and_root_relative() {
+    let dir = windows_fixture();
     let path = tools::generate(dir.path(), "windows").unwrap();
     // The generated config lives elsewhere, as does the caller (the real repo
     // cwd, not this fixture). Relative paths would resolve to the wrong tree.
     let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(value["version"], "1.1.7");
+    let license = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|resource| resource["target"] == "LICENSE_MIT")
+        .unwrap();
+    let source = Path::new(license["src"].as_str().unwrap());
+    assert_eq!(source, dir.path().join("packaging/windows/LICENSE_MIT"));
+    assert_eq!(
+        fs::read(source).unwrap(),
+        fs::read(root().join("packaging/windows/LICENSE_MIT")).unwrap()
+    );
     for (field, file) in [
         (&value["nsis"]["template"], "installer.nsi"),
         (
@@ -289,6 +312,73 @@ fn generated_config_is_owned_new_and_root_relative() {
         assert_eq!(fs::read(&resolved).unwrap(), fs::read(expected).unwrap());
     }
     assert!(tools::generate(dir.path(), "windows").is_err());
+}
+
+#[test]
+fn wix_rejects_basename_changes_for_every_resource_before_config_is_written() {
+    let template: serde_json::Value =
+        serde_json::from_slice(&fs::read(root().join("packaging/packager-windows.json")).unwrap())
+            .unwrap();
+    for formats in [
+        serde_json::json!(["nsis", "wix"]),
+        serde_json::json!(["wix"]),
+    ] {
+        for index in 0..template["resources"].as_array().unwrap().len() {
+            let dir = windows_fixture();
+            let mut config = template.clone();
+            config["formats"] = formats.clone();
+            let original = config["resources"][index]["target"].as_str().unwrap();
+            let renamed = if original == "LICENSE_MIT" {
+                // Reproduce the real CI mismatch as well as arbitrary renames.
+                "cargo-packager-LICENSE_MIT".into()
+            } else {
+                format!("licenses/renamed-{original}")
+            };
+            config["resources"][index]["target"] = renamed.into();
+            fs::write(
+                dir.path().join("packaging/packager-windows.json"),
+                serde_json::to_vec(&config).unwrap(),
+            )
+            .unwrap();
+            let error = tools::generate(dir.path(), "windows").unwrap_err();
+            assert!(error.contains("0.11.8 WiX does not support resource file renames"));
+            assert!(!dir.path().join("target/package-config").exists());
+        }
+    }
+}
+
+#[test]
+fn wix_directory_relocation_and_nsis_only_file_renames_remain_allowed() {
+    let dir = windows_fixture();
+    let path = dir.path().join("packaging/packager-windows.json");
+    let mut template: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let index = template["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|resource| resource["target"] == "LICENSE_MIT")
+        .unwrap();
+    for formats in [
+        serde_json::json!(["nsis", "wix"]),
+        serde_json::json!(["wix"]),
+        serde_json::json!(["nsis"]),
+    ] {
+        template["formats"] = formats.clone();
+        let target = if formats == serde_json::json!(["nsis"]) {
+            "licenses/renamed-mit-notice.txt"
+        } else {
+            "licenses/LICENSE_MIT"
+        };
+        template["resources"][index]["target"] = target.into();
+        fs::write(&path, serde_json::to_vec(&template).unwrap()).unwrap();
+        let config = tools::config(dir.path(), "windows").unwrap();
+        assert_eq!(config["resources"][index]["target"], target);
+        assert_eq!(
+            fs::read(config["resources"][index]["src"].as_str().unwrap()).unwrap(),
+            fs::read(root().join("packaging/windows/LICENSE_MIT")).unwrap()
+        );
+    }
 }
 
 #[test]

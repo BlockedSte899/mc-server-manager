@@ -2108,8 +2108,15 @@ Windows NSIS retains `currentUser`, English/Russian and the language selector.
 repo root by the same generator, even when invoked from another working
 directory; the generated config's parent is not their source directory.
 The attributed `packaging/windows/installer.nsi` is pinned to 0.11.8's template
-and MIT option (`packaging/windows/LICENSE_MIT`); that notice is also installed
-as `cargo-packager-LICENSE_MIT` and collected with Windows artifacts. English
+and MIT option (`packaging/windows/LICENSE_MIT`); that notice is installed as
+`LICENSE_MIT` by NSIS and both MSIs, separately from the application's GPL
+`LICENSE`. The loose Windows artifact alias remains `cargo-packager-LICENSE_MIT`.
+WiX in 0.11.8 emits File Source without Name: resource target directories are
+honored, but the installed basename comes from the source. The config generator
+therefore rejects mapped-file basename changes whenever Windows formats include
+`wix`; same-basename directory relocation and NSIS-only renames remain allowed.
+Inspection still requires the exact installed filename and full canonical-source
+SHA256 in all three installers; no license checks are skipped. English
 keeps the built-in supplement; BOM-encoded `Russian.nsh` supplies all 21 keys
 (including upstream's `choowHowToInstall` spelling). Tests compare its inventory
 to the hash-pinned upstream English supplement AND all actual template uses.

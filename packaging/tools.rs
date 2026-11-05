@@ -63,9 +63,35 @@ pub fn config(root: &Path, target: &str) -> Result<Value, String> {
     for icon in value["icons"].as_array_mut().ok_or("Missing icons")? {
         absolutize(root, icon)?;
     }
+    let has_wix = target == "windows"
+        && value["formats"]
+            .as_array()
+            .is_some_and(|formats| formats.iter().any(|format| format.as_str() == Some("wix")));
     if let Some(resources) = value["resources"].as_array_mut() {
         for resource in resources {
             absolutize(root, &mut resource["src"])?;
+            if has_wix {
+                // 0.11.8 emits WiX <File Source=...> without Name: target
+                // directories work, but the installed basename comes from src.
+                let source = Path::new(resource["src"].as_str().ok_or("Expected resource source")?);
+                let destination = Path::new(
+                    resource["target"]
+                        .as_str()
+                        .ok_or("Expected resource target")?,
+                );
+                let source_name = source
+                    .file_name()
+                    .ok_or("Missing resource source filename")?;
+                let destination_name = destination
+                    .file_name()
+                    .ok_or("Missing resource target filename")?;
+                if source_name != destination_name {
+                    return Err(format!(
+                        "cargo-packager {PACKAGER_VERSION} WiX does not support resource file renames: {} -> {}; keep the same basename (directory relocation is supported)",
+                        source.display(), destination.display()
+                    ));
+                }
+            }
         }
     }
     if target == "windows" {
