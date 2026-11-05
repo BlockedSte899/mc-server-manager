@@ -71,8 +71,27 @@ jobs:
           path: target/release-assets/linux/*
           if-no-files-found: error
 
+  windows-installer-guard:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Pinned NSIS 3.09 isolated guard (no Rust build or native UI)
+        shell: pwsh
+        run: ./scripts/test-windows-upgrade-guard.ps1
+      - name: Retain only owned guard diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-guard-logs
+          path: .opencode/tmp/windows-upgrade-guard/*/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
   windows:
-    needs: checks
+    needs: [checks, windows-installer-guard]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -91,10 +110,6 @@ jobs:
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: ./scripts/package-windows.ps1
-      - name: Isolated headless NSIS upgrade guard (not native UI acceptance)
-        if: github.event_name != 'pull_request'
-        shell: pwsh
-        run: ./scripts/test-windows-upgrade-guard.ps1
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:

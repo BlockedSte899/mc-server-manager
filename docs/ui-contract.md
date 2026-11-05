@@ -2144,6 +2144,20 @@ missing/stale registrations, quoted/spaced/Unicode roots, fallback, command
 rejection, child exit/launch errors and a preserved data canary. This is NOT a
 maintenance-page interaction/rendering test, nor a full app install smoke test.
 Only fresh GitHub-hosted Windows runners may execute it; it is not run locally.
+The mandatory, independent `windows-installer-guard` job runs on PRs and pushes
+without Rust/Cargo or secrets. It downloads the **same NSIS 3.09 archive pinned
+by cargo-packager 0.11.8**, verifies its pinned SHA1 before contained extraction
+under the test's GUID staging directory, and uses no global install or PATH
+change. The Windows Rust/package job requires both `checks` and this guard;
+the former duplicate post-package guard step is removed. Only owned `*.log`
+diagnostics are retained, including on failure, not binaries/source/config.
+Harness failures report phase-labelled actual/expected values and bounded
+UTF-16 diagnostic summaries in public check annotations. Setup IO/registry
+readbacks are checked; the constant owned old directory is created before
+GetFullPathName and validated before any derived-path writes. Child root errors
+log to a constant owned staging path even when the child's INSTDIR is wrong.
+This instrumentation does not establish the cause of the earlier ambiguous
+`FAIL 20`, nor imply a native production upgrade PASS; native feedback is needed.
 Native interactive fresh install/reinstall/upgrade, English/Russian warning
 dialogs, Back/Cancel and final app startup remain manual acceptance checkpoints.
 Startup restoration uses that same validated root rather than trusting a stale

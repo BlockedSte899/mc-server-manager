@@ -542,3 +542,84 @@ fn nsis_guard_is_used_by_production_and_native_harness_without_msi_flags_or_dele
     assert!(driver.contains("; BEGIN MCSM_UPGRADE_GUARD"));
     assert!(driver.contains("; END MCSM_UPGRADE_GUARD"));
 }
+
+#[test]
+fn native_guard_has_phase_diagnostics_and_a_required_fast_isolated_ci_job() {
+    // Source-policy assertions only, not PowerShell parsing or native execution.
+    let root = root();
+    let harness = fs::read_to_string(root.join("packaging/windows/tests/upgrade-guard.nsi"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    for phase in [
+        "resolve.valid",
+        "resolve.root",
+        "resolve.exe",
+        "invoke.exit",
+        "observed-root.read",
+        "case.20.restored-root",
+    ] {
+        assert!(harness.contains(phase), "missing diagnostic phase {phase}");
+    }
+    assert!(harness.contains("actual=[${actual}] expected=[${expected}]"));
+    assert!(harness.contains("FileWriteUTF16LE /BOM $TestLog"));
+    assert!(harness.contains("FileReadUTF16LE $0 $1"));
+    assert!(harness.contains("FileWriteUTF16LE $0 \"$INSTDIR\""));
+    let created = harness.find("CreateDirectory \"${OLDROOT}\"").unwrap();
+    let normalized = harness
+        .find("GetFullPathName $TestOldRoot \"${OLDROOT}\"")
+        .unwrap();
+    let validated = harness.find("\"setup.root.identity\"").unwrap();
+    let written = harness
+        .find("WriteUninstaller \"$TestOldRoot\\uninstall.exe\"")
+        .unwrap();
+    assert!(created < normalized && normalized < validated && validated < written);
+    assert!(harness.contains("Call TraceOwnedState"));
+    assert!(harness.contains("FileOpen $0 \"${STAGEDIR}\\child.log\" w"));
+    assert!(harness.contains("SetErrorLevel 91"));
+
+    let driver = fs::read_to_string(root.join("scripts/test-windows-upgrade-guard.ps1")).unwrap();
+    assert!(driver.contains("586855a743a6e0ade203d8758af303a48ee0716b"));
+    assert!(driver.contains(
+        "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.9/nsis-3.09.zip"
+    ));
+    assert!(
+        driver.find("if ($actualHash -ne $nsisSha1)").unwrap()
+            < driver.find("Expand-Archive").unwrap()
+    );
+    assert!(driver.contains("$entryPath.StartsWith($prefix"));
+    assert!(driver.contains("RUNNER_ENVIRONMENT -ne 'github-hosted'"));
+    assert!(!driver.contains("LOCALAPPDATA"));
+    assert!(driver.contains("-Tail 12 -Encoding $Encoding"));
+    assert!(driver.contains("-Raw -Encoding Unicode"));
+    assert!(driver.contains("::error title=Native NSIS guard::"));
+    assert!(driver.contains("$text.Length -gt 2000"));
+    assert!(driver.contains("$process.Kill($true)"));
+    assert!(driver.contains("Remove-Item -LiteralPath $registryPath"));
+
+    let workflow = fs::read_to_string(root.join(".github/workflows/build.yml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let guard_job = workflow
+        .split_once("\n  windows-installer-guard:\n")
+        .unwrap()
+        .1
+        .split_once("\n  windows:\n")
+        .unwrap()
+        .0;
+    assert!(!guard_job.contains("needs:") && !guard_job.contains("if: github.event_name"));
+    assert!(!guard_job.contains("cargo ") && !guard_job.contains("rust-toolchain"));
+    assert!(guard_job.contains("run: ./scripts/test-windows-upgrade-guard.ps1"));
+    assert!(guard_job.contains("persist-credentials: false"));
+    assert!(guard_job.contains("if: always()"));
+    assert!(guard_job.contains("path: .opencode/tmp/windows-upgrade-guard/*/*.log"));
+    assert!(!guard_job.contains("continue-on-error"));
+    let windows_job = workflow
+        .split_once("\n  windows:\n")
+        .unwrap()
+        .1
+        .split_once("\n  nix:\n")
+        .unwrap()
+        .0;
+    assert!(windows_job.contains("needs: [checks, windows-installer-guard]"));
+    assert!(!windows_job.contains("test-windows-upgrade-guard.ps1"));
+}
