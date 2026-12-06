@@ -1,0 +1,65 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Geometry/type vocabulary only. Theme remains owned by the existing service.
+export global Desktop {
+    out property <length> control: 34px;
+    out property <length> gap: 12px;
+    out property <length> section-gap: 24px;
+    out property <length> form-width: 960px;
+}
+export component SectionTitle inherits Text {
+    color: Theme.fg; font-size: 16px; font-weight: 600; vertical-stretch: 0;
+}
+export component Hint inherits Text {
+    color: Theme.fg-dim; font-size: 12px; wrap: word-wrap; vertical-stretch: 0;
+}
+export component Divider inherits Rectangle {
+    height: 1px; vertical-stretch: 0; background: Theme.edge;
+}
+// Full accessible text and a real scroll viewport: never permanently elide an
+// error/warning to make room for actions. Used outside growing content regions.
+export component Notice inherits ScrollView {
+    in property <string> text;
+    in property <length> limit: 64px;
+    vertical-stretch: 0;
+    preferred-height: min(message.preferred-height, root.limit);
+    max-height: root.limit;
+    content-width: self.width;
+    accessible-role: AccessibleRole.text; accessible-label: root.text;
+    VerticalLayout { padding-right: 18px; spacing: 0px; alignment: start;
+        message := Text { text: root.text; color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-stretch: 0; }
+    }
+}
+
+// Pointer blocker belongs to the overlay, this frame blocks blank panel clicks.
+// Focus sentinels keep Tab traversal within the real controls supplied by each
+// caller; no destructive action is ever the initial/default keyboard target.
+export component ModalFrame inherits Rectangle {
+    callback focus-first();
+    callback focus-last();
+    callback key-pressed(KeyEvent) -> EventResult;
+    key-pressed(event) => { reject }
+    background: Theme.surface1; border-radius: 8px; border-width: 1px; border-color: Theme.edge;
+    TouchArea { }
+    keyboard := FocusScope { width: 100%; height: 100%; focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if root.key-pressed(event) == EventResult.accept { return accept; }
+        // Busy dialogs can have no enabled child. Keep focus on this real
+        // scope/sentinel instead of allowing Tab to reach the obscured page.
+        if event.text == Key.Tab && (keyboard.has-focus || begin.has-focus || end.has-focus) {
+            if event.modifiers.shift { root.focus-last(); } else { root.focus-first(); }
+            return accept;
+        }
+        reject
+    }
+    begin := FocusScope { width: 0px; height: 0px; focus-on-click: false;
+        changed has-focus => { if self.has-focus { root.focus-last(); } }
+    }
+    @children
+    end := FocusScope { width: 0px; height: 0px; focus-on-click: false;
+        changed has-focus => { if self.has-focus { root.focus-first(); } }
+    }
+    }
+    init => { keyboard.focus(); root.focus-first(); }
+}

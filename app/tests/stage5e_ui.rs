@@ -4,16 +4,61 @@ use i_slint_backend_testing::ElementHandle;
 use mc_server_manager_lib::{
     AppWindow, ConfigModel, ExportModel, ImportModel, Nav, ServerView, WizardModel,
 };
-use slint::platform::PointerEventButton;
+use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, ModelRc, VecModel};
+use std::{cell::Cell, rc::Rc};
 slint::slint! {export component Metrics inherits Window{in property<string> value;out property<float> text-width:sample.preferred-width/1px;sample:=Text{text:root.value;font-size:13px;}}}
 fn element(app: &AppWindow, id: &str) -> ElementHandle {
-    ElementHandle::find_by_element_id(app, id)
+    let _ = ElementHandle::find_by_element_id(app, "WizardScreen::lookup-sentinel").count();
+    if let Some(handle) = ElementHandle::find_by_element_id(app, id).next() {
+        return handle;
+    }
+    assert!(id.starts_with("WizardScreen::"), "missing {id}");
+    let body = ElementHandle::find_by_element_id(app, "WizardScreen::body")
         .next()
-        .unwrap_or_else(|| panic!("missing {id}"))
+        .unwrap();
+    let work = ElementHandle::find_by_element_id(app, "WizardScreen::work")
+        .next()
+        .unwrap();
+    // Core/size changes can leave the previous offset beyond the new extent.
+    // Restoring means the previous offset clamped to CURRENT content bounds.
+    let top = body.absolute_position().y + 20.;
+    let bottom = top + (body.size().height - work.size().height - 40.).min(0.);
+    let original = work.absolute_position().y.clamp(bottom, top);
+    wizard_scroll(app, &body, 10000.);
+    let mut found = None;
+    for _ in 0..32 {
+        found = ElementHandle::find_by_element_id(app, id).next();
+        if found.is_some() {
+            break;
+        }
+        wizard_scroll(app, &body, -300.);
+    }
+    wizard_scroll(app, &body, original - work.absolute_position().y);
+    assert!(
+        (original - work.absolute_position().y).abs() < 0.1,
+        "lookup restores viewport"
+    );
+    found.unwrap_or_else(|| panic!("missing {id}"))
+}
+fn wizard_scroll(app: &AppWindow, body: &ElementHandle, delta_y: f32) {
+    let p = body.absolute_position();
+    app.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(p.x + 8., p.y + body.size().height / 2.),
+        delta_x: 0.,
+        delta_y,
+    });
 }
 fn button(app: &AppWindow, metrics: &Metrics, id: &str, w: f32, h: f32) {
     let e = element(app, id);
+    if id.starts_with("WizardScreen::") {
+        let body = element(app, "WizardScreen::body");
+        wizard_scroll(
+            app,
+            &body,
+            body.absolute_position().y + 8. - e.absolute_position().y,
+        );
+    }
     let p = e.absolute_position();
     let s = e.size();
     assert!(
@@ -21,6 +66,14 @@ fn button(app: &AppWindow, metrics: &Metrics, id: &str, w: f32, h: f32) {
         "{id}: {p:?} {s:?}"
     );
     metrics.set_value(e.accessible_description().unwrap());
+    if matches!(id, "WizardScreen::back" | "WizardScreen::load-versions") {
+        assert!(
+            !e.accessible_label().unwrap().is_empty(),
+            "icon action retains a localized accessible name"
+        );
+        assert!((s.width - 34.).abs() < 0.1);
+        return;
+    }
     assert!(
         metrics.get_text_width() <= s.width - 16. + 0.1,
         "clipped label {id}: {} > {}",
@@ -31,7 +84,9 @@ fn button(app: &AppWindow, metrics: &Metrics, id: &str, w: f32, h: f32) {
 #[test]
 fn stage5e_ru_en_geometry_forms_progress_paths_and_editable_eula() {
     i_slint_backend_testing::init_integration_test_with_system_time();
-    slint::spawn_local(async {
+    let completed = Rc::new(Cell::new(false));
+    let done = completed.clone();
+    slint::spawn_local(async move {
         let app = AppWindow::new().unwrap();
         let metrics = Metrics::new().unwrap();
         app.show().unwrap();
@@ -41,6 +96,8 @@ fn stage5e_ru_en_geometry_forms_progress_paths_and_editable_eula() {
                 app.window().set_size(slint::LogicalSize::new(w, h));
                 let wizard = app.global::<WizardModel>();
                 wizard.set_ready(true);
+                wizard.set_custom_version_open(true);
+                wizard.set_custom_loader_open(true);
                 wizard.set_name("Очень длинное Unicode имя 🧱 / long name".into());
                 wizard.set_mc_version("1.21.1-custom-prerelease-with-a-very-long-version".into());
                 wizard.set_min_ram("2048".into());
@@ -79,7 +136,7 @@ fn stage5e_ru_en_geometry_forms_progress_paths_and_editable_eula() {
                         && jp.y + java.size().height <= bp.y + body.size().height + 0.1,
                     "lower Java/RAM row must be scroll-reachable"
                 );
-                body.scroll(0., 10000.);
+                body.scroll(0., -10000.);
                 wizard.set_accept_eula(false);
                 element(&app, "WizardScreen::eula")
                     .single_click(PointerEventButton::Left)
@@ -163,8 +220,10 @@ fn stage5e_ru_en_geometry_forms_progress_paths_and_editable_eula() {
             }
         }
         app.hide().unwrap();
+        done.set(true);
         slint::quit_event_loop().unwrap();
     })
     .unwrap();
-    slint::run_event_loop().unwrap();
+    slint::run_event_loop_until_quit().unwrap();
+    assert!(completed.get(), "all stage5e async scenarios must finish");
 }

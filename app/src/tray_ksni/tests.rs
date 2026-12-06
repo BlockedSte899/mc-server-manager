@@ -188,6 +188,8 @@ fn private_bus_checks(canonical: bool) {
     let name = registered.split('/').next().unwrap().to_owned();
     let conn = dbus::blocking::Connection::new_session().unwrap();
     let item = conn.with_proxy(&name, "/StatusNotifierItem", Duration::from_secs(2));
+    let title: String = item.get("org.kde.StatusNotifierItem", "Title").unwrap();
+    assert_eq!(title, "BrassMC");
     let pixmaps: Vec<(i32, i32, Vec<u8>)> = item
         .get("org.kde.StatusNotifierItem", "IconPixmap")
         .unwrap();
@@ -224,10 +226,7 @@ fn private_bus_checks(canonical: bool) {
             actions.push((id, label));
         }
     }
-    for (label, wanted) in [
-        ("Открыть MC Server Manager", Event::Show),
-        ("Выход", Event::Quit),
-    ] {
+    for (label, wanted) in [("Открыть BrassMC", Event::Show), ("Выход", Event::Quit)] {
         let id = actions.iter().find(|(_, v)| v == label).unwrap().0;
         let result: Result<(), _> = menu.method_call(
             "com.canonical.dbusmenu",

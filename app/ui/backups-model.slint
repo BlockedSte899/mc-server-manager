@@ -1,0 +1,21 @@
+export struct ServerBackupRow { name: string, kind: string }
+export global ServerBackupsModel {
+    in-out property <bool> server-track;
+    in-out property <bool> supported: true;
+    in-out property <bool> ready;
+    in-out property <bool> loading;
+    in-out property <bool> busy;
+    in-out property <string> days: "0";
+    in-out property <string> keep: "0";
+    in-out property <[ServerBackupRow]> history;
+    in-out property <string> error;
+    in-out property <string> confirm-kind;
+    in-out property <string> confirm-target;
+    in-out property <string> confirm-age;
+    in-out property <string> restore-warning;
+    callback select-track(bool);
+    callback retry(); callback create(); callback save();
+    callback request(string, string);
+    callback confirm(); callback cancel();
+    callback close();
+}

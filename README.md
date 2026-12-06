@@ -1,8 +1,22 @@
-# MC Server Manager
+# BrassMC
 
 Native **Rust + Slint** desktop manager for local Minecraft servers. Version
-**2.0.0**, binary `mc-server-manager`, app ID `dev.mcsm.manager`.
+**2.1.0**, binary `brassmc`, app ID `dev.mcsm.manager`.
 Licensed **GPL-3.0-only**; see [LICENSE](LICENSE).
+
+Formerly **MC Server Manager / ZincMC**. BrassMC uses the `brassmc` executable and Linux
+package/desktop/icon/release names. `mc-server-manager` remains an adjacent-only
+compatibility launcher. App ID, configuration/server paths, startup and installer
+registry identities remain stable. No user data is moved, merged or deleted.
+Repository and cache URLs below still refer to the real existing services.
+Both `zincmc` and `mc-server-manager` remain adjacent-only compatibility launchers.
+New instances use **Kanagawa Paper**. Explicit saved themes (including Zinc and
+custom colors) are never overwritten; old files without a theme retain Dark.
+Choose Settings → Interface → Kanagawa Paper to opt in on an existing profile.
+See [current compatibility and safe checkpoint](docs/brassmc-rebrand.md).
+The embedded core SVG variants were prepared by the project owner. The
+corresponding project names and marks remain those of their respective owners.
+See [asset notices](THIRD_PARTY_NOTICES.md).
 
 ## Features and limits
 
@@ -82,16 +96,17 @@ absent cache falls back to building. No upload was performed for this checkpoint
 
 ### Planned standalone artifacts
 
-The new workflow collects a stable `mc-server-manager_amd64.AppImage` alias,
+The workflow collects a stable `brassmc_amd64.AppImage` (with deprecated
+`zincmc_amd64.AppImage` and `mc-server-manager_amd64.AppImage` compatibility aliases),
 versioned `.AppImage`, `.deb`, `.rpm`, NSIS `.exe` and localized `.msi` files.
 Only use these commands **after the new assets actually exist**:
 
 ```sh
-chmod +x mc-server-manager_amd64.AppImage
-./mc-server-manager_amd64.AppImage
-# Without FUSE: ./mc-server-manager_amd64.AppImage --appimage-extract-and-run
-sudo apt install ./mc-server-manager_2.0.0_amd64.deb
-sudo dnf install ./mc-server-manager-2.0.0-1.x86_64.rpm
+chmod +x brassmc_amd64.AppImage
+./brassmc_amd64.AppImage
+# Without FUSE: ./brassmc_amd64.AppImage --appimage-extract-and-run
+sudo apt install ./brassmc_2.1.0_amd64.deb
+sudo dnf install ./brassmc-2.1.0-1.x86_64.rpm
 ```
 
 Linux release binaries are built on Ubuntu 22.04 (glibc 2.35 baseline). AppImage
@@ -106,7 +121,13 @@ supplied locally (cargo-packager 0.11.8 lacks that supplement); the upgrade
 guard validates the previous uninstaller and its original install directory.
 Native Windows interactive upgrade/rendering still requires verification.
 Use a newly built CI artifact and its **same-run `SHA256SUMS`**: the filename and
-version remain `mc-server-manager_2.0.0_x64-setup.exe`.
+version alone do not authenticate `brassmc_2.1.0_x64-setup.exe`.
+Windows includes canonical `brassmc.exe` plus legacy launchers to retain the
+pinned WiX UpgradeCode. Legacy shortcuts are conservatively retained unless
+their exact target can be verified; no filename-based deletion is performed.
+**Windows PE icon/version resource integration is BLOCKED**: no supported local
+resource compiler is available in this offline environment. The installed ICO
+and installer icon are configured, but they do not brand raw PE files.
 If removal of a previous installation fails, cancel setup. If you choose to
 remove it through **Windows Settings → Apps**, back up your servers/settings
 first, keep application data, then retry. Do not delete server/config folders
@@ -115,12 +136,12 @@ or bypass installer integrity/security checks. MSI remains a separate option.
 ## Development
 
 ```sh
-nix develop -c cargo run -p mc-server-manager
+nix develop -c cargo run -p mc-server-manager --bin brassmc
 nix develop -c cargo fmt --all -- --check
 nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
 nix develop -c cargo test --workspace --locked
 # Embedded MCP (GUI launch is reserved for the GUI checkpoint):
-SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=9223 nix develop -c cargo run -p mc-server-manager --features slint/mcp
+SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=9223 nix develop -c cargo run -p mc-server-manager --bin brassmc --features slint/mcp
 ```
 
 Rust dependencies are locked; Slint/testing backend are pinned to 1.18.1. Unit and
@@ -147,7 +168,7 @@ app/src/           UI-independent services + Rust Slint controllers
 app/ui/            Slint presentation
 app/tests/         headless GUI + build-contract regressions
 app/translations/  gettext catalogs
-app/icons/         canonical icons; source-logo.svg preserves the former SVG
+app/icons/         approved improved Brass A asset set; old originals are historical
 packaging/         packager templates, shared Rust helper, desktop entry, RPM spec
 scripts/           package drivers and optional maintenance/test tools
 docs/              UI contracts and checkpoint coverage
@@ -183,7 +204,7 @@ into binary packages. GPL text and README are installed; exact tag source/build
 scripts remain available with a release. See [packaging contract](docs/ui-contract.md#18-build-layout-and-delivery-stage-7).
 
 PRs run checks without secrets; pushes to `main`, `master` and `slint`, or manual
-dispatch, can build artifacts. The `slint` branch runs CI for version 2.0.0;
+dispatch, can build artifacts. The `slint` branch runs CI for version 2.1.0;
 it neither publishes a release nor receives the Cachix authentication token.
 Only a successful, version-matching `vVERSION` **push** can publish a release;
 only that job gets `contents: write`. These workflow definitions have not been

@@ -2,6 +2,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub const MODS_PAGE_SIZES: [usize; 4] = [10, 20, 40, 50];
+pub const DEFAULT_MODS_PAGE_SIZE: usize = 20;
+fn default_mods_page_size() -> usize {
+    DEFAULT_MODS_PAGE_SIZE
+}
+fn deserialize_mods_page_size<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<usize, D::Error> {
+    // Isolate an invalid additive preference; never discard the rest of an
+    // existing settings object or rewrite it on load.
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| MODS_PAGE_SIZES.contains(n))
+        .unwrap_or(DEFAULT_MODS_PAGE_SIZE))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomTheme {
@@ -43,9 +60,26 @@ pub struct Settings {
     pub min_ram_default: i64,
     pub max_ram_default: i64,
     pub console_max_lines: usize,
+    #[serde(
+        default = "default_mods_page_size",
+        deserialize_with = "deserialize_mods_page_size"
+    )]
+    pub mods_page_size: usize,
     pub ui_scale: i64,
+    #[serde(default = "legacy_theme")]
     pub theme: String,
+    #[serde(
+        default = "crate::services::fonts::default_ui",
+        deserialize_with = "crate::services::fonts::deserialize_ui"
+    )]
+    pub ui_font: String,
+    #[serde(
+        default = "crate::services::fonts::default_code",
+        deserialize_with = "crate::services::fonts::deserialize_code"
+    )]
+    pub code_font: String,
     pub tray_enabled: bool,
+    pub require_64px_server_icons: bool,
     pub lang: String,
     pub custom_theme: Option<CustomTheme>,
     pub notify_desktop: bool,
@@ -80,9 +114,13 @@ impl Default for Settings {
             min_ram_default: 2048,
             max_ram_default: 4096,
             console_max_lines: 2000,
+            mods_page_size: DEFAULT_MODS_PAGE_SIZE,
             ui_scale: 100,
-            theme: "dark".to_string(),
+            theme: "kanagawa-paper".to_string(),
+            ui_font: crate::services::fonts::default_ui(),
+            code_font: crate::services::fonts::default_code(),
             tray_enabled: true,
+            require_64px_server_icons: true,
             lang: "en".to_string(),
             custom_theme: None,
             notify_desktop: true,
@@ -93,6 +131,12 @@ impl Default for Settings {
             extra: BTreeMap::new(),
         }
     }
+}
+
+// Preserve the prior missing-field compatibility. Only new Settings use Paper;
+// never overwrite an explicit saved choice or silently rewrite an old file.
+fn legacy_theme() -> String {
+    "dark".into()
 }
 
 impl Settings {
@@ -118,6 +162,9 @@ impl Settings {
     /// Validate the entire draft, including fields which are currently hidden
     /// by search. Never silently substitute defaults for malformed input.
     pub fn validated(mut self) -> Result<Self, String> {
+        if !MODS_PAGE_SIZES.contains(&self.mods_page_size) {
+            return Err("Choose 10, 20, 40 or 50 projects per page".into());
+        }
         if self.servers_dir.trim().is_empty() || self.servers_dir.contains(['\0', '\n', '\r']) {
             return Err("Choose a valid servers directory".into());
         }
@@ -131,7 +178,7 @@ impl Settings {
         if !["en", "ru"].contains(&self.lang.as_str()) {
             return Err("Choose English or Russian".into());
         }
-        if !crate::services::theme::IDS.contains(&self.theme.as_str()) {
+        if !crate::services::theme::supported(&self.theme) {
             return Err("Choose a supported color palette".into());
         }
         if let Some(custom) = &mut self.custom_theme {
@@ -194,6 +241,77 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
+    fn page_size_load_recovers_only_invalid_additive_field() {
+        let base = serde_json::json!({
+            "servers_dir":"/isolated-fixture",
+            "min_ram_default":8192,"max_ram_default":16384,
+            "console_max_lines":7654,"ui_scale":125,"lang":"ru","theme":"nord",
+            "ui_font":"monocraft","code_font":"dejavu","tray_enabled":false,
+            "require_64px_server_icons":false,
+            "curseforge_api_key":"synthetic-only",
+            "java_overrides":{"21":"/fixture/java"},
+            "future_setting":{"nested":[1,"preserve",true]}
+        });
+        let original: Settings = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(original.mods_page_size, DEFAULT_MODS_PAGE_SIZE);
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!(false),
+            serde_json::json!(true),
+            serde_json::json!("20"),
+            serde_json::json!("invalid"),
+            serde_json::json!([]),
+            serde_json::json!({}),
+            serde_json::json!(-1),
+            serde_json::json!(0),
+            serde_json::json!(1),
+            serde_json::json!(19),
+            serde_json::json!(21),
+            serde_json::json!(49),
+            serde_json::json!(51),
+            serde_json::json!(100),
+            serde_json::json!(u64::MAX),
+            serde_json::json!(20.0),
+            serde_json::json!(1e100),
+        ] {
+            let mut object = base.clone();
+            object["mods_page_size"] = value.clone();
+            let loaded: Settings = serde_json::from_str(&object.to_string()).unwrap();
+            assert_eq!(
+                loaded, original,
+                "invalid field {value} must not erase any other field"
+            );
+            let roundtrip: Settings =
+                serde_json::from_str(&serde_json::to_string(&loaded).unwrap()).unwrap();
+            assert_eq!(roundtrip, original);
+            assert_eq!(loaded.extra["future_setting"], base["future_setting"]);
+        }
+        for size in MODS_PAGE_SIZES {
+            let mut object = base.clone();
+            object["mods_page_size"] = serde_json::json!(size);
+            let loaded: Settings = serde_json::from_value(object).unwrap();
+            let mut expected = original.clone();
+            expected.mods_page_size = size;
+            assert_eq!(loaded, expected);
+            assert!(loaded.validated().is_ok());
+        }
+        let mut unrelated_bad = base.clone();
+        unrelated_bad["min_ram_default"] = serde_json::json!("not an integer");
+        unrelated_bad["mods_page_size"] = serde_json::json!("invalid");
+        assert!(
+            serde_json::from_value::<Settings>(unrelated_bad).is_err(),
+            "no blanket coercion of unrelated settings"
+        );
+        assert!(
+            serde_json::from_str::<Settings>(r#"{"mods_page_size":10,"mods_page_size":20}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<Settings>(r#"{"mods_page_size":"#).is_err(),
+            "truncated JSON is not a recoverable field value"
+        );
+    }
+    #[test]
     fn legacy_defaults_and_validation() {
         let s: Settings =
             serde_json::from_str(r#"{"servers_dir":"/fixture", "console_max_lines":7654, "future_setting":{"enabled":true}}"#)
@@ -201,6 +319,17 @@ mod tests {
         assert_eq!(s.console_max_lines, 7654);
         assert_eq!(s.min_ram_default, 2048);
         assert_eq!(s.max_ram_default, 4096);
+        assert_eq!(s.mods_page_size, 20);
+        for size in [10, 20, 40, 50] {
+            let mut valid = s.clone();
+            valid.mods_page_size = size;
+            assert!(valid.validated().is_ok());
+        }
+        for size in [0, 1, 19, 51, 100, usize::MAX] {
+            let mut invalid = s.clone();
+            invalid.mods_page_size = size;
+            assert!(invalid.validated().is_err());
+        }
         let round_trip = serde_json::to_value(&s).unwrap();
         assert_eq!(round_trip["future_setting"]["enabled"], true);
         assert!(s.clone().validated().is_ok());

@@ -1,190 +1,415 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, ServerView, TestProbe } from "widgets.slint";
-import { ThemedLineEdit, ThemedComboBox } from "themed-widgets.slint";
-import { WorldsModel, WorldItem } from "worlds-model.slint";
+import { DesktopModel } from "desktop-model.slint";
+import { ThemedLineEdit, ThemedComboBox, ThemedCheckBox } from "themed-widgets.slint";
+import { WorldsModel, WorldItem, DatapackProject } from "worlds-model.slint";
+import { ServerBackupsModel } from "backups-model.slint";
+import { BackupTracks, ServerBackupsPage } from "backups-tab.slint";
+import { Notice, SectionTitle, Hint, Divider, ModalFrame } from "desktop.slint";
+import { ConfigSwitch } from "config-controls.slint";
+import { FileAction } from "file-controls.slint";
+import { Icons, UiIcon, IconHint } from "icons.slint";
+import { ModsSelect, ModsDraft } from "mods-controls.slint";
 
-component WorldRow inherits Rectangle {
+component WorldLabel inherits Text {
+    color: Theme.fg; font-size: 13px; overflow: elide; min-width: 0px;
+    vertical-alignment: center; accessible-label: self.text;
+    Tooltip { IconHint { text: root.text; } }
+}
+component SettingLabel inherits Rectangle {
+    in property <string> text;
+    in property <bool> dirty;
+    private property <length> dot-size: 6px;
+    private property <length> gutter: root.dot-size + 5px;
+    min-width: root.gutter; preferred-width: caption.preferred-width + root.gutter;
+    min-height: caption.preferred-height; vertical-stretch: 1;
+    if root.dirty : dirty-dot := Rectangle {
+        x: 0px; y: caption.y + (caption.height - self.height) / 2;
+        width: root.dot-size; height: root.dot-size; border-radius: self.width / 2;
+        background: Theme.accent; accessible-role: none;
+    }
+    caption := WorldLabel {
+        x: root.gutter; y: 0px; width: root.width - root.gutter; height: root.height;
+        text: root.text; accessible-label: root.dirty ? @tr("{0} (modified)", root.text) : root.text;
+    }
+}
+
+component WorldPanel inherits Rectangle {
+    background: Theme.surface1; border-radius: 8px; border-width: 1px; border-color: Theme.edge;
+}
+
+component WorldRow inherits WorldPanel {
     in property <WorldItem> entry;
     in property <bool> enabled;
-    background: root.entry.selected ? Theme.surface3 : Theme.surface1;
-    border-width: 1px; border-color: root.entry.selected ? Theme.accent : Theme.edge; border-radius: 8px;
-    height: 156px;
-    VerticalLayout { padding: 12px; spacing: 8px;
-        select-world := ActionButton { label: root.entry.name; min-width: 0px; enabled: root.enabled; accent: root.entry.selected; clicked => { focus.focus(); WorldsModel.select-world(root.entry.name); } }
-        VerticalLayout {
-            Text { text: root.entry.size-text; color: Theme.fg; overflow: elide; min-width: 0px; }
-            Text { text: root.entry.modified; color: Theme.fg-dim; font-size: 11px; overflow: elide; min-width: 0px; }
-            Text { text: root.entry.has-backup ? @tr("Backup available") : @tr("No backup"); color: Theme.fg-dim; overflow: elide; min-width: 0px; }
+    border-color: root.entry.selected ? Theme.accent : Theme.edge;
+    VerticalLayout { padding: 10px; spacing: 6px;
+        HorizontalLayout { spacing: 8px; height: 22px;
+            name := WorldLabel { text: root.entry.name; font-size: 14px; font-weight: 700; horizontal-stretch: 1; }
+            size-label := Text { text: root.entry.size-text; color: Theme.fg-dim; font-size: 12px; vertical-alignment: center; horizontal-stretch: 0; }
         }
-        HorizontalLayout { spacing: 8px;
-            backup := ActionButton { label: @tr("Backup {0}", root.entry.name); display-label: @tr("Backup"); enabled: root.enabled && ServerView.status == "stopped"; clicked => { WorldsModel.backup(root.entry.name); } }
-            delete-world := ActionButton { label: @tr("Delete {0}", root.entry.name); display-label: @tr("Delete"); danger: true; enabled: root.enabled && ServerView.status == "stopped"; clicked => { WorldsModel.delete-world(root.entry.name); } }
+        Divider {}
+        actions := HorizontalLayout { spacing: 6px;
+            backup := ActionButton { label: @tr("Backup {0}", root.entry.name); display-label: @tr("Backup"); icon: Icons.archive; min-width: self.preferred-width; height: 30px; enabled: root.enabled && ServerView.status == "stopped"; clicked => { WorldsModel.backup(root.entry.name); } }
+            Rectangle { min-width: 0px; horizontal-stretch: 1; }
+            select-world := ActionButton { label: @tr("Manage {0}", root.entry.name); display-label: @tr("Manage"); icon: Icons.settings; min-width: self.preferred-width; height: 30px; enabled: root.enabled; selected: root.entry.selected; clicked => { WorldsModel.select-world(root.entry.name); } }
+            delete-world := FileAction { label: @tr("Delete {0}", root.entry.name); icon: Icons.trash; icon-only: true; control-height: 30px; danger: true; enabled: root.enabled && ServerView.status == "stopped"; clicked => { WorldsModel.delete-world(root.entry.name); } }
         }
-    }
-    focus := FocusScope { width: 0px; enabled: root.enabled; key-pressed(event) => { if event.text == " " || event.text == Key.Return { WorldsModel.select-world(root.entry.name); return accept; } reject } }
-}
-export component WorldsTab inherits Rectangle {
-    private property <bool> available: WorldsModel.ready && !WorldsModel.loading && !WorldsModel.busy && !WorldsModel.picking && !WorldsModel.installing && !WorldsModel.backup-dialog && !WorldsModel.mr-dialog && WorldsModel.confirm-kind == "";
-    VerticalLayout { spacing: 10px;
-        HorizontalLayout { spacing: 8px;
-            Text { text: @tr("Worlds"); color: Theme.fg; font-size: 22px; font-weight: 700; }
-            Rectangle { horizontal-stretch: 1; }
-            refresh := ActionButton { label: @tr("Refresh"); enabled: !WorldsModel.loading && !WorldsModel.busy && !WorldsModel.picking && !WorldsModel.installing && !WorldsModel.backup-dialog && !WorldsModel.mr-dialog && WorldsModel.confirm-kind == ""; clicked => { WorldsModel.refresh(); } }
-            backups := ActionButton { label: @tr("Backups ({0})", WorldsModel.backup-count); enabled: root.available; clicked => { WorldsModel.open-backups(); } }
-        }
-        Text { text: @tr("Stop the server before backup, restore or world deletion. Backups use a consistent stopped world."); color: Theme.fg-dim; wrap: word-wrap; }
-        if WorldsModel.loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
-        if WorldsModel.error != "" : Text { text: WorldsModel.error; color: #f38ba8; wrap: word-wrap; }
-        if WorldsModel.busy || WorldsModel.picking || WorldsModel.installing : HorizontalLayout {
-            Text { text: @tr("Working…"); color: Theme.fg-dim; }
-            cancel-work := ActionButton { label: @tr("Cancel pending work"); clicked => { WorldsModel.cancel-work(); } }
-        }
-        content := ScrollView { vertical-stretch: 1; HorizontalLayout { spacing: 16px;
-            VerticalLayout { min-width: 320px; horizontal-stretch: 1; spacing: 8px;
-                for world in WorldsModel.worlds : world-row := WorldRow { entry: world; enabled: root.available; }
-                if WorldsModel.ready && WorldsModel.worlds.length == 0 : Text { text: @tr("No worlds found"); color: Theme.fg-dim; }
-                Rectangle { vertical-stretch: 1; }
-            }
-            if WorldsModel.selected-world != "" : VerticalLayout { min-width: 390px; horizontal-stretch: 1; spacing: 10px;
-                Text { text: WorldsModel.selected-world; color: Theme.fg; font-size: 20px; overflow: elide; min-width: 0px; }
-                Text { text: @tr("World settings"); color: Theme.fg; font-weight: 700; }
-                if WorldsModel.settings-loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
-                if WorldsModel.settings-error != "" : Text { text: WorldsModel.settings-error; color: #f38ba8; wrap: word-wrap; }
-                if !WorldsModel.settings-loading && WorldsModel.settings-error == "" : VerticalLayout { spacing: 8px;
-                    Text { text: @tr("Seed: {0}", WorldsModel.seed == "unknown" ? @tr("Unknown") : WorldsModel.seed); color: Theme.fg; wrap: word-wrap; }
-                    Text { text: @tr("Hardcore: {0} · Cheats: {1}", WorldsModel.hardcore ? @tr("Yes") : @tr("No"), WorldsModel.allow-cheats ? @tr("Yes") : @tr("No")); color: Theme.fg-dim; }
-                    Text { text: @tr("Offline settings are read-only. Apply commands only while running; level.dat is never edited."); color: Theme.fg-dim; wrap: word-wrap; }
-                    HorizontalLayout { spacing: 6px;
-                        difficulty := ThemedComboBox { model: ["peaceful", "easy", "normal", "hard"]; current-value <=> WorldsModel.difficulty; enabled: root.available && ServerView.status == "running"; }
-                        apply-difficulty := ActionButton { label: @tr("Apply difficulty"); enabled: root.available && ServerView.status == "running"; clicked => { WorldsModel.apply-difficulty(); } }
-                    }
-                    for rule[index] in WorldsModel.gamerules : rule-row := HorizontalLayout { spacing: 6px;
-                        Text { text: rule.name; color: Theme.fg; min-width: 150px; overflow: elide; vertical-alignment: center; }
-                        rule-value := ThemedLineEdit { text: rule.value; min-width: 90px; enabled: root.available && ServerView.status == "running"; edited(value) => { WorldsModel.edit-rule(index,value); } }
-                        apply-rule := ActionButton { label: @tr("Apply {0}", rule.name); display-label: @tr("Apply"); enabled: root.available && ServerView.status == "running"; clicked => { WorldsModel.apply-rule(index); } }
-                    }
-                }
-                Text { text: @tr("Datapacks"); color: Theme.fg; font-weight: 700; }
-                Text { text: @tr("Datapack changes require /reload or a server restart to take effect. No automatic reload is sent."); color: Theme.fg-dim; wrap: word-wrap; }
-                HorizontalLayout { spacing: 6px;
-                    install-zip := ActionButton { label: @tr("Install ZIP"); enabled: root.available && !WorldsModel.settings-loading; clicked => { WorldsModel.pick-install(false); } }
-                    install-folder := ActionButton { label: @tr("Install folder"); enabled: root.available && !WorldsModel.settings-loading; clicked => { WorldsModel.pick-install(true); } }
-                    modrinth := ActionButton { label: "Modrinth"; enabled: root.available; clicked => { WorldsModel.open-modrinth(); } }
-                }
-                HorizontalLayout { spacing: 6px;
-                    download-url := ThemedLineEdit { text <=> WorldsModel.download-url; placeholder-text: @tr("Datapack ZIP URL"); enabled: root.available; }
-                    download := ActionButton { label: @tr("Download"); enabled: root.available && WorldsModel.download-url != ""; clicked => { WorldsModel.download(); } }
-                }
-                for pack in WorldsModel.datapacks : pack-row := HorizontalLayout { spacing: 6px;
-                    Text { text: pack.name + " · " + pack.kind; color: Theme.fg; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
-                    toggle-pack := ActionButton { label: pack.enabled ? @tr("Disable {0}", pack.name) : @tr("Enable {0}", pack.name); display-label: pack.enabled ? @tr("Disable") : @tr("Enable"); enabled: root.available; clicked => { WorldsModel.toggle-pack(pack.name,!pack.enabled); } }
-                    delete-pack := ActionButton { label: @tr("Delete datapack {0}",pack.name); display-label: @tr("Delete"); danger: true; enabled: root.available; clicked => { WorldsModel.delete-pack(pack.name,pack.enabled); } }
-                }
-                Rectangle { vertical-stretch: 1; }
-            }
-        } }
     }
 }
 
 component RestoreWorldPicker inherits Rectangle {
     in property <bool> enabled: true;
-    min-height: 34px; min-width: 240px;
-    background: Theme.surface2; border-width: 1px; border-color: Theme.edge; border-radius: 6px;
+    min-height: 34px; max-height: 34px; min-width: 176px; max-width: 440px; vertical-stretch: 0; horizontal-stretch: 1;
+    private property <int> selected-index: -1;
+    changed enabled => { if !root.enabled { popup.close(); } }
+    forward-focus: focus;
+    function choose(index: int) { if root.enabled && index >= 0 && index < WorldsModel.worlds.length { root.selected-index = index; WorldsModel.restore-target = WorldsModel.worlds[index].name; } }
+    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled; key-pressed(event) => {
+        if !root.enabled { return reject; }
+        if event.text == Key.Home { root.choose(0); return accept; }
+        if event.text == Key.End { root.choose(WorldsModel.worlds.length - 1); return accept; }
+        if event.text == Key.DownArrow { root.choose(min(root.selected-index + 1,WorldsModel.worlds.length - 1)); return accept; }
+        if event.text == Key.UpArrow { root.choose(max(root.selected-index - 1,0)); return accept; }
+        if event.text == " " || event.text == Key.Return { if WorldsModel.worlds.length > 0 { popup.show(); } return accept; }
+        if event.text == Key.Escape { popup.close(); return accept; } reject
+    } }
+    background: Theme.surface2; border-width: 1px; border-color: focus.has-focus ? Theme.accent : Theme.control-border; border-radius: 6px;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: combobox; accessible-value: WorldsModel.restore-target;
     accessible-label: @tr("Restore into world:"); accessible-enabled: root.enabled;
     accessible-expandable: true;
     accessible-action-expand => { if root.enabled && WorldsModel.worlds.length > 0 { popup.show(); } }
-    Text { x: 10px; width: parent.width - 20px; height: parent.height; text: (WorldsModel.restore-target == "" ? @tr("Explicit target world name") : WorldsModel.restore-target) + " ▾"; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-role: none; }
-    TouchArea { enabled: root.enabled && WorldsModel.worlds.length > 0; clicked => { popup.show(); } }
+    Text { x: 10px; width: parent.width - 32px; height: parent.height; text: WorldsModel.restore-target == "" ? @tr("Select a world") : WorldsModel.restore-target; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-role: none; }
+    UiIcon { x: parent.width - 24px; y: 9px; source: Icons.chevron-down; ink: Theme.fg-dim; }
+    TouchArea { enabled: root.enabled && WorldsModel.worlds.length > 0; clicked => { focus.focus(); popup.show(); } }
     popup := PopupWindow {
-        y: root.height; width: root.width; height: min(WorldsModel.worlds.length * 32px,280px);
+        y: root.height; width: root.width; height: min(WorldsModel.worlds.length * 32px, 192px);
         Rectangle { background: Theme.surface1; }
-        ScrollView { width: 100%; height: 100%; VerticalLayout { spacing: 0px;
-            for world in WorldsModel.worlds : choice := Rectangle {
+        ScrollView { width: 100%; height: 100%; content-width: self.visible-width; VerticalLayout { spacing: 0px;
+            for world[index] in WorldsModel.worlds : choice := Rectangle {
                 height: 32px; background: area.has-hover ? Theme.surface3 : Theme.surface1;
-                accessible-role: button; accessible-label: world.name;
+                accessible-role: button; accessible-label: world.name; accessible-enabled: root.enabled;
+                accessible-action-default => { if root.enabled { root.choose(index); popup.close(); focus.focus(); } }
                 Text { x: 10px; width: parent.width - 20px; height: parent.height; text: world.name; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-role: none; }
-                area := TouchArea { clicked => { WorldsModel.restore-target = world.name; popup.close(); } }
+                area := TouchArea { enabled: root.enabled; clicked => { root.choose(index); popup.close(); focus.focus(); } }
             }
         } }
     }
 }
 
-export component BackupsDialog inherits Rectangle {
-    private property <bool> available: !WorldsModel.busy && !WorldsModel.saving-auto && !WorldsModel.auto-loading && WorldsModel.confirm-kind == "";
-    background: #0009;
-    TouchArea {}
-    Rectangle { x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px; background: Theme.surface1; border-radius: 10px;
-        VerticalLayout { padding: 20px; spacing: 10px;
-            HorizontalLayout { Text { text: @tr("Backups ({0})",WorldsModel.backup-count); color: Theme.fg; font-size: 22px; } Rectangle { horizontal-stretch: 1; } close := ActionButton { label: @tr("Close"); enabled: root.available; clicked => { WorldsModel.close-backups(); } } }
-            Text { text: @tr("All server worlds · 0 days disables automatic backup · 0 retention keeps backups forever"); color: Theme.fg-dim; wrap: word-wrap; }
-            if WorldsModel.auto-loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
-            HorizontalLayout { spacing: 10px;
-                Text { text: @tr("Backup interval (days)"); color: Theme.fg; vertical-alignment: center; }
-                auto-days := ThemedLineEdit { text <=> WorldsModel.auto-days; enabled: root.available; }
-                Text { text: @tr("Retention (days)"); color: Theme.fg; vertical-alignment: center; }
-                auto-keep := ThemedLineEdit { text <=> WorldsModel.auto-keep; enabled: root.available; }
-                save-auto := ActionButton { label: WorldsModel.saving-auto ? @tr("Saving…") : @tr("Save"); enabled: root.available; clicked => { WorldsModel.save-auto(); } }
-            }
-            if WorldsModel.auto-error != "" : Text { text: WorldsModel.auto-error; color: #f38ba8; wrap: word-wrap; }
-            if WorldsModel.error != "" : Text { text: WorldsModel.error; color: #f38ba8; wrap: word-wrap; }
-            HorizontalLayout { Text { text: @tr("Restore into world:"); color: Theme.fg; vertical-alignment: center; }
-                restore-target := RestoreWorldPicker { enabled: root.available; }
-            }
-            Text { text: @tr("Restore replaces the chosen world and its separated dimensions, never server files. Stop the server first."); color: Theme.fg-dim; wrap: word-wrap; }
-            ScrollView { vertical-stretch: 1; VerticalLayout { spacing: 8px;
-                for backup in WorldsModel.backups : backup-row := HorizontalLayout { spacing: 8px;
-                    backup-name := Text { text: backup.name; color: Theme.fg; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
-                    rename-backup := ActionButton { label: @tr("Rename {0}",backup.name); display-label: @tr("Rename"); min-width: 150px; enabled: !WorldsModel.busy && !WorldsModel.saving-auto && WorldsModel.confirm-kind == ""; clicked => { WorldsModel.rename-backup(backup.name); } }
-                    restore-backup := ActionButton { label: @tr("Restore {0}",backup.name); display-label: @tr("Restore"); min-width: 150px; enabled: !WorldsModel.busy && !WorldsModel.saving-auto && WorldsModel.confirm-kind == "" && ServerView.status == "stopped" && WorldsModel.restore-target != ""; clicked => { WorldsModel.restore-backup(backup.name); } }
-                    delete-backup := ActionButton { label: @tr("Delete backup {0}",backup.name); display-label: @tr("Delete"); danger: true; enabled: !WorldsModel.busy && !WorldsModel.saving-auto && WorldsModel.confirm-kind == ""; clicked => { WorldsModel.delete-backup(backup.name); } }
-                }
-                Rectangle { vertical-stretch: 1; }
-            } }
-        }
-    }
-}
-export component WorldConfirmDialog inherits Rectangle {
-    background: #000b; TouchArea {}
-    Rectangle { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: min(parent.width - 48px,620px); height: 290px; background: Theme.surface1; border-radius: 10px;
-        VerticalLayout { padding: 24px; spacing: 12px;
-            Text { text: WorldsModel.confirm-kind == "rename-backup" ? @tr("Rename backup") : WorldsModel.confirm-kind == "restore" ? @tr("Restore backup?") : @tr("Confirm deletion"); color: Theme.fg; font-size: 20px; font-weight: 700; }
-            Text { text: WorldsModel.confirm-target; color: Theme.fg; wrap: word-wrap; }
-            if WorldsModel.confirm-kind == "rename-backup" : rename-name := ThemedLineEdit { text <=> WorldsModel.rename-name; enabled: !WorldsModel.busy; }
-            if WorldsModel.confirm-kind != "rename-backup" : Text { text: @tr("This affects only the target captured above. Cancel makes no changes."); color: Theme.fg-dim; wrap: word-wrap; }
-            if WorldsModel.confirm-error != "" : Text { text: WorldsModel.confirm-error; color: #f38ba8; wrap: word-wrap; }
-            if WorldsModel.busy : Text { text: @tr("Working…"); color: Theme.fg-dim; }
-            Rectangle { vertical-stretch: 1; }
-            HorizontalLayout { alignment: end; spacing: 10px;
-                cancel := ActionButton { label: @tr("Cancel"); enabled: !WorldsModel.busy; clicked => { WorldsModel.cancel(); } }
-                confirm := ActionButton { label: @tr("Confirm"); danger: WorldsModel.confirm-kind != "rename-backup"; enabled: !WorldsModel.busy; clicked => { WorldsModel.confirm(); } }
-            }
-        }
-    }
-}
-export component DatapackSearchDialog inherits Rectangle {
-    background: #0009; TouchArea {}
-    Rectangle { x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px; background: Theme.surface1; border-radius: 10px;
-        VerticalLayout { padding: 20px; spacing: 12px;
-            HorizontalLayout { Text { text: @tr("Modrinth datapacks"); color: Theme.fg; font-size: 22px; } Rectangle { horizontal-stretch: 1; } close := ActionButton { label: @tr("Close"); enabled: !WorldsModel.installing; clicked => { WorldsModel.close-modrinth(); } } }
-            HorizontalLayout { spacing: 8px;
-                query := ThemedLineEdit { text <=> WorldsModel.mr-query; enabled: !WorldsModel.mr-searching && !WorldsModel.installing; accepted => { WorldsModel.search-modrinth(); } }
-                search := ActionButton { label: WorldsModel.mr-searching ? @tr("Searching…") : @tr("Search"); enabled: !WorldsModel.mr-searching && !WorldsModel.installing; clicked => { WorldsModel.search-modrinth(); } }
-            }
-            if WorldsModel.mr-error != "" : Text { text: WorldsModel.mr-error; color: #f38ba8; wrap: word-wrap; }
-            if WorldsModel.installing : cancel-work := ActionButton { label: @tr("Cancel pending work"); clicked => { WorldsModel.cancel-work(); } }
-            ScrollView { vertical-stretch: 1; VerticalLayout { spacing: 10px;
-                for project in WorldsModel.mr-results : project-row := Rectangle { height: 108px; background: Theme.surface2; border-radius: 8px;
-                    HorizontalLayout { padding: 10px; spacing: 10px;
-                        Image { source: project.icon; width: 48px; height: 48px; image-fit: contain; }
-                        VerticalLayout { Text { text: project.title; color: Theme.fg; font-weight: 700; } Text { text: project.description; color: Theme.fg-dim; wrap: word-wrap; overflow: elide; } Text { text: @tr("Downloads: {0}",project.downloads); color: Theme.fg-dim; } }
-                        install := ActionButton { label: @tr("Install {0}",project.title); enabled: !WorldsModel.installing && !WorldsModel.busy; clicked => { WorldsModel.install-modrinth(project.project-id); } }
+export component BackupsPage inherits Rectangle {
+    in property <bool> enabled;
+    private property <bool> editable: root.enabled && WorldsModel.auto-ready && !WorldsModel.auto-loading;
+    private property <bool> can-create: root.enabled && ServerView.status == "stopped" && WorldsModel.manual-count > 0;
+    content := ScrollView { width: 100%; height: 100%; content-width: self.visible-width; horizontal-scrollbar-policy: always-off;
+        VerticalLayout { spacing: 8px; padding-right: 2px; alignment: start;
+            manual := WorldPanel {
+                VerticalLayout { padding: 9px; spacing: 4px;
+                    HorizontalLayout { spacing: 8px; height: 32px;
+                        SectionTitle { text: @tr("World backup"); vertical-alignment: center; horizontal-stretch: 1; }
+                        create-manual := FileAction { label: @tr("Create backup"); icon: Icons.archive; primary: true; control-height: 32px; enabled: root.can-create; clicked => { WorldsModel.create-manual(); } }
+                    }
+                    if ServerView.status != "stopped" : Hint { text: @tr("Stop the server before creating or restoring a backup."); }
+                    if WorldsModel.manual-worlds.length != 0 : manual-selection := Rectangle {
+                        height: WorldsModel.manual-worlds.length * 34px; vertical-stretch: 0;
+                        for world[index] in WorldsModel.manual-worlds : choice := Rectangle {
+                            x: 0px; y: index * 34px; width: manual-selection.width; height: 34px;
+                            manual-checkbox := ThemedCheckBox { x: 0px; y: 0px; width: 34px; height: 100%; compact: true; text: world.name; checked: world.selected; enabled: root.enabled; toggled(on) => { WorldsModel.select-manual-world(world.name,on); } }
+                            manual-world-label := WorldLabel { x: manual-checkbox.width + 6px; y: 0px; width: max(0px,parent.width - self.x); height: 100%; text: world.name; }
+                        }
                     }
                 }
-                Rectangle { vertical-stretch: 1; }
-            } }
+            }
+            scheduler := WorldPanel {
+                VerticalLayout { padding: 9px; spacing: 4px;
+                    HorizontalLayout { spacing: 8px; height: 34px;
+                        SectionTitle { text: @tr("Automatic backups"); vertical-alignment: center; horizontal-stretch: 1; }
+                        if WorldsModel.auto-loading : Hint { text: @tr("Loading…"); vertical-alignment: center; }
+                        if !WorldsModel.auto-loading && !WorldsModel.auto-ready : ActionButton { label: @tr("Retry"); enabled: root.enabled; clicked => { WorldsModel.open-backups(); } }
+                        if WorldsModel.auto-ready : save-auto := FileAction { label: WorldsModel.saving-auto ? @tr("Saving…") : @tr("Save"); icon: Icons.save; control-height: 32px; enabled: root.editable; clicked => { WorldsModel.save-auto(); } }
+                    }
+                    HorizontalLayout { spacing: 8px;
+                        interval-enabled := ConfigSwitch { text: @tr("Automatic backups"); compact: true; enabled: root.editable; checked: WorldsModel.auto-days != "0"; toggled(on) => { WorldsModel.auto-days = on ? "1" : "0"; } }
+                        Text { text: @tr("Backup interval (days)"); color: Theme.fg; font-size: 13px; vertical-alignment: center; }
+                        auto-days := ThemedLineEdit { text <=> WorldsModel.auto-days; width: 62px; accessible-label: @tr("Backup interval (days)"); enabled: root.editable; }
+                        retention-enabled := ConfigSwitch { text: @tr("Automatic deletion"); compact: true; enabled: root.editable; checked: WorldsModel.auto-keep != "0"; toggled(on) => { WorldsModel.auto-keep = on ? "30" : "0"; } }
+                        Text { text: @tr("Retention (days)"); color: Theme.fg; font-size: 13px; vertical-alignment: center; }
+                        auto-keep := ThemedLineEdit { text <=> WorldsModel.auto-keep; width: 62px; accessible-label: @tr("Retention (days)"); enabled: root.editable; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout { spacing: 6px; height: 30px;
+                        scope-all := ActionButton { label: @tr("All worlds"); min-width: self.preferred-width; height: 30px; enabled: root.editable; selected: !WorldsModel.auto-selected; clicked => { WorldsModel.auto-selected = false; } }
+                        scope-selected := ActionButton { label: @tr("Selected worlds"); min-width: self.preferred-width; height: 30px; enabled: root.editable; selected: WorldsModel.auto-selected; clicked => { WorldsModel.auto-selected = true; } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if WorldsModel.auto-selected && WorldsModel.auto-worlds.length == 0 : Hint { text: @tr("No worlds found"); }
+                    if WorldsModel.auto-selected && WorldsModel.auto-worlds.length > 0 : selection := ScrollView { height: min(102px, WorldsModel.auto-worlds.length * 34px); content-width: self.visible-width; content-height: WorldsModel.auto-worlds.length * 34px; horizontal-scrollbar-policy: always-off;
+                        for world[index] in WorldsModel.auto-worlds : auto-world := Rectangle { x: 0px; y: index * 34px; width: selection.visible-width; height: 34px;
+                            world-checkbox := ThemedCheckBox { x: 0px; y: 0px; width: 34px; height: 100%; compact: true; text: world.name; checked: world.selected; enabled: root.editable && (world.present || world.selected); toggled(on) => { WorldsModel.select-auto-world(world.name,on); } }
+                            auto-world-label := WorldLabel { x: world-checkbox.width + 6px; y: 0px; width: max(0px,parent.width - self.x); height: 100%; text: world.present ? world.name : @tr("Missing world: {0}",world.name); }
+                        }
+                    }
+                    Hint { text: @tr("0 disables either rule. Retention still applies when the interval is off."); }
+                    if WorldsModel.auto-error != "" : Notice { text: WorldsModel.auto-error; }
+                }
+            }
+            history := WorldPanel {
+                VerticalLayout { padding: 12px; spacing: 6px;
+                    SectionTitle { text: @tr("Backups ({0})",WorldsModel.backup-count); }
+                    HorizontalLayout { spacing: 8px;
+                        Text { text: @tr("Restore into world:"); color: Theme.fg; font-size: 13px; vertical-alignment: center; }
+                        restore-target := RestoreWorldPicker { enabled: root.enabled; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Hint { text: @tr("Restore replaces the chosen world and its separated dimensions, never server files. Stop the server first."); }
+                    if WorldsModel.backups.length == 0 : Hint { text: @tr("No backups yet"); }
+                    for backup in WorldsModel.backups : backup-row := VerticalLayout { spacing: 3px;
+                        Divider {}
+                        HorizontalLayout { spacing: 8px; height: 34px;
+                            backup-name := WorldLabel { text: backup.name; horizontal-stretch: 1; }
+                            rename-backup := FileAction { label: @tr("Rename {0}",backup.name); hint: @tr("Rename {0}",backup.name); icon: Icons.pencil; icon-only: true; control-height: 30px; enabled: root.enabled; clicked => { WorldsModel.rename-backup(backup.name); } }
+                            restore-backup := FileAction { label: @tr("Restore {0}",backup.name); hint: @tr("Restore"); icon: Icons.undo; icon-only: true; control-height: 30px; enabled: root.enabled && ServerView.status == "stopped" && WorldsModel.restore-target != ""; clicked => { WorldsModel.restore-backup(backup.name); } }
+                            delete-backup := FileAction {
+                                label: @tr("Delete backup {0}",backup.name); hint: @tr("Delete");
+                                icon: Icons.trash; icon-only: true; control-height: 30px; danger: true; enabled: root.enabled;
+                                external-hint: true;
+                                clicked => { WorldsModel.delete-backup(backup.name); }
+                                // The native Tooltip follows the pointer and can escape the window.
+                                // This last-column hint is passive, delayed, and stays inside the scrollport.
+                                property <bool> pointing: self.hint-hovered && self.hint-active;
+                                property <bool> hint-ready;
+                                property <length> top-room: self.absolute-position.y - content.absolute-position.y;
+                                changed pointing => { self.hint-ready = false; }
+                                Timer { interval: 500ms; running: delete-backup.pointing && !delete-backup.hint-ready; triggered => { delete-backup.hint-ready = true; } }
+                                if self.pointing && self.hint-ready : delete-hint := IconHint {
+                                    text: delete-backup.hint-text;
+                                    x: delete-backup.width - self.width;
+                                    y: delete-backup.top-room >= self.height + 4px ? -self.height - 4px : delete-backup.height + 4px;
+                                    visible: self.absolute-position.x >= content.absolute-position.x
+                                        && delete-backup.top-room + self.y >= 0px
+                                        && delete-backup.top-room + self.y + self.height <= content.height;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component WorldsTab inherits Rectangle {
+    in property <bool> backups-page;
+    in property <bool> dashboard-enabled: true;
+    private property <bool> pack-toggling: WorldsModel.pack-toggle-name != "";
+    private property <bool> draft-available: !DesktopModel.quitting && WorldsModel.ready && !WorldsModel.loading && (!WorldsModel.busy || root.pack-toggling) && !WorldsModel.picking && !WorldsModel.installing && !WorldsModel.mr-dialog && WorldsModel.confirm-kind == "";
+    private property <bool> unblocked: !DesktopModel.quitting && !WorldsModel.loading && !WorldsModel.busy && !WorldsModel.picking && !WorldsModel.installing && !WorldsModel.mr-dialog && WorldsModel.confirm-kind == "";
+    private property <bool> available: WorldsModel.ready && root.unblocked;
+    private property <bool> stopped: ServerView.status == "stopped";
+    private property <bool> settings-editable: root.draft-available && root.stopped && !WorldsModel.settings-loading;
+    VerticalLayout { spacing: 8px;
+        if root.backups-page : BackupTracks { enabled: root.dashboard-enabled && !WorldsModel.busy; }
+        if (!root.backups-page || !ServerBackupsModel.server-track) && WorldsModel.loading && !WorldsModel.ready : Hint { text: @tr("Loading…"); }
+        if (!root.backups-page || !ServerBackupsModel.server-track) && WorldsModel.error != "" : HorizontalLayout { spacing: 8px;
+            Notice { text: WorldsModel.error; limit: 48px; horizontal-stretch: 1; }
+            if !WorldsModel.ready : retry := ActionButton { label: @tr("Retry"); enabled: root.unblocked; clicked => { WorldsModel.refresh(); } }
+        }
+        if ((WorldsModel.busy && !WorldsModel.settings-saving && !root.pack-toggling) || WorldsModel.picking || WorldsModel.installing) && !WorldsModel.mr-dialog : HorizontalLayout { spacing: 8px; height: 34px;
+            Hint { text: @tr("Working…"); vertical-alignment: center; horizontal-stretch: 1; }
+            cancel-work := ActionButton { label: @tr("Cancel pending work"); clicked => { WorldsModel.cancel-work(); } }
+        }
+        if root.backups-page && !ServerBackupsModel.server-track && WorldsModel.ready : BackupsPage { enabled: root.available && root.dashboard-enabled; vertical-stretch: 1; }
+        if root.backups-page && ServerBackupsModel.server-track : ServerBackupsPage { enabled: root.dashboard-enabled && !WorldsModel.busy; vertical-stretch: 1; }
+        if !root.backups-page : content := ScrollView { vertical-stretch: 1; content-width: self.visible-width; horizontal-scrollbar-policy: always-off;
+            VerticalLayout { spacing: 12px; alignment: start; padding-right: 2px;
+                world-grid := Rectangle {
+                    private property <int> columns: self.width >= 990px ? 3 : self.width >= 560px ? 2 : 1;
+                    private property <length> gap: 10px;
+                    private property <length> card-height: 86px;
+                    private property <length> card-width: (self.width - (self.columns - 1) * self.gap) / self.columns;
+                    private property <int> rows: ceil(WorldsModel.worlds.length / self.columns);
+                    height: self.rows == 0 ? 0px : self.rows * (self.card-height + self.gap) - self.gap;
+                    for world[i] in WorldsModel.worlds : world-row := WorldRow { x: mod(i, world-grid.columns) * (world-grid.card-width + world-grid.gap); y: floor(i / world-grid.columns) * (world-grid.card-height + world-grid.gap); width: world-grid.card-width; height: world-grid.card-height; entry: world; enabled: root.available; }
+                }
+                if WorldsModel.ready && WorldsModel.worlds.length == 0 : Hint { text: @tr("No worlds found"); }
+                if WorldsModel.ready && ServerView.status != "stopped" && WorldsModel.selected-world == "" : Hint { text: @tr("Stop the server before backup, restore or deletion"); }
+                if WorldsModel.selected-world != "" : pack-panel := WorldPanel {
+                    VerticalLayout { padding: 12px; spacing: 7px;
+                        HorizontalLayout { spacing: 8px; height: 30px;
+                            pack-title := WorldLabel { text: @tr("Datapacks · {0}", WorldsModel.selected-world); font-size: 16px; font-weight: 600; horizontal-stretch: 1; }
+                            modrinth := ActionButton { label: @tr("Search datapacks"); icon: Icons.search; min-width: self.preferred-width; height: 30px; accent: true; enabled: root.available; clicked => { WorldsModel.open-modrinth(); } }
+                            install-zip := ActionButton { label: @tr("Install ZIP"); icon: Icons.unzip; min-width: self.preferred-width; height: 30px; enabled: root.available && !WorldsModel.settings-loading; clicked => { WorldsModel.pick-install(false); } }
+                            install-folder := ActionButton { label: @tr("Install folder"); icon: Icons.folder; min-width: self.preferred-width; height: 30px; enabled: root.available && !WorldsModel.settings-loading; clicked => { WorldsModel.pick-install(true); } }
+                        }
+                        HorizontalLayout { spacing: 8px;
+                            download-url := ThemedLineEdit { text <=> WorldsModel.download-url; placeholder-text: @tr("Datapack ZIP URL"); enabled: root.draft-available; }
+                            download := ActionButton { label: @tr("Download"); icon: Icons.import; min-width: self.preferred-width; enabled: root.available && WorldsModel.download-url != ""; clicked => { WorldsModel.download(); } }
+                        }
+                        Hint { text: @tr("Datapack changes take effect after /reload or restart."); }
+                        if !WorldsModel.settings-loading && WorldsModel.datapacks.length == 0 : Hint { text: @tr("No installed datapacks"); }
+                        for pack in WorldsModel.datapacks : pack-row := VerticalLayout { spacing: 3px;
+                            Divider {}
+                            HorizontalLayout { spacing: 6px; height: 34px;
+                                toggle-pack := ConfigSwitch { text: pack.enabled ? @tr("Disable {0}", pack.name) : @tr("Enable {0}", pack.name); compact: true; checked: pack.enabled; enabled: root.available && !WorldsModel.settings-loading; toggled(on) => { WorldsModel.toggle-pack(pack.name,on); } }
+                                WorldLabel { text: pack.name; horizontal-stretch: 1; }
+                                Text { text: pack.kind == "dir" ? @tr("Folder") : "ZIP"; color: Theme.fg-dim; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { width: 34px; height: 34px;
+                                    private property <bool> pending: root.pack-toggling && WorldsModel.pack-toggle-name == pack.name && WorldsModel.pack-toggle-enabled == pack.enabled;
+                                    if self.pending : cancel-pack-toggle := FileAction { x: 0px; y: 0px; width: 34px; height: 34px; label: @tr("Cancel pending work"); icon: Icons.close; icon-only: true; clicked => { WorldsModel.cancel-work(); } }
+                                    if !self.pending : delete-pack := FileAction { x: 0px; y: 0px; width: 34px; height: 34px; label: @tr("Delete datapack {0}",pack.name); icon: Icons.trash; icon-only: true; danger: true; enabled: root.available && !WorldsModel.settings-loading; clicked => { WorldsModel.delete-pack(pack.name,pack.enabled); } }
+                                }
+                            }
+                        }
+                    }
+                }
+                if WorldsModel.selected-world != "" : settings-panel := WorldPanel {
+                    VerticalLayout { padding: 12px; spacing: 7px;
+                        HorizontalLayout { spacing: 8px; height: 34px;
+                            settings-title := WorldLabel { text: @tr("World settings · {0}", WorldsModel.selected-world); font-size: 16px; font-weight: 600; horizontal-stretch: 1; }
+                            if WorldsModel.settings-dirty : discard-settings := ActionButton { label: @tr("Discard"); min-width: self.preferred-width; height: 30px; enabled: root.available && !WorldsModel.settings-loading; clicked => { WorldsModel.discard-settings(); } }
+                            save-settings := ActionButton { label: WorldsModel.settings-saving ? @tr("Saving…") : @tr("Save"); icon: Icons.save; min-width: self.preferred-width; height: 30px; accent: true; enabled: root.available && root.settings-editable && WorldsModel.settings-ready && WorldsModel.settings-dirty; clicked => { WorldsModel.save-settings(); } }
+                        }
+                        if WorldsModel.settings-loading : Hint { text: @tr("Loading…"); }
+                        if WorldsModel.settings-error != "" : Notice { text: WorldsModel.settings-error; }
+                        if WorldsModel.settings-feedback != "" : Notice { text: WorldsModel.settings-feedback; }
+                        if WorldsModel.settings-ready : VerticalLayout { spacing: 6px;
+                            world-summary := HorizontalLayout { padding-left: 11px; spacing: 8px; height: 34px; vertical-stretch: 0;
+                                seed := WorldLabel { text: @tr("Seed: {0}", WorldsModel.seed == "unknown" ? @tr("Unknown") : WorldsModel.seed); min-width: min(self.preferred-width, 220px); horizontal-stretch: 0; }
+                                if WorldsModel.seed != "unknown" : copy-seed := FileAction { label: @tr("Copy seed"); icon: Icons.copy; icon-only: true; control-height: 34px; enabled: root.draft-available && !WorldsModel.settings-loading; clicked => { WorldsModel.copy-seed(); } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            hardcore-row := HorizontalLayout { spacing: 8px; height: 34px;
+                                SettingLabel { text: @tr("Hardcore"); dirty: WorldsModel.hardcore-dirty; horizontal-stretch: 1; }
+                                if WorldsModel.hardcore-editable : hardcore := ConfigSwitch { text: WorldsModel.hardcore-dirty ? @tr("{0} (modified)", @tr("Hardcore")) : @tr("Hardcore"); compact: true; checked: WorldsModel.hardcore; enabled: root.settings-editable; toggled(on) => { WorldsModel.edit-flag("hardcore",on); } }
+                                if !WorldsModel.hardcore-editable : Hint { text: @tr("Unsupported"); }
+                            }
+                            allow-commands-row := HorizontalLayout { spacing: 8px; height: 34px;
+                                SettingLabel { text: @tr("Allow commands"); dirty: WorldsModel.allow-cheats-dirty; horizontal-stretch: 1; }
+                                if WorldsModel.allow-cheats-editable : allow-commands := ConfigSwitch { text: WorldsModel.allow-cheats-dirty ? @tr("{0} (modified)", @tr("Allow commands")) : @tr("Allow commands"); compact: true; checked: WorldsModel.allow-cheats; enabled: root.settings-editable; toggled(on) => { WorldsModel.edit-flag("allowCommands",on); } }
+                                if !WorldsModel.allow-cheats-editable : Hint { text: @tr("Unsupported"); }
+                            }
+                            difficulty-row := HorizontalLayout { spacing: 8px; height: 34px;
+                                SettingLabel { text: @tr("Difficulty"); dirty: WorldsModel.difficulty-dirty; horizontal-stretch: 1; }
+                                difficulty := ThemedComboBox { width: 122px; outlined-popup: true; model: ["peaceful", "easy", "normal", "hard"]; current-value <=> WorldsModel.difficulty; current-index: WorldsModel.difficulty == "peaceful" ? 0 : WorldsModel.difficulty == "easy" ? 1 : WorldsModel.difficulty == "normal" ? 2 : 3; accessible-label: WorldsModel.difficulty-dirty ? @tr("{0} (modified)", @tr("Difficulty")) : @tr("Difficulty"); enabled: root.settings-editable && WorldsModel.difficulty-editable; selected(value) => { WorldsModel.edit-difficulty(value); } }
+                            }
+                            if !root.stopped : settings-hint := Hint { text: @tr("Stop the server to edit or save world settings."); }
+                        }
+                    }
+                }
+                if WorldsModel.selected-world != "" && WorldsModel.settings-ready && WorldsModel.gamerules.length > 0 : game-rules-panel := WorldPanel {
+                    VerticalLayout { padding: 12px; spacing: 7px;
+                            rules-title := SectionTitle { text: @tr("Game rules"); font-size: 16px; }
+                            for rule[index] in WorldsModel.gamerules : rule-row := VerticalLayout { spacing: 3px;
+                                Divider {}
+                                rule-controls := HorizontalLayout { spacing: 8px; height: 34px;
+                                    SettingLabel { text: rule.name; dirty: rule.dirty; horizontal-stretch: 1; }
+                                    if rule.boolean-rule && rule.editable : rule-switch := ConfigSwitch { text: rule.dirty ? @tr("{0} (modified)", rule.name) : rule.name; checked: rule.value == "true"; compact: true; enabled: root.settings-editable; toggled(on) => { WorldsModel.edit-rule(index,on ? "true" : "false"); } }
+                                    if !rule.boolean-rule && rule.editable : rule-value := ModsDraft { model-text: rule.value; width: 118px; accessible-label: rule.dirty ? @tr("{0} (modified)", rule.name) : rule.name; enabled: root.settings-editable; edited(value) => { WorldsModel.edit-rule(index,value); } }
+                                    if !rule.editable : WorldLabel { text: rule.value; width: 118px; color: Theme.fg-dim; }
+                                }
+                            }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component WorldConfirmDialog inherits Rectangle {
+    background: #000b; TouchArea {}
+    ModalFrame { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: min(parent.width - 48px,620px); height: 274px;
+        focus-first => { cancel.focus(); } focus-last => { confirm.focus(); }
+        key-pressed(event) => { if event.text == Key.Escape && !WorldsModel.busy { WorldsModel.cancel(); return accept; } reject }
+        VerticalLayout { padding: 20px; spacing: 12px;
+            Text { text: WorldsModel.confirm-kind == "retention" ? @tr("Change automatic deletion?") : WorldsModel.confirm-kind == "rename-backup" ? @tr("Rename backup") : WorldsModel.confirm-kind == "restore" ? @tr("Restore backup?") : @tr("Confirm deletion"); color: Theme.fg; font-size: 20px; font-weight: 700; }
+            Notice { text: WorldsModel.confirm-target; limit: 48px; }
+            if WorldsModel.confirm-kind == "rename-backup" : rename-name := ThemedLineEdit { text <=> WorldsModel.rename-name; enabled: !WorldsModel.busy; }
+            if WorldsModel.confirm-kind != "rename-backup" : Hint { text: WorldsModel.confirm-kind == "restore" ? @tr("Restore replaces the chosen world and its separated dimensions, never server files. Stop the server first.") : WorldsModel.confirm-kind == "retention" ? @tr("All world ZIPs older than {0} days, manual or automatic, become eligible on a later stopped-server pass, even if only one remains. Saving does not delete anything.", WorldsModel.confirm-age) : WorldsModel.confirm-kind == "delete-backup" ? @tr("Only the named backup will be permanently deleted. Server files are unchanged.") : WorldsModel.confirm-kind == "delete-world" ? @tr("Permanently deletes this world, its separated dimensions and its matching timestamped world backups.") : @tr("This affects only the target captured above. Cancel makes no changes."); }
+            if WorldsModel.confirm-error != "" : Notice { text: WorldsModel.confirm-error; limit: 48px; }
+            if WorldsModel.busy : Hint { text: @tr("Working…"); }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout { alignment: end; spacing: 10px;
+                cancel := ActionButton { label: @tr("Cancel"); accent: WorldsModel.confirm-kind != "rename-backup"; enabled: !WorldsModel.busy; clicked => { WorldsModel.cancel(); } }
+                confirm := ActionButton { label: @tr("Confirm"); accent: WorldsModel.confirm-kind == "rename-backup"; danger: WorldsModel.confirm-kind != "rename-backup"; enabled: !WorldsModel.busy; clicked => { WorldsModel.confirm(); } }
+            }
+        }
+    }
+}
+
+component DatapackCard inherits WorldPanel {
+    in property <DatapackProject> project;
+    in property <bool> enabled;
+    in property <bool> gallery-open;
+    callback install(); callback preview();
+    height: 116px;
+    artwork-holder := Rectangle { x: 10px; y: 10px; width: 40px; height: 40px; clip: true; border-radius: 6px; background: Theme.surface2;
+        if root.project.icon.width > 0 : artwork := Image { width: 40px; height: 40px; source: root.project.icon; image-fit: contain; }
+        if root.project.icon.width == 0 : UiIcon { x: 10px; y: 10px; width: 20px; height: 20px; source: Icons.package; ink: Theme.fg-dim; }
+    }
+    title := WorldLabel { x: 60px; y: 10px; width: max(0px,download-badge.x - self.x - 8px); height: 20px; text: root.project.title; font-size: 14px; font-weight: 700; }
+    download-badge := Rectangle { x: parent.width - self.width - 10px; y: 10px; width: max(66px,download-count.preferred-width + 26px); height: 22px; background: Theme.surface2; border-radius: 4px;
+        UiIcon { x: 6px; y: 5px; width: 12px; height: 12px; source: Icons.import; ink: Theme.fg-dim; }
+        download-count := Text { x: 22px; y: 0px; width: parent.width - 26px; height: 100%; text: root.project.downloads; color: Theme.fg-dim; font-size: 11px; vertical-alignment: center; accessible-label: @tr("Downloads: {0}",root.project.downloads); }
+    }
+    description := WorldLabel { x: 60px; y: 34px; width: max(0px,parent.width - self.x - 10px); height: 34px; color: Theme.fg-dim; font-size: 12px; wrap: word-wrap; vertical-alignment: top; text: root.project.description; }
+    expand := FileAction { x: 10px; y: 77px; width: self.preferred-width; height: 28px; label: @tr("Screenshots"); hint: root.gallery-open ? @tr("Hide screenshots for {0}",root.project.title) : @tr("Show screenshots for {0}",root.project.title); accessible-label: self.hint; icon: Icons.chevron-down; checkable: true; selected: root.gallery-open; enabled: root.enabled; clicked => { root.preview(); } }
+    if root.project.blocked-reason != "" : compatibility := WorldLabel { x: expand.x + expand.width + 8px; y: 77px; width: max(0px,install.x - self.x - 8px); height: 28px; text: root.project.blocked-reason; color: Theme.fg-dim; font-size: 12px; }
+    install := ActionButton { x: parent.width - self.width - 10px; y: 75px; width: self.preferred-width; height: 30px; label: @tr("Install {0}",root.project.title); display-label: @tr("Install"); accent: true; enabled: root.enabled && root.project.installable; clicked => { root.install(); } }
+}
+
+component DatapackGallery inherits WorldPanel {
+    in property <bool> enabled;
+    height: !WorldsModel.gallery-loading && WorldsModel.gallery.length > 0 ? 154px : 38px;
+    close-preview := FileAction { x: parent.width - 36px; y: 5px; width: 28px; height: 28px; icon-only: true; label: @tr("Close preview"); icon: Icons.close; enabled: root.enabled; clicked => { WorldsModel.preview-project(""); } }
+    preview-status := WorldLabel { x: 10px; y: 5px; width: max(0px,close-preview.x - 18px); height: 28px; text: WorldsModel.gallery-loading ? @tr("Loading preview…") : WorldsModel.gallery-error != "" ? WorldsModel.gallery-error : WorldsModel.gallery.length == 0 ? @tr("No screenshots available.") : @tr("Screenshots"); color: Theme.fg-dim; font-size: 12px; }
+    if !WorldsModel.gallery-loading && WorldsModel.gallery.length > 0 : gallery := ScrollView {
+        x: 8px; y: 38px; width: max(0px,parent.width - 16px); height: parent.height - 45px;
+        content-width: max(self.visible-width,WorldsModel.gallery.length * 200px - 8px); content-height: 96px; vertical-scrollbar-policy: always-off;
+        for picture[index] in WorldsModel.gallery : Rectangle { x: index * 200px; y: 0px; width: 192px; height: 96px; background: Theme.surface2; clip: true;
+            if picture.width > 0 : preview-image := Image { x: 0px; y: 0px; width: 100%; height: 100%; source: picture; image-fit: contain; accessible-label: @tr("Screenshot {0}",index + 1); }
+            if picture.width == 0 : Hint { width: 100%; height: 100%; text: @tr("Preview unavailable"); horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+}
+
+export component DatapackSearchDialog inherits Rectangle {
+    private property <bool> editable: !WorldsModel.installing && !WorldsModel.busy;
+    private property <bool> popular: !WorldsModel.search-text;
+    background: #0009; TouchArea {}
+    panel := ModalFrame { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: min(parent.width - 48px,768px); height: min(parent.height - 56px,660px);
+        focus-first => { if root.editable { query.focus(); } else { cancel-work.focus(); } }
+        focus-last => { if root.editable { close.focus(); } else { cancel-work.focus(); } }
+        key-pressed(event) => { if event.text == Key.Escape && root.editable { WorldsModel.close-modrinth(); return accept; } reject }
+        VerticalLayout { padding: 14px; spacing: 8px;
+            HorizontalLayout { spacing: 8px; height: 30px;
+                title := WorldLabel { text: @tr("Datapack search · {0}",WorldsModel.selected-world); color: Theme.fg; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
+                close := FileAction { label: @tr("Close"); icon: Icons.close; icon-only: true; control-height: 28px; enabled: root.editable; clicked => { WorldsModel.close-modrinth(); } }
+            }
+            HorizontalLayout { spacing: 6px; height: 34px;
+                provider := ModsSelect { width: 144px; model: ["modrinth","curseforge"]; current-value: WorldsModel.search-source; provider: true; enabled: root.editable; accessible-label: @tr("Provider"); selected(value) => { WorldsModel.source-selected(value); } }
+                version := ModsSelect { width: 140px; model: WorldsModel.search-versions; current-value: WorldsModel.search-version; enabled: root.editable; accessible-label: @tr("MC version"); selected(value) => { WorldsModel.version-selected(value); } }
+                query := ModsDraft { model-text: WorldsModel.mr-query; placeholder-text: @tr("Search by name"); accessible-label: @tr("Search datapacks"); min-width: 100px; enabled: root.editable; edited(value) => { WorldsModel.query-edited(value); } accepted => { WorldsModel.search-modrinth(); } }
+                clear := FileAction { label: @tr("Clear search"); icon: Icons.close; icon-only: true; control-height: 34px; enabled: root.editable && WorldsModel.mr-query != ""; clicked => { WorldsModel.query-edited(""); query.focus(); } }
+                search := ActionButton { label: root.popular ? @tr("Browse") : @tr("Search"); min-width: self.preferred-width; enabled: root.editable; clicked => { WorldsModel.search-modrinth(); } }
+            }
+            if WorldsModel.versions-error != "" : HorizontalLayout { spacing: 6px;
+                Notice { text: WorldsModel.versions-error; limit: 36px; horizontal-stretch: 1; }
+                retry-versions := FileAction { label: @tr("Load versions"); icon: Icons.refresh; icon-only: true; enabled: root.editable; clicked => { WorldsModel.load-versions(); } }
+            }
+            if WorldsModel.mr-error != "" : Notice { text: WorldsModel.mr-error; limit: 48px; }
+            HorizontalLayout { spacing: 6px; height: 30px;
+                status := Hint { text: WorldsModel.installing ? @tr("Working…") : WorldsModel.mr-searching ? (root.popular ? @tr("Loading popular projects…") : @tr("Searching…")) : WorldsModel.mr-error != "" ? "" : WorldsModel.search-completed ? (WorldsModel.mr-results.length == 0 ? (root.popular ? @tr("No popular projects for these filters") : @tr("No matching datapacks")) : (root.popular ? @tr("Popular") : @tr("Results"))) : root.popular ? @tr("Browse popular projects") : @tr("Search has not completed"); vertical-alignment: center; horizontal-stretch: 1; }
+                cancel-work := ActionButton { label: @tr("Cancel pending work"); height: 28px; min-width: self.preferred-width; visible: WorldsModel.installing || WorldsModel.mr-searching; enabled: self.visible; clicked => { WorldsModel.cancel-work(); } }
+            }
+            results := ScrollView { vertical-stretch: 1; content-width: self.visible-width; horizontal-scrollbar-policy: always-off;
+                VerticalLayout { spacing: 8px; alignment: start; padding-right: 2px;
+                    for project in WorldsModel.mr-results : VerticalLayout { spacing: 6px;
+                        project-row := DatapackCard { project: project; enabled: root.editable; gallery-open: WorldsModel.expanded-project == project.project-id; install => { WorldsModel.install-modrinth(project.project-id); } preview => { WorldsModel.preview-project(project.project-id); } }
+                        if WorldsModel.expanded-project != "" && WorldsModel.expanded-project == project.project-id : inline-preview := DatapackGallery { enabled: root.editable; }
+                    }
+                }
+            }
         }
     }
 }

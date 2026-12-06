@@ -1,10 +1,11 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=MC Server Manager
+Name=BrassMC
 Comment=Manage Minecraft servers
-Exec=mc-server-manager
-Icon=mc-server-manager
+Exec=brassmc
+Icon=brassmc
+NoDisplay=true
 Terminal=false
 Categories=Game;
 Keywords=minecraft;server;manager;

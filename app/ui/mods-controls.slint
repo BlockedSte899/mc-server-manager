@@ -1,0 +1,78 @@
+// Mods-local selectors; controller owns values and request scheduling.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { UiIcon, Icons, IconHint } from "icons.slint";
+import { ThemedLineEdit } from "themed-widgets.slint";
+export component ModsDraft inherits ThemedLineEdit {
+    in property <string> model-text;
+    text: root.model-text;
+    changed model-text => { if root.text != root.model-text { root.text = root.model-text; } }
+}
+export component ProviderLogo inherits UiIcon {
+    in property <string> provider;
+    source: root.provider == "curseforge" ? @image-url("brands/curseforge.svg") : @image-url("brands/modrinth.svg");
+    ink: Theme.fg;
+}
+export component ModsSelect inherits Rectangle {
+    in property <[string]> model;
+    in property <string> current-value;
+    in property <bool> provider;
+    in property <bool> enabled: true;
+    private property <int> selection: -1;
+    callback selected(string);
+    min-height: 34px; max-height: 34px; min-width: 100px; vertical-stretch: 0;
+    background: root.enabled && combo-area.has-hover ? Theme.surface3 : Theme.surface2;
+    border-radius: 6px; border-width: 1px; border-color: focus.has-focus ? Theme.accent : Theme.control-border;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: combobox; accessible-enabled: root.enabled;
+    accessible-value: root.caption(root.current-value); accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    accessible-action-expand => { if root.enabled { popup.show(); } }
+    accessible-action-set-value(value) => { if root.enabled { root.selected(value); } }
+    forward-focus: focus;
+    changed current-value => { if root.model[root.selection] != root.current-value { root.selection = -1; } }
+    changed model => { root.selection = -1; }
+    changed enabled => { if !root.enabled { popup.close(); } }
+    function caption(value: string) -> string {
+        return root.provider ? (value == "curseforge" ? "CurseForge" : "Modrinth") : value == "" ? @tr("All versions") : value;
+    }
+    function choose(index: int) {
+        if root.enabled && index >= 0 && index < root.model.length { root.selected(root.model[index]); root.selection = index; }
+    }
+    function key(event: KeyEvent) -> EventResult {
+        if !root.enabled { return reject; }
+        if event.text == Key.DownArrow { root.choose(min(root.selection + 1,root.model.length - 1)); return accept; }
+        if event.text == Key.UpArrow { root.choose(max(0,root.selection - 1)); return accept; }
+        if event.text == Key.Home { root.choose(0); return accept; }
+        if event.text == Key.End { root.choose(root.model.length - 1); return accept; }
+        if event.text == Key.Escape && popup.is-open { popup.close(); focus.focus(); return accept; }
+        reject
+    }
+    if root.provider : selected-logo := ProviderLogo { x: 10px; y: 9px; provider: root.current-value; }
+    Text { x: root.provider ? 34px : 10px; y: 0px; width: parent.width - self.x - 30px; height: 34px; text: root.caption(root.current-value); color: Theme.fg; font-size: 13px; vertical-alignment: center; overflow: elide; accessible-role: none; }
+    UiIcon { x: parent.width - 24px; y: 9px; source: Icons.chevron-down; }
+    combo-area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); popup.show(); } }
+    focus := FocusScope { x: 0px; y: 0px; width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => { if root.enabled && (event.text == " " || event.text == Key.Return) { popup.show(); return accept; } return root.key(event); }
+    }
+    popup := PopupWindow {
+        y: root.height; width: root.width; height: min(256px,max(32px,root.model.length * 32px));
+        close-policy: close-on-click-outside; forward-focus: popup-keys;
+        Rectangle { background: Theme.surface1; border-width: 1px; border-color: Theme.control-border; border-radius: 6px; }
+        popup-keys := FocusScope { key-pressed(event) => { if event.text == Key.Return || event.text == " " { popup.close(); focus.focus(); return accept; } return root.key(event); } }
+        ScrollView { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; content-width: self.width;
+            VerticalLayout { spacing: 0px; alignment: start;
+                for option[index] in root.model : option-row := Rectangle {
+                    height: 32px; vertical-stretch: 0;
+                    background: option-area.has-hover || option == root.current-value ? Theme.surface3 : transparent;
+                    accessible-role: button; accessible-label: root.caption(option); accessible-enabled: root.enabled;
+                    accessible-action-default => { root.choose(index); popup.close(); focus.focus(); }
+                    if root.provider : option-logo := ProviderLogo { x: 9px; y: 8px; provider: option; }
+                    Text { x: root.provider ? 33px : 9px; y: 0px; width: parent.width - self.x - 10px; height: 32px; text: root.caption(option); color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center; accessible-role: none; }
+                    option-area := TouchArea { enabled: root.enabled; clicked => { root.choose(index); popup.close(); focus.focus(); } }
+                }
+            }
+        }
+    }
+    if root.enabled : Tooltip { IconHint { text: root.caption(root.current-value); } }
+}

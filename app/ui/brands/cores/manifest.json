@@ -1,0 +1,68 @@
+{
+  "bukkit": {
+    "source": "icons/bukkit.svg",
+    "file": "bukkit.svg",
+    "sha256": "1bc91e734582de6d5b18379efbdc691986316ff7798bb556eae883509906e6a3",
+    "viewBox": "0 0 512 512"
+  },
+  "fabric": {
+    "source": "icons/fabric.svg",
+    "file": "fabric.svg",
+    "sha256": "6a96b554204c75633725ad526085bbcbdff6265b313debbe08a432010fdd9bb7",
+    "viewBox": "0 0 512 512"
+  },
+  "forge": {
+    "source": "icons/forge.svg",
+    "file": "forge.svg",
+    "sha256": "b6b3631e922e583e13daccbd43a76d463b5244a6ca565086d3454268f84917e4",
+    "viewBox": "0 0 512 512"
+  },
+  "neoforge": {
+    "source": "icons/neoforge.svg",
+    "file": "neoforge.svg",
+    "sha256": "2b3ffe5a60bcfda74c5cd4dc37fdefc225d0a43844f4a95e19f7ad0ad82c9762",
+    "viewBox": "0 0 512 512"
+  },
+  "paper": {
+    "source": "icons/paper.svg",
+    "file": "paper.svg",
+    "sha256": "beade74acde8f978008d5c394e67f85085027fb8ff1171ed4228d7d10af2ac05",
+    "viewBox": "0 0 512 512"
+  },
+  "purpur": {
+    "source": "icons/purpur.svg",
+    "file": "purpur.svg",
+    "sha256": "0288040cc20f17d1c753d0b7cb51f34c3d4226406424c3c31151b45a804aece3",
+    "viewBox": "0 0 512 512",
+    "small_variant": {
+      "file": "purpur-small.svg",
+      "sha256": "e327503c0bb7d439130a9aafa40d05d7b53f85482e95a357647a8bbf13db6e94",
+      "sizes": [14, 16],
+      "adaptation": "Only stroke-width 1.8 -> 6.0; all 12 paths, transforms and viewBox unchanged"
+    }
+  },
+  "quilt": {
+    "source": "icons/quilt.svg",
+    "file": "quilt.svg",
+    "sha256": "72ef570c15b2e735369c76cf66433b7f30ac908a224a93f3d7b0d333f00ad44d",
+    "viewBox": "0 0 512 512"
+  },
+  "spigot": {
+    "source": "icons/spigot.svg",
+    "file": "spigot.svg",
+    "sha256": "84d84ac254a0ef938d824842bf64d5d914749a6ff1b5c4e7f073cd10080e54b2",
+    "viewBox": "0 0 512 512"
+  },
+  "vanilla": {
+    "source": "icons/vanilla.svg",
+    "file": "vanilla.svg",
+    "sha256": "a7a946c5f91785c15a5f934333185280974d9963d48daeb70acde88822fd18e3",
+    "viewBox": "0 0 512 512"
+  },
+  "velocity": {
+    "source": "icons/velocity.svg",
+    "file": "velocity.svg",
+    "sha256": "9f063c1ca31f58d30c5099b0b6bb09aa5ed4fcc603a4c9a54c26ed1b2e70a0cb",
+    "viewBox": "0 0 512 512"
+  }
+}

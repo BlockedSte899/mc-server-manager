@@ -70,8 +70,20 @@ impl Identity {
         {
             return Err("Invalid server directory".into());
         }
-        read(&root, "server.json", 2 * 1024 * 1024)?;
-        let m = manager::find_server(s, id)?;
+        Self::from_metadata(
+            root.clone(),
+            id,
+            read(&root, manager::META_FILE, METADATA_LIMIT)?,
+        )
+    }
+    pub(crate) fn from_metadata(
+        root: PathBuf,
+        id: &str,
+        original: Option<Vec<u8>>,
+    ) -> Result<Self, String> {
+        let m: manager::ServerMeta = original
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .ok_or_else(|| format!("Server '{id}' not found"))?;
         if m.id != id {
             return Err("Server metadata ID does not match requested server".into());
         }
@@ -89,6 +101,7 @@ impl Identity {
         Ok(())
     }
 }
+pub(crate) const METADATA_LIMIT: u64 = 2 * 1024 * 1024;
 pub fn read(root: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let path = files::resolve(root, name)?;
     let md = match fs::symlink_metadata(&path) {
@@ -168,7 +181,9 @@ pub struct Properties {
 }
 impl Properties {
     pub fn load(root: &Path) -> Result<Self, String> {
-        let original = read(root, "server.properties", props::MAX_BYTES as u64)?;
+        Self::from_original(read(root, "server.properties", props::MAX_BYTES as u64)?)
+    }
+    pub(crate) fn from_original(original: Option<Vec<u8>>) -> Result<Self, String> {
         let text = original
             .as_ref()
             .map(|b| props::decode_document(b))
@@ -210,23 +225,403 @@ pub fn validate(text: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn icon(bytes: &[u8]) -> Result<files::DecodedImage, String> {
+pub fn icon_with_policy(bytes: &[u8], strict: bool) -> Result<files::DecodedImage, String> {
+    if bytes.len() as u64 > files::MAX_IMAGE_BYTES {
+        return Err("File exceeds preview size limit".into());
+    }
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("Choose a PNG icon".into());
     }
-    if bytes.get(12..16) != Some(b"IHDR")
-        || bytes.get(16..20) != Some(&64u32.to_be_bytes())
-        || bytes.get(20..24) != Some(&64u32.to_be_bytes())
-    {
+    if strict && !png_has_exact_icon_dimensions(bytes) {
         return Err(
             "Server icon must be exactly 64×64 PNG (dimensions checked before allocation)".into(),
         );
     }
+    check_png_chunks(&bytes[8..])?;
     let image = files::decode_image(bytes, "server-icon.png")?;
-    if image.width != 64 || image.height != 64 {
-        return Err("Server icon must be exactly 64×64 PNG (no automatic resizing)".into());
-    }
+    // The Files decoder has already checked frame/allocation bounds. Run the
+    // row decoder with Adler-32 checking enabled. It may stop after the output
+    // rows, so this is not exhaustive verification of the IDAT zlib remainder
+    // or Adler-32 trailer. Metadata envelopes and chunk CRCs were checked above.
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_adler32(false);
+    options.set_ignore_text_chunk(true);
+    options.set_ignore_iccp_chunk(true);
+    let mut reader = png::Decoder::new_with_options(std::io::Cursor::new(bytes), options)
+        .read_info()
+        .map_err(|e| e.to_string())?;
+    while reader.next_row().map_err(|e| e.to_string())?.is_some() {}
     Ok(image)
+}
+
+fn png_has_exact_icon_dimensions(bytes: &[u8]) -> bool {
+    bytes.get(8..16) == Some(b"\0\0\0\rIHDR")
+        && bytes.get(16..20) == Some(&64u32.to_be_bytes())
+        && bytes.get(20..24) == Some(&64u32.to_be_bytes())
+}
+
+pub(crate) fn icon_for_display(
+    bytes: &[u8],
+    strict: bool,
+) -> Result<Option<files::DecodedImage>, String> {
+    if strict
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        && bytes.len() >= 33
+        && !png_has_exact_icon_dimensions(bytes)
+    {
+        return Ok(None);
+    }
+    icon_with_policy(bytes, strict).map(icon_preview).map(Some)
+}
+
+// Bounded static PNG profile for server icons, not the general Files decoder.
+// Standard chunks below have explicit ordering and payload rules. Unknown
+// ancillary extensions remain opaque; their framing, name and CRC still count.
+fn check_png_chunks(mut chunks: &[u8]) -> Result<(), String> {
+    use std::collections::HashSet;
+    const END: &str = "Incomplete PNG or trailing data after IEND";
+    const HEADER: &str = "Invalid PNG IHDR";
+    const ORDER: &str = "Invalid PNG chunk order or duplicate chunk";
+    const DATA: &str = "Invalid PNG chunk data";
+    let mut format = None;
+    let mut palette = 0;
+    let mut idat = false;
+    let mut idat_ended = false;
+    let mut seen = HashSet::new();
+    let mut suggested = HashSet::new();
+    let mut inflated_budget = 4 * 1024 * 1024;
+    while let Some((header, rest)) = chunks.split_first_chunk::<8>() {
+        let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let kind = &header[4..];
+        let (data, rest) = rest.split_at_checked(len).ok_or(END)?;
+        let (crc, tail) = rest.split_first_chunk::<4>().ok_or(END)?;
+        if !kind.iter().all(u8::is_ascii_alphabetic) || !kind[2].is_ascii_uppercase() {
+            return Err("Invalid PNG chunk name".into());
+        }
+        let mut computed = flate2::Crc::new();
+        computed.update(kind);
+        computed.update(data);
+        if computed.sum() != u32::from_be_bytes(*crc) {
+            return Err("PNG chunk checksum does not match".into());
+        }
+        chunks = tail;
+        let Some((depth, color)) = format else {
+            let [w @ .., depth, color, compression, filter, interlace] = data else {
+                return Err(HEADER.into());
+            };
+            if kind != b"IHDR"
+                || w.len() != 8
+                || w.as_chunks::<4>().0.iter().any(|&d| {
+                    let d = u32::from_be_bytes(d);
+                    !(1..=i32::MAX as u32).contains(&d)
+                })
+                || !matches!(
+                    (*color, *depth),
+                    (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) | (2 | 4 | 6, 8 | 16)
+                )
+                || (*compression, *filter) != (0, 0)
+                || *interlace > 1
+            {
+                return Err(HEADER.into());
+            }
+            format = Some((*depth, *color));
+            continue;
+        };
+        if idat && kind != b"IDAT" {
+            idat_ended = true;
+        }
+        match kind {
+            b"IHDR" => return Err(ORDER.into()),
+            b"PLTE" => {
+                if idat || palette != 0 || [b"bKGD", b"tRNS"].iter().any(|k| seen.contains(&k[..]))
+                {
+                    return Err(ORDER.into());
+                }
+                if matches!(color, 0 | 4)
+                    || !(3..=768).contains(&len)
+                    || !len.is_multiple_of(3)
+                    || (color == 3 && len / 3 > 1 << depth)
+                {
+                    return Err(DATA.into());
+                }
+                palette = len / 3;
+                continue;
+            }
+            b"IDAT" => {
+                if idat_ended || (color == 3 && palette == 0) {
+                    return Err(ORDER.into());
+                }
+                idat = true;
+                continue;
+            }
+            b"IEND" if idat && data.is_empty() && tail.is_empty() => return Ok(()),
+            b"IEND" => return Err(END.into()),
+            b"acTL" | b"fcTL" | b"fdAT" => {
+                return Err("Animated PNG server icons are not supported".into())
+            }
+            _ if kind[0].is_ascii_uppercase() => {
+                return Err("Unsupported critical PNG chunk".into())
+            }
+            _ => (),
+        }
+
+        // sPLT/text can repeat. tIME/text may also appear after image data.
+        let before_palette = matches!(
+            kind,
+            b"cHRM" | b"gAMA" | b"iCCP" | b"sBIT" | b"sRGB" | b"cICP" | b"mDCV" | b"cLLI"
+        );
+        let before_data = before_palette
+            || matches!(
+                kind,
+                b"bKGD" | b"tRNS" | b"hIST" | b"pHYs" | b"sPLT" | b"eXIf"
+            );
+        if (before_data && idat)
+            || (before_palette && palette != 0)
+            || ((before_data && kind != b"sPLT" || kind == b"tIME") && !seen.insert(kind))
+        {
+            return Err(ORDER.into());
+        }
+        let samples = |n: usize| {
+            len == n * 2
+                && data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|&s| u32::from(u16::from_be_bytes(s)) < (1u32 << depth))
+        };
+        let valid = match kind {
+            b"pHYs" => len == 9 && data[8] <= 1,
+            b"gAMA" => len == 4 && data != [0; 4],
+            b"cHRM" => {
+                len == 32
+                    && data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|&s| u32::from_be_bytes(s) <= 100_000)
+            }
+            b"sRGB" => len == 1 && data[0] <= 3 && !seen.contains(b"iCCP".as_slice()),
+            b"cICP" => len == 4 && data[2] == 0 && data[3] <= 1,
+            b"mDCV" => len == 24,
+            b"cLLI" => len == 8,
+            b"sBIT" => {
+                let (channels, bound) = match color {
+                    0 => (1, depth),
+                    2 => (3, depth),
+                    3 => (3, 8),
+                    4 => (2, depth),
+                    _ => (4, depth),
+                };
+                len == channels && data.iter().all(|b| (1..=bound).contains(b))
+            }
+            b"bKGD" => match color {
+                3 => len == 1 && usize::from(data[0]) < palette,
+                0 | 4 => samples(1),
+                _ => samples(3),
+            },
+            b"tRNS" => match color {
+                0 => samples(1),
+                2 => samples(3),
+                3 => (1..=palette).contains(&len),
+                _ => false,
+            },
+            b"hIST" => palette != 0 && len == 2 * palette,
+            b"tIME" => valid_png_time(data),
+            // Embedded TIFF and ICC bodies are not interpreted as documents.
+            b"eXIf" => len >= 8 && matches!(&data[..4], b"II\x2a\0" | b"MM\0\x2a"),
+            b"sPLT" => png_keyword(data).is_some_and(|(name, fields)| {
+                let stride = match fields.first() {
+                    Some(8) => 6,
+                    Some(16) => 10,
+                    _ => return false,
+                };
+                if fields.len() <= 1
+                    || !(fields.len() - 1).is_multiple_of(stride)
+                    || suggested.len() >= 256
+                    || !suggested.insert(name)
+                {
+                    return false;
+                }
+                fields[1..]
+                    .chunks_exact(stride)
+                    .map(|e| &e[stride - 2..])
+                    .is_sorted_by(|a, b| a >= b)
+            }),
+            b"tEXt" | b"zTXt" | b"iTXt" | b"iCCP" => {
+                png_metadata(kind, data, color, &mut inflated_budget)
+                    && (kind != b"iCCP" || !seen.contains(b"sRGB".as_slice()))
+            }
+            _ => true,
+        };
+        if !valid {
+            return Err(DATA.into());
+        }
+    }
+    Err(END.into())
+}
+
+fn valid_png_time(data: &[u8]) -> bool {
+    let &[a, b, month, day, hour, minute, second] = data else {
+        return false;
+    };
+    let year = u16::from_be_bytes([a, b]);
+    let days = match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    (1..=days).contains(&day) && hour <= 23 && minute <= 59 && second <= 60
+}
+
+fn png_keyword(data: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (key, value) = png_field(data)?;
+    ((1..=79).contains(&key.len())
+        && key.iter().all(|b| matches!(b, 32..=126 | 161..=255))
+        && !key.starts_with(b" ")
+        && !key.ends_with(b" ")
+        && !key.windows(2).any(|w| w == b"  "))
+    .then_some((key, value))
+}
+
+fn png_field(data: &[u8]) -> Option<(&[u8], &[u8])> {
+    let i = data.iter().position(|&b| b == 0)?;
+    Some((&data[..i], &data[i + 1..]))
+}
+
+fn png_metadata(kind: &[u8], data: &[u8], color: u8, budget: &mut usize) -> bool {
+    let Some((_, value)) = png_keyword(data) else {
+        return false;
+    };
+    let valid_text = |bytes: &[u8]| !bytes.contains(&0);
+    match kind {
+        b"tEXt" => valid_text(value),
+        b"zTXt" | b"iCCP" => {
+            let Some((&0, zlib)) = value.split_first() else {
+                return false;
+            };
+            let Some(bytes) = png_inflate(zlib, budget) else {
+                return false;
+            };
+            if kind == b"zTXt" {
+                valid_text(&bytes)
+            } else {
+                let space: &[u8] = if matches!(color, 0 | 4) {
+                    b"GRAY"
+                } else {
+                    b"RGB "
+                };
+                bytes.len() >= 132
+                    && bytes[..4] == (bytes.len() as u32).to_be_bytes()
+                    && &bytes[16..20] == space
+                    && &bytes[36..40] == b"acsp"
+            }
+        }
+        b"iTXt" => {
+            let [compressed @ 0..=1, method, fields @ ..] = value else {
+                return false;
+            };
+            // Readers ignore the method byte when the text is uncompressed.
+            if *compressed == 1 && *method != 0 {
+                return false;
+            }
+            let Some((lang, fields)) = png_field(fields) else {
+                return false;
+            };
+            let Some((translated, text)) = png_field(fields) else {
+                return false;
+            };
+            if (!lang.is_empty()
+                && (!lang[0].is_ascii_alphabetic()
+                    || !lang
+                        .split(|&b| b == b'-')
+                        .all(|s| !s.is_empty() && s.iter().all(u8::is_ascii_alphanumeric))))
+                || std::str::from_utf8(translated).is_err()
+            {
+                return false;
+            }
+            let utf8 = |bytes: &[u8]| valid_text(bytes) && std::str::from_utf8(bytes).is_ok();
+            if *compressed == 0 {
+                utf8(text)
+            } else {
+                png_inflate(text, budget).is_some_and(|b| utf8(&b))
+            }
+        }
+        _ => false,
+    }
+}
+
+fn png_inflate(mut input: &[u8], budget: &mut usize) -> Option<Vec<u8>> {
+    use flate2::{Decompress, FlushDecompress, Status};
+    let mut zlib = Decompress::new(true);
+    let mut bytes = Vec::new();
+    let mut scratch = [0; 8192];
+    loop {
+        let (i, o) = (zlib.total_in(), zlib.total_out());
+        let status = zlib
+            .decompress(input, &mut scratch, FlushDecompress::None)
+            .ok()?;
+        let used = (zlib.total_in() - i) as usize;
+        let produced = (zlib.total_out() - o) as usize;
+        *budget = budget.checked_sub(produced)?;
+        bytes.extend_from_slice(&scratch[..produced]);
+        input = &input[used..];
+        if status == Status::StreamEnd {
+            return input.is_empty().then_some(bytes);
+        }
+        if used == 0 && produced == 0 {
+            return None;
+        }
+    }
+}
+
+pub(crate) fn icon_preview(mut image: files::DecodedImage) -> files::DecodedImage {
+    const EDGE: u32 = 96;
+    let (w, h) = (image.width, image.height);
+    let edge = w.max(h);
+    if edge <= EDGE {
+        return image;
+    }
+    let (width, height) = ((w * EDGE).div_ceil(edge), (h * EDGE).div_ceil(edge));
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    // Average source boxes in alpha-weighted color, emitting straight RGBA.
+    // Transparent pixels won't bleed their hidden color into opaque edges.
+    for y in 0..height {
+        for x in 0..width {
+            let (left, right) = (x * w / width, (x + 1) * w / width);
+            let (top, bottom) = (y * h / height, (y + 1) * h / height);
+            let mut alpha = 0u64;
+            let mut rgb = [0u64; 3];
+            for row in top..bottom {
+                let start = ((row * w + left) * 4) as usize;
+                let end = ((row * w + right) * 4) as usize;
+                for [r, g, b, a] in image.rgba[start..end].as_chunks::<4>().0 {
+                    let a = u64::from(*a);
+                    alpha += a;
+                    for (sum, channel) in rgb.iter_mut().zip([r, g, b]) {
+                        *sum += u64::from(*channel) * a;
+                    }
+                }
+            }
+            let count = u64::from((right - left) * (bottom - top));
+            rgba.extend(rgb.map(|sum| ((sum + alpha / 2) / alpha.max(1)) as u8));
+            rgba.push(((alpha + count / 2) / count) as u8);
+        }
+    }
+    image.rgba = rgba;
+    image.width = width;
+    image.height = height;
+    image
+}
+pub(crate) fn icon_dimensions_allowed(strict: bool, width: u32, height: u32) -> bool {
+    !strict || (width == 64 && height == 64)
+}
+
+pub fn icon(bytes: &[u8]) -> Result<files::DecodedImage, String> {
+    icon_with_policy(bytes, true)
 }
 pub fn motd_preview(s: &str) -> String {
     let s = s.replace("\\u00A7", "§").replace("\\u00a7", "§");

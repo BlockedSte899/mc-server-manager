@@ -255,7 +255,7 @@ not hard-coded/global panel IDs:
 ```sh
 busctl --user introspect "$OWN_SERVICE" "$OWN_MENU_PATH"
 busctl --user call "$OWN_SERVICE" "$OWN_MENU_PATH" com.canonical.dbusmenu GetLayout iias 0 -1 0
-# Find the actual label Open MC Server Manager / Открыть …, or Quit / Выход.
+# Find the actual label Open BrassMC / Открыть BrassMC, or Quit / Выход.
 busctl --user call "$OWN_SERVICE" "$OWN_MENU_PATH" com.canonical.dbusmenu Event isvu "$ACTUAL_ID" clicked i 0 0
 ```
 
@@ -298,7 +298,7 @@ not a fabricated Slint button or proof of a literal physical panel click.
 With the isolated committed `notify_desktop=true` and per-event flags false,
 open Settings → Notifications; click
 `SettingsScreen::test-notification` once through MCP. It sends an explicit
-`Test notification` / `Проверка уведомлений` with body `MC Server Manager`
+`Test notification` / `Проверка уведомлений` with body `BrassMC`
 through the production notifier. Use own notification daemon evidence or a
 privacy-safe cropped toast screenshot. If the daemon is in DND and cannot show
 it, record that distinction rather than asserting visible success from a call.

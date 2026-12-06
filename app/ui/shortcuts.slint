@@ -1,0 +1,15 @@
+// KeyEvent.text is logical Unicode. RU aliases supplement the native physical
+// filter for testing/MCP; ordinary typing and AltGr are NEVER transliterated.
+export global Shortcut {
+    public pure function kind(event:KeyEvent)->string {
+        if !(event.modifiers.control || event.modifiers.meta) || event.modifiers.alt { return ""; }
+        if event.text == "z" || event.text == "Z" || event.text == "я" || event.text == "Я" { return event.modifiers.shift ? "redo" : "undo"; }
+        if event.text == "y" || event.text == "Y" || event.text == "н" || event.text == "Н" { return "redo"; }
+        if event.text == "s" || event.text == "S" || event.text == "ы" || event.text == "Ы" { return "save"; }
+        if event.text == "a" || event.text == "A" || event.text == "ф" || event.text == "Ф" { return "all"; }
+        if event.text == "c" || event.text == "C" || event.text == "с" || event.text == "С" { return "copy"; }
+        if event.text == "v" || event.text == "V" || event.text == "м" || event.text == "М" { return "paste"; }
+        if event.text == "x" || event.text == "X" || event.text == "ч" || event.text == "Ч" { return "cut"; }
+        return "";
+    }
+}

@@ -19,7 +19,7 @@ impl ksni::Tray for Item {
         self.token.clone()
     }
     fn title(&self) -> String {
-        "MC Server Manager".into()
+        "BrassMC".into()
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         vec![ksni::Icon {
@@ -56,9 +56,9 @@ impl ksni::Tray for Item {
         vec![
             StandardItem {
                 label: if self.ru {
-                    "Открыть MC Server Manager"
+                    "Открыть BrassMC"
                 } else {
-                    "Open MC Server Manager"
+                    "Open BrassMC"
                 }
                 .into(),
                 activate: Box::new(|s: &mut Self| (s.callback)(Event::Show)),

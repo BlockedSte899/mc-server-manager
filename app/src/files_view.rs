@@ -15,6 +15,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+mod thumbnails;
 
 #[derive(Clone)]
 pub(crate) struct FilesDependencies {
@@ -22,6 +23,8 @@ pub(crate) struct FilesDependencies {
     pub open_path: Arc<dyn Fn(PathBuf) -> Result<(), String> + Send + Sync>,
     /// Optional deterministic admission barrier; production is a no-op.
     pub before_work: Arc<dyn Fn() + Send + Sync>,
+    /// Passive preview test seam; production is a no-op on the thumbnail worker.
+    pub before_thumbnail: Arc<dyn Fn() + Send + Sync>,
 }
 impl Default for FilesDependencies {
     fn default() -> Self {
@@ -37,6 +40,7 @@ impl Default for FilesDependencies {
             }),
             open_path: Arc::new(crate::services::platform::open_path),
             before_work: Arc::new(|| {}),
+            before_thumbnail: Arc::new(|| {}),
         }
     }
 }
@@ -64,6 +68,10 @@ struct Session {
     pending_drops: Vec<String>,
     drop_scope: Option<Snapshot>,
     drop_scheduled: bool,
+    row_indices: std::collections::HashMap<String, usize>,
+    thumb_paths: std::collections::HashSet<String>,
+    thumb_first: usize,
+    thumb_last: usize,
 }
 #[derive(Clone)]
 pub(crate) struct FilesController {
@@ -71,6 +79,8 @@ pub(crate) struct FilesController {
     core: Arc<CoreState>,
     deps: FilesDependencies,
     data: Arc<Mutex<Session>>,
+    thumbnails: Option<thumbnails::Thumbnails>,
+    _analysis: Option<crate::editor_analysis::AnalysisHandle>,
 }
 impl FilesController {
     fn session(&self) -> std::sync::MutexGuard<'_, Session> {
@@ -79,6 +89,9 @@ impl FilesController {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn close(&self, app: &AppWindow) {
+        if let Some(worker) = &self.thumbnails {
+            worker.cancel();
+        }
         {
             let mut s = self.session();
             s.generation += 1;
@@ -90,6 +103,10 @@ impl FilesController {
             s.targets.clear();
             s.pending_drops.clear();
             s.drop_scope = None;
+            s.row_indices.clear();
+            s.thumb_paths.clear();
+            s.thumb_first = 0;
+            s.thumb_last = 0;
         }
         let m = app.global::<FilesModel>();
         m.set_server_id("".into());
@@ -303,17 +320,25 @@ impl FilesController {
         files::sort_entries(&mut entries, m.get_sort_key().as_str(), m.get_sort_desc());
         let rows: Vec<_> = entries
             .into_iter()
-            .map(|e| FileItem {
-                selected: selected.contains(&e.name),
-                relative_path: files::join(&path, &e.name).into(),
-                size_text: if e.is_dir {
-                    "—".into()
-                } else {
-                    files::size_text(e.size).into()
-                },
-                name: e.name.into(),
-                is_dir: e.is_dir,
-                modified: e.modified.into(),
+            .map(|e| {
+                let (modified_text, modified_text_ru) =
+                    crate::file_presentation::modified_labels(&e.modified);
+                FileItem {
+                    selected: selected.contains(&e.name),
+                    relative_path: files::join(&path, &e.name).into(),
+                    size_text: if e.is_dir {
+                        "—".into()
+                    } else {
+                        files::size_text(e.size).into()
+                    },
+                    name: e.name.into(),
+                    is_dir: e.is_dir,
+                    modified: e.modified.into(),
+                    modified_text: modified_text.into(),
+                    modified_text_ru: modified_text_ru.into(),
+                    thumbnail: slint::Image::default(),
+                    has_thumbnail: false,
+                }
             })
             .collect();
         m.set_selected_count(
@@ -322,6 +347,11 @@ impl FilesController {
                 .count()
                 .min(i32::MAX as usize) as i32,
         );
+        self.session().row_indices = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (row.relative_path.to_string(), i))
+            .collect();
         m.set_entries(ModelRc::new(VecModel::from(rows)));
         update_unzip(app);
         let mut partial = String::new();
@@ -335,6 +365,11 @@ impl FilesController {
         }
         m.set_path(path.into());
         m.set_breadcrumbs(ModelRc::new(VecModel::from(crumbs)));
+        let (first, last) = {
+            let s = self.session();
+            (s.thumb_first, s.thumb_last.max(s.thumb_first + 32))
+        };
+        self.thumbnail_range(app, first as i32, last as i32);
     }
     fn select(&self, app: &AppWindow, name: &str, additive: bool) {
         if !self.available(app) {
@@ -386,6 +421,9 @@ impl FilesController {
                 return;
             }
             snapshot.path = path;
+        }
+        if let Some(worker) = &self.thumbnails {
+            worker.cancel();
         }
         {
             let mut s = self.session();
@@ -742,7 +780,12 @@ impl FilesController {
     }
     fn save(&self, app: &AppWindow) {
         let m = app.global::<EditorModel>();
-        if !m.get_open() || !m.get_ready() || m.get_loading() || m.get_saving() {
+        if !m.get_open()
+            || !m.get_ready()
+            || m.get_loading()
+            || m.get_saving()
+            || m.get_discard_open()
+        {
             return;
         }
         let Some(snapshot) = self.snapshot() else {
@@ -820,7 +863,7 @@ impl FilesController {
             files::upload_many(root, &path, &paths).map(|_| ())
         });
     }
-    fn drop_allowed(&self, app: &AppWindow) -> bool {
+    pub(crate) fn drop_allowed(&self, app: &AppWindow) -> bool {
         app.global::<Nav>().get_current_screen() == "server"
             && app.global::<ServerView>().get_active_tab() == "files"
             && self.available(app)
@@ -884,6 +927,12 @@ fn reset_editor(app: &AppWindow) {
     m.set_pending_kind("".into());
     m.set_pending_target("".into());
     m.set_line_count(0);
+    m.set_changed_count(0);
+    m.set_added_count(0);
+    m.set_deleted_count(0);
+    m.set_analysis_pending(false);
+    m.set_diff_approximate(false);
+    m.invoke_analyze();
 }
 fn update_unzip(app: &AppWindow) {
     let selected: Vec<_> = app
@@ -916,11 +965,19 @@ pub(crate) fn connect(
     core: Arc<CoreState>,
     deps: FilesDependencies,
 ) -> FilesController {
+    let data = Arc::default();
     let c = FilesController {
         weak: app.as_weak(),
+        thumbnails: thumbnails::Thumbnails::new(
+            app,
+            Arc::clone(&data),
+            core.clone(),
+            deps.before_thumbnail.clone(),
+        ),
+        _analysis: crate::editor_analysis::connect(app),
         core,
         deps,
-        data: Arc::default(),
+        data,
     };
     macro_rules! bind {
         ($model:ty,$method:ident,$body:expr) => {{
@@ -931,6 +988,15 @@ pub(crate) fn connect(
                 }
             });
         }};
+    }
+    {
+        let c = c.clone();
+        app.global::<FilesModel>()
+            .on_thumbnail_range(move |first, last| {
+                if let Some(app) = c.weak.upgrade() {
+                    c.thumbnail_range(&app, first, last);
+                }
+            });
     }
     {
         let c = c.clone();
@@ -1169,9 +1235,12 @@ pub(crate) fn connect(
                 let m = a.global::<EditorModel>();
                 if m.get_open() && m.get_ready() && !m.get_loading() && !m.get_discard_open() {
                     c.session().revision += 1;
-                    m.set_content(text.clone());
+                    if m.get_content() != text {
+                        m.set_content(text.clone());
+                    }
                     m.set_dirty(text != m.get_saved_content());
                     m.set_line_count(line_count(text.as_str()));
+                    m.invoke_analyze();
                 }
             }
         });
@@ -1203,7 +1272,7 @@ pub(crate) fn connect(
         on_confirm_discard,
         |c: &FilesController, a: &AppWindow| {
             let m = a.global::<EditorModel>();
-            if !m.get_discard_open() {
+            if !m.get_discard_open() || crate::backups_view::navigation_blocked(a) {
                 return;
             }
             let kind = m.get_pending_kind();
@@ -1214,6 +1283,9 @@ pub(crate) fn connect(
                 "back" => a.global::<ServerView>().invoke_back(),
                 "tab" => a.global::<ServerView>().invoke_select_tab(target),
                 "server" => a.global::<ServersModel>().invoke_open_server(target),
+                "server-settings" => a
+                    .global::<ServersModel>()
+                    .invoke_open_server_settings(target),
                 "path" => c.refresh(a, Some(target.to_string())),
                 _ => {}
             }
@@ -1228,30 +1300,6 @@ pub(crate) fn connect(
             a.global::<ImageViewerModel>().set_loading(false);
         }
     );
-    // Single native window filter in this project. Propagate unrelated events;
-    // do not select/force winit so the testing backend remains usable.
-    use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-    {
-        let c = c.clone();
-        app.window().on_winit_window_event(move |_, event| {
-            match event {
-                WindowEvent::DroppedFile(path) => c.dropped_file(path.clone()),
-                WindowEvent::HoveredFile(_) => {
-                    if let Some(a) = c.weak.upgrade() {
-                        let allowed = c.drop_allowed(&a);
-                        a.global::<FilesModel>().set_dragging(allowed);
-                    }
-                }
-                WindowEvent::HoveredFileCancelled => {
-                    if let Some(a) = c.weak.upgrade() {
-                        a.global::<FilesModel>().set_dragging(false);
-                    }
-                }
-                _ => {}
-            }
-            EventResult::Propagate
-        });
-    }
     c
 }
 #[cfg(test)]

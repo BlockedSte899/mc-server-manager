@@ -1,90 +1,324 @@
 import { Theme } from "theme.slint";
+import { Icons, UiIcon, IconButton, IconHint, IconColors } from "icons.slint";
+import { DashboardTab } from "dashboard-navigation.slint";
+import { ModalFrame, Divider, SectionTitle, Hint, Desktop } from "desktop.slint";
+import { ScrollView } from "std-widgets.slint";
+import { CodeFont } from "code-font.slint";
+import { FileAction } from "file-controls.slint";
 import { ConfigModel } from "config-model.slint";
 import { VelocityModel } from "velocity-model.slint";
 import { PlayersTab } from "players-tab.slint";
 import { ConfigTab } from "config-tab.slint";
 import { VelocityTab, VelocityAddDialog } from "velocity-tab.slint";
-import { ServerView, ServersModel, ActionButton, ConfirmDialog, TestProbe } from "widgets.slint";
+import { Nav, ServerView, ServersModel, ActionButton, ConfirmDialog, TestProbe } from "widgets.slint";
+import { DesktopModel } from "desktop-model.slint";
 import { Console } from "console.slint";
 import { LogsTab } from "logs-tab.slint";
 import { LaunchTab } from "launch-tab.slint";
 import { LaunchModel } from "launch-model.slint";
+import { CoreChangeModel, CoreChangeDialog } from "core-change.slint";
+import { JavaInstallItem } from "settings-model.slint";
 import { FilesModel, EditorModel, ImageViewerModel } from "files-model.slint";
 import { FilesTab, FileOperationDialog } from "files-tab.slint";
 import { EditorDialog, ImageViewerDialog } from "editor-dialog.slint";
 import { WorldsModel } from "worlds-model.slint";
+import { ServerBackupsModel } from "backups-model.slint";
+import { ServerBackupConfirm } from "backups-tab.slint";
 import { ModsModel } from "mods-model.slint";
 import { ModsTab, ModDeleteDialog } from "mods-tab.slint";
-import { WorldsTab, BackupsDialog, WorldConfirmDialog, DatapackSearchDialog } from "worlds-tab.slint";
+import { WorldsTab, WorldConfirmDialog, DatapackSearchDialog } from "worlds-tab.slint";
 
-export component ServerScreen inherits Rectangle {
-    private property <bool> file-modal: FilesModel.dialog != "" || EditorModel.open || ImageViewerModel.open || WorldsModel.backup-dialog || WorldsModel.mr-dialog || WorldsModel.confirm-kind != "" || ModsModel.delete-confirm || ConfigModel.discard-open || VelocityModel.discard-open || VelocityModel.add-dialog || ConfigModel.saving || ConfigModel.picking || VelocityModel.saving;
-    private property <bool> confirm-restart;
-    probe-confirm-dialog := TestProbe { value: root.confirm-restart ? "restart" : "closed"; }
+export component ServerScreen inherits FocusScope {
+    focus-on-click: false; focus-on-tab-navigation: false;
+    private property <bool> file-modal: root.confirm-open || LaunchModel.version-open || LaunchModel.confirm-open || FilesModel.dialog != "" || EditorModel.open || ImageViewerModel.open || WorldsModel.mr-dialog || WorldsModel.confirm-kind != "" || ServerBackupsModel.confirm-kind != "" || ServerBackupsModel.busy || ModsModel.delete-confirm || ConfigModel.discard-open || VelocityModel.discard-open || VelocityModel.add-dialog || ConfigModel.saving || ConfigModel.picking || VelocityModel.saving;
+    private property <bool> confirm-open <=> ServerView.action-open;
+    private property <bool> launch-modal-eligible: Nav.current-screen == "server" && ServerView.active-tab == "launch" && !root.file-modal && !DesktopModel.quitting && LaunchModel.ready && !LaunchModel.loading && !LaunchModel.picking;
+    private property <bool> command-eligible: root.launch-modal-eligible && LaunchModel.command != "";
+    private property <bool> java-eligible: root.launch-modal-eligible && root.current-server == root.current-draft-server;
+    private property <string> current-server: ServerView.server-id;
+    private property <string> current-draft-server: LaunchModel.server-id;
+    private property <string> launch-modal-requested;
+    private property <string> command-server;
+    private property <string> command-draft-server;
+    private property <int> command-java-pick-sequence;
+    private property <int> modal-session-sequence;
+    // The captured token stays stale after the native picker clears picking.
+    // Unlike a changed handler on a bool, this comparison cannot miss a fast pick.
+    private property <bool> launch-modal-blocked: (root.launch-modal-requested == "java" ? root.java-eligible : root.launch-modal-requested == "command" && root.command-eligible) && root.command-server == root.current-server && root.command-draft-server == root.current-draft-server && root.command-java-pick-sequence == LaunchModel.java-pick-sequence && root.modal-session-sequence == LaunchModel.session-sequence;
+    // First block new input/Expand and let the mounted dropdown owners close
+    // their own PopupWindows. Slint 1.18.1 runs newly queued `changed` handlers
+    // in the next pass; publish the overlay only after that dismissal pass,
+    // so popup focus restoration cannot override the viewer's initial focus.
+    private property <int> command-popup-dismissal;
+    private property <int> command-popup-pass;
+    private property <int> command-prepared;
+    changed command-popup-dismissal => { root.command-popup-pass = root.command-popup-dismissal; }
+    changed command-popup-pass => { root.command-prepared = root.command-popup-pass; }
+    private property <string> launch-modal-visible: root.launch-modal-blocked && root.command-prepared == root.command-popup-dismissal ? root.launch-modal-requested : "";
+    // Track the context independently of visibility: an accessibility open
+    // followed by invalidation can land in the same changed-handler turn.
+    changed launch-modal-eligible => { if !root.launch-modal-eligible { root.launch-modal-requested = ""; } }
+    changed command-eligible => { if !root.command-eligible && root.launch-modal-requested == "command" { root.launch-modal-requested = ""; } }
+    changed current-server => { if root.command-server != root.current-server { root.launch-modal-requested = ""; } }
+    changed current-draft-server => { if root.command-draft-server != root.current-draft-server { root.launch-modal-requested = ""; } }
+    // Only an explicit Close/Escape returns to the opener. Route, server and
+    // model invalidation must leave focus to the incoming screen/dialog.
+    private property <int> command-dismissals;
+    private property <int> java-dismissals;
+    function open-launch-modal(kind: string) {
+        root.command-server = root.current-server;
+        root.command-draft-server = root.current-draft-server;
+        root.command-java-pick-sequence = LaunchModel.java-pick-sequence;
+        root.modal-session-sequence = LaunchModel.session-sequence;
+        root.launch-modal-requested = kind;
+        root.command-popup-dismissal += 1;
+    }
+    function dismiss-launch-modal() {
+        let kind = root.launch-modal-visible;
+        root.launch-modal-requested = "";
+        if kind == "command" { root.command-dismissals += 1; }
+        if kind == "java" { root.java-dismissals += 1; }
+    }
+    // Escape also works if a platform accessibility focus request bypasses
+    // ordinary traversal and lands elsewhere in the dashboard.
+    capture-key-pressed(event) => {
+        if root.launch-modal-visible != "" && event.text == Key.Escape { root.dismiss-launch-modal(); return accept; }
+        reject
+    }
+    private property <bool> available: !root.file-modal && ModsModel.viewer-index < 0 && !root.launch-modal-blocked && !CoreChangeModel.open && !DesktopModel.quitting && ServerBackupsModel.restore-warning == "";
+    private property <bool> can-view-command: root.command-eligible && root.available;
+    private property <bool> can-detect-java: root.java-eligible && root.available;
+    private property <bool> navigation-enabled: root.available && !WorldsModel.busy && !WorldsModel.picking && !WorldsModel.installing;
+    private property <bool> dense-navigation: !ServerView.is-proxy && root.width < 1000px;
+    private property <bool> action-available: root.available && !LaunchModel.applying && !WorldsModel.busy && !ModsModel.busy;
+    private property <bool> running: ServerView.status == "running";
+    private property <bool> transition: ServerView.status == "starting" || ServerView.status == "stopping";
+    private property <string> state-label: root.running ? @tr("Running") : ServerView.status == "starting" ? @tr("Starting…") : ServerView.status == "stopping" ? @tr("Stopping…") : @tr("Stopped");
+    private property <string> version-label: ServerView.version + (ServerView.loader == "" ? "" : (ServerView.version == "" ? "" : " · ") + ServerView.loader);
+    function request(kind: string) { ServerView.request-action(kind); root.confirm-open = ServerView.action-kind == kind; }
+    probe-confirm-dialog := TestProbe { value: root.confirm-open ? ServerView.action-kind : "closed"; }
+    probe-start-paints := TestProbe { value: "\{start-stop.fill.red},\{start-stop.fill.green},\{start-stop.fill.blue};\{start-stop.content-ink.red},\{start-stop.content-ink.green},\{start-stop.content-ink.blue}"; }
     VerticalLayout {
-        padding: 24px; spacing: 16px;
-        HorizontalLayout {
-            spacing: 12px;
-            back := ActionButton { label: @tr("Back to Servers"); min-width: 140px; enabled: !root.file-modal; clicked => { ServerView.back(); } }
-            Text { text: ServerView.name; color: Theme.fg; font-size: 24px; font-weight: 700; vertical-alignment: center; overflow: elide; }
-            Text { text: ServerView.status == "running" ? @tr("Running") : ServerView.status == "starting" ? @tr("Starting…") : ServerView.status == "stopping" ? @tr("Stopping…") : @tr("Stopped"); color: ServerView.status == "running" ? #a6e3a1 : Theme.fg-dim; vertical-alignment: center; }
-            Rectangle { horizontal-stretch: 1; }
-            start-stop := ActionButton {
-                label: ServerView.status == "stopped" ? @tr("Start") : @tr("Stop");
-                enabled: !root.file-modal && !LaunchModel.applying && !WorldsModel.busy && !ModsModel.busy && (ServerView.status == "stopped" || ServerView.status == "running");
-                clicked => { if ServerView.status == "stopped" { ServersModel.start(ServerView.server-id); } else { ServersModel.stop(ServerView.server-id); } }
+        padding-left: 20px; padding-right: 20px; padding-top: 24px; padding-bottom: 20px; spacing: 8px;
+        header := HorizontalLayout { min-height: 52px; max-height: 52px; vertical-stretch: 0; spacing: 12px;
+            Rectangle { width: 36px; height: 52px; horizontal-stretch: 0;
+                back := IconButton { x: 0px; y: 8px; height: 36px; label: @tr("Back to Servers"); icon: Icons.back; icon-size: 18px; variant: "outline"; hint-below: true; enabled: root.available; clicked => { ServerView.back(); } }
             }
-            restart := ActionButton { label: @tr("Restart"); enabled: !root.file-modal && !ModsModel.busy && ServerView.status == "running"; clicked => { root.confirm-restart = true; } }
+            identity := Rectangle { height: 52px; min-width: 0px; horizontal-stretch: 1;
+                HorizontalLayout { x: 0px; y: 0px; width: 100%; height: 26px; spacing: 8px;
+                    name := Text { text: ServerView.name; color: Theme.surface0.red + Theme.surface0.green + Theme.surface0.blue > 384 ? Theme.fg : #f1f5f9; font-size: 20px; font-weight: 700; vertical-alignment: center; overflow: elide; min-width: 0px; max-width: max(0px,identity.width - badge.width - 8px); horizontal-stretch: 0; accessible-label: ServerView.name;
+                        Tooltip { IconHint { text: ServerView.name; } }
+                    }
+                    badge := Rectangle { width: ServerView.core-label == "" ? 0px : badge-label.preferred-width + 30px; height: 26px; horizontal-stretch: 0;
+                        Rectangle { x: 0px; y: 3px; width: 100%; height: 20px; border-radius: 5px; background: Theme.surface2.mix(Theme.accent,0.88); border-width: 1px; border-color: Theme.accent.with-alpha(0.35);
+                            if ServerView.core-label != "" : badge-icon := UiIcon { x: 6px; y: 3px; width: 14px; height: 14px; source: Icons.core(ServerView.core); ink: badge-label.color; }
+                            badge-label := Text { x: 24px; y: 0px; width: max(0px,parent.width - 30px); height: 20px; text: ServerView.core-label; color: IconColors.accent-ink(Theme.surface2.mix(Theme.accent,0.88),Theme.accent); font-size: 12px; font-weight: 600; vertical-alignment: center; accessible-label: self.text; }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout { x: 0px; y: 30px; width: 100%; height: 18px; spacing: 8px;
+                    metadata := Text { text: root.version-label; color: Theme.fg-dim; font-size: 12px; min-width: 0px; max-width: max(0px,identity.width - status-text.preferred-width - 24px); horizontal-stretch: 0; overflow: elide; vertical-alignment: center; accessible-label: self.text; Tooltip { IconHint { text: root.version-label; } } }
+                    Rectangle { width: 8px; height: 18px; horizontal-stretch: 0; Rectangle { x: 0px; y: 5px; width: 8px; height: 8px; border-radius: 4px; background: root.running ? Theme.brand : root.transition ? Theme.accent : Theme.fg-dim; } }
+                    status-text := Text { text: root.state-label; color: Theme.fg-dim; font-size: 12px; vertical-alignment: center; horizontal-stretch: 0; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            Rectangle { width: actions.preferred-width; height: 52px; horizontal-stretch: 0;
+                actions := HorizontalLayout { x: 0px; y: 9px; height: 34px; spacing: 8px;
+                    start-stop := IconButton { label: root.transition ? (ServerView.status == "starting" ? @tr("Starting…") : @tr("Stopping…")) : root.running ? @tr("Stop") : @tr("Start"); display-label: self.label; icon: root.running || ServerView.status == "stopping" ? Icons.stop : Icons.play; icon-size: 14px; variant: root.running || root.transition ? "subtle" : "primary"; primary-color: Theme.accent; contrast-on-fill: true; enabled: root.action-available && (root.running || ServerView.status == "stopped"); clicked => { if ServerView.status == "stopped" { ServersModel.start(ServerView.server-id); } else if root.running { ServersModel.stop(ServerView.server-id); } } }
+                    restart := IconButton { label: @tr("Restart"); display-label: self.label; context: ServerView.name; icon: Icons.restart; icon-size: 14px; variant: "outline"; hint-below: true; hint-right: true; enabled: root.action-available && root.running; clicked => { root.request("restart"); } }
+                    kill := IconButton { label: @tr("Force kill"); display-label: self.label; context: ServerView.name + " · " + @tr("Force-kill the process (no clean shutdown)"); icon: Icons.kill; icon-size: 14px; variant: "subtle"; hint-below: true; hint-right: true; enabled: root.action-available && (root.running || root.transition); clicked => { root.request("kill"); } }
+                    delete := IconButton { label: @tr("Delete"); display-label: self.label; context: ServerView.name; icon: Icons.trash; icon-size: 14px; variant: "danger"; danger: true; hint-below: true; hint-right: true; enabled: root.action-available; clicked => { root.request("delete"); } }
+                }
+            }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            console-tab := ActionButton { label: @tr("Console"); enabled: !root.file-modal; accent: ServerView.active-tab == "console"; clicked => { ServerView.select-tab("console"); } }
-            logs-tab := ActionButton { label: @tr("Logs"); enabled: !root.file-modal; accent: ServerView.active-tab == "logs"; clicked => { ServerView.select-tab("logs"); } }
-            launch-tab := ActionButton { label: @tr("Launch"); enabled: !root.file-modal; accent: ServerView.active-tab == "launch"; clicked => { ServerView.select-tab("launch"); } }
-            files-tab := ActionButton { label: @tr("Files"); enabled: !root.file-modal; accent: ServerView.active-tab == "files"; clicked => { ServerView.select-tab("files"); } }
-            Rectangle { horizontal-stretch: 1; }
+        HorizontalLayout { alignment: center; min-height: 42px; max-height: 42px; vertical-stretch: 0;
+            navigation := Rectangle { min-width: segments.preferred-width; preferred-width: self.min-width; max-width: self.min-width; height: 42px; horizontal-stretch: 0; background: Theme.surface1; border-radius: 16px; border-width: 1px; border-color: Theme.edge; accessible-role: tab-list;
+                segments := HorizontalLayout { x: 0px; y: 0px; height: 42px; padding: 4px; spacing: 2px;
+                    console-tab := DashboardTab { label: @tr("Console"); icon: Icons.terminal; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "console"; clicked => { ServerView.select-tab("console"); } }
+                    launch-tab := DashboardTab { label: @tr("Launch"); icon: Icons.play; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "launch"; clicked => { ServerView.select-tab("launch"); } }
+                    logs-tab := DashboardTab { label: @tr("Logs"); icon: Icons.logs; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "logs"; clicked => { ServerView.select-tab("logs"); } }
+                    players-tab := DashboardTab { label: @tr("Players"); icon: Icons.users; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "players"; clicked => { ServerView.select-tab("players"); } }
+                    if !ServerView.is-proxy : config-tab := DashboardTab { label: @tr("Config"); icon: Icons.settings; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "config"; clicked => { ServerView.select-tab("config"); } }
+                    if ServerView.is-proxy : velocity-tab := DashboardTab { label: "Velocity"; icon: Icons.settings; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "velocity"; clicked => { ServerView.select-tab("velocity"); } }
+                    if ServerView.mods-available && !ServerView.is-proxy : mods-tab := DashboardTab { label: ServerView.uses-plugins ? @tr("Plugins") : @tr("Mods"); icon: Icons.package; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "mods"; clicked => { ServerView.select-tab("mods"); } }
+                    if !ServerView.is-proxy : worlds-tab := DashboardTab { label: @tr("Worlds"); icon: Icons.world; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "worlds"; clicked => { ServerView.select-tab("worlds"); } }
+                    if !ServerView.is-proxy : backups-tab := DashboardTab { label: @tr("Backups"); icon: Icons.archive; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "backups"; clicked => { ServerView.select-tab("backups"); } }
+                    files-tab := DashboardTab { label: @tr("Files"); icon: Icons.folder; enabled: root.navigation-enabled; dense: root.dense-navigation; selected: ServerView.active-tab == "files"; clicked => { ServerView.select-tab("files"); } }
+                }
+            }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            players-tab := ActionButton { label: @tr("Players"); enabled: !root.file-modal; accent: ServerView.active-tab == "players"; clicked => { ServerView.select-tab("players"); } }
-            if !ServerView.is-proxy : worlds-tab := ActionButton { label: @tr("Worlds"); enabled: !root.file-modal; accent: ServerView.active-tab == "worlds"; clicked => { ServerView.select-tab("worlds"); } }
-            if ServerView.mods-available && !ServerView.is-proxy : mods-tab := ActionButton { label: ServerView.uses-plugins ? @tr("Plugins") : @tr("Mods"); enabled: !root.file-modal; accent: ServerView.active-tab == "mods"; clicked => { ServerView.select-tab("mods"); } }
-            if !ServerView.is-proxy : config-tab := ActionButton { label: @tr("Config"); enabled: !root.file-modal; accent: ServerView.active-tab == "config"; clicked => { ServerView.select-tab("config"); } }
-            if ServerView.is-proxy : velocity-tab := ActionButton { label: "Velocity"; enabled: !root.file-modal; accent: ServerView.active-tab == "velocity"; clicked => { ServerView.select-tab("velocity"); } }
-            Rectangle { horizontal-stretch: 1; }
+        Divider { }
+        if ServerView.active-tab == "console" : Console { vertical-stretch: 1; enabled: root.available; }
+        if ServerView.active-tab == "logs" : LogsTab { enabled: root.available; vertical-stretch: 1; }
+        if ServerView.active-tab == "launch" : LaunchTab {
+            vertical-stretch: 1;
+            modal-blocked: root.launch-modal-blocked || CoreChangeModel.open;
+            modal-visible: root.launch-modal-visible != "";
+            can-view-command: root.can-view-command;
+            command-popup-dismissal: root.command-popup-dismissal;
+            command-dismissals: root.command-dismissals;
+            can-detect-java: root.can-detect-java;
+            java-dismissals: root.java-dismissals;
+            view-command-requested => { if root.can-view-command { root.open-launch-modal("command"); } }
+            detect-java-requested => { if root.can-detect-java { root.open-launch-modal("java"); } }
         }
-        if ServerView.active-tab == "console" : Console { vertical-stretch: 1; }
-        if ServerView.active-tab == "logs" : LogsTab { vertical-stretch: 1; }
-        if ServerView.active-tab == "launch" : LaunchTab { vertical-stretch: 1; }
-        if ServerView.active-tab == "files" : FilesTab { vertical-stretch: 1; }
-        if ServerView.active-tab == "worlds" : WorldsTab { vertical-stretch: 1; }
+        if ServerView.active-tab == "files" : FilesTab { vertical-stretch: 1; enabled: root.available; }
+        if !ServerView.is-proxy && (ServerView.active-tab == "worlds" || ServerView.active-tab == "backups") : WorldsTab { vertical-stretch: 1; backups-page: ServerView.active-tab == "backups"; dashboard-enabled: root.available; }
         if ServerView.active-tab == "mods" : ModsTab { vertical-stretch: 1; }
         if ServerView.active-tab == "players" : PlayersTab { vertical-stretch: 1; }
         if ServerView.active-tab == "config" && !ServerView.is-proxy : ConfigTab { vertical-stretch: 1; }
         if ServerView.active-tab == "velocity" && ServerView.is-proxy : VelocityTab { vertical-stretch: 1; }
     }
+    if CoreChangeModel.open : CoreChangeDialog { width: 100%; height: 100%; }
+    if root.launch-modal-visible == "command" : command-overlay := Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%; background: Theme.surface0.with-alpha(0.85);
+        TouchArea { scroll-event(event) => { return accept; } }
+        ModalFrame {
+            width: min(parent.width - 40px, 700px); height: min(parent.height - 24px, 380px);
+            focus-first => { close-command.focus(); } focus-last => { close-command.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Tab { close-command.focus(); return accept; }
+                let bottom = min(0px, command-scroll.visible-height - command-scroll.content-height);
+                if event.text == Key.Home { command-scroll.content-y = 0px; return accept; }
+                if event.text == Key.End { command-scroll.content-y = bottom; return accept; }
+                if event.text == Key.PageDown || event.text == Key.PageUp {
+                    command-scroll.content-y = clamp(command-scroll.content-y + (event.text == Key.PageUp ? 1 : -1) * command-scroll.visible-height, bottom, 0px);
+                    return accept;
+                }
+                reject
+            }
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                SectionTitle { text: @tr("Launch command (draft)"); }
+                command-scroll := ScrollView {
+                    vertical-stretch: 1; content-width: self.width;
+                    VerticalLayout {
+                        alignment: start; padding: 10px; padding-right: 22px;
+                        full-command := Text { text: LaunchModel.command; color: Theme.fg; font-family: CodeFont.family; font-size: 13px; wrap: char-wrap; accessible-role: text; accessible-label: self.text; }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    close-command := FileAction { label: @tr("Close"); icon: Icons.close; clicked => { root.dismiss-launch-modal(); } }
+                }
+            }
+        }
+    }
+    if root.launch-modal-visible == "java" : java-overlay := Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%; background: Theme.surface0.with-alpha(0.85);
+        property <[JavaInstallItem]> incoming-results: LaunchModel.java-installs;
+        property <[JavaInstallItem]> displayed-results;
+        property <bool> choose-has-focus;
+        init => { self.displayed-results = self.incoming-results; }
+        changed incoming-results => {
+            if root.launch-modal-visible == "java" {
+                // Replacing the repeater destroys its old FocusScopes. Check
+                // the outgoing Choose focus while the old rows still exist.
+                if self.choose-has-focus { close-java.focus(); }
+                self.displayed-results = self.incoming-results;
+            }
+        }
+        TouchArea { scroll-event(event) => { return accept; } }
+        ModalFrame {
+            width: min(parent.width - 40px, 700px); height: min(parent.height - 24px, 420px);
+            accessible-role: groupbox; accessible-label: @tr("Detect Java");
+            focus-first => { if discover-java.enabled { discover-java.focus(); } else { close-java.focus(); } }
+            focus-last => { close-java.focus(); }
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: @tr("Detect Java"); vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    discover-java := FileAction {
+                        label: LaunchModel.java-scanned ? @tr("Scan again") : @tr("Start scan");
+                        icon: Icons.refresh; primary: true; control-height: Desktop.control;
+                        enabled: root.launch-modal-visible == "java" && !LaunchModel.scanning;
+                        clicked => {
+                            if self.enabled {
+                                close-java.focus();
+                                LaunchModel.rescan-java();
+                            }
+                        }
+                    }
+                }
+                java-status := Hint {
+                    text: LaunchModel.scanning ? @tr("Scanning…")
+                        : java-overlay.displayed-results.length > 0 ? @tr("Choose a runtime for the next start.")
+                        : LaunchModel.java-scanned ? @tr("No Java runtimes found.") : @tr("Run a scan to detect installed Java runtimes.");
+                    accessible-role: text; accessible-label: self.text; accessible-live-region: polite;
+                }
+                java-results := ScrollView {
+                    vertical-stretch: 1; content-width: self.width;
+                    VerticalLayout {
+                        alignment: start; spacing: 4px; padding-right: 16px;
+                        for j in java-overlay.displayed-results : Rectangle {
+                            min-height: 52px; max-height: 52px; border-radius: 6px; background: Theme.surface2;
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 8px; spacing: 10px;
+                                VerticalLayout {
+                                    spacing: 0px;
+                                    java-description := Text {
+                                        text: @tr("Java {0}", j.major) + (j.vendor == "" ? "" : " · " + j.vendor) + (j.source == "" ? "" : " · " + j.source);
+                                        color: Theme.fg; font-size: 13px; font-weight: 600; min-width: 0px; overflow: elide; vertical-alignment: bottom;
+                                        accessible-role: text; accessible-label: self.text;
+                                        Tooltip { IconHint { text: java-description.text; } }
+                                    }
+                                    Text {
+                                        text: j.path; color: Theme.fg-dim; font-family: CodeFont.family; font-size: 12px; min-width: 0px; overflow: elide;
+                                        accessible-role: text; accessible-label: j.path;
+                                        Tooltip { IconHint { text: j.path; } }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center; horizontal-stretch: 0;
+                                    choose-java := FileAction {
+                                        enabled: root.launch-modal-visible == "java";
+                                        label: self.selected ? @tr("Selected") : @tr("Choose"); icon: Icons.terminal;
+                                        hint: @tr("Java {0}: {1}", j.major, j.path);
+                                        checkable: true; selected: LaunchModel.java-choice != "auto" && LaunchModel.java-path == j.path;
+                                        focus-state-changed(focused) => { java-overlay.choose-has-focus = focused; }
+                                        clicked => { if self.enabled && LaunchModel.choose-detected-java(j.path, root.modal-session-sequence) { root.dismiss-launch-modal(); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    close-java := FileAction { label: @tr("Close"); icon: Icons.close; clicked => { root.dismiss-launch-modal(); } }
+                }
+            }
+        }
+    }
     ConfirmDialog {
-        width: 100%; height: 100%; open <=> root.confirm-restart;
-        dlg-title: @tr("Restart server?"); message: @tr("Restart {0}? Connected players will be disconnected.", ServerView.name);
-        confirm-label: @tr("Restart");
-        confirmed => { ServersModel.restart(ServerView.server-id); }
+        width: 100%; height: 100%; open <=> root.confirm-open; with-icons: true;
+        dlg-title: ServerView.action-kind == "delete" ? @tr("Delete server") : ServerView.action-kind == "kill" ? @tr("Force kill server?") : @tr("Restart server?");
+        message: ServerView.action-kind == "delete" ? @tr("Delete {0} and all its files? Unsaved dashboard changes will be discarded only after deletion succeeds.",ServerView.action-name) : ServerView.action-kind == "kill" ? @tr("Force kill {0}? Unsaved world data may be lost. Use Stop for a clean shutdown.",ServerView.action-name) : @tr("Restart {0}? Connected players will be disconnected.",ServerView.action-name);
+        confirm-label: ServerView.action-kind == "delete" ? @tr("Delete") : ServerView.action-kind == "kill" ? @tr("Force kill") : @tr("Restart"); danger: ServerView.action-kind != "restart";
+        confirmed => { ServerView.confirm-action(); }
+        cancelled => { ServerView.cancel-action(); }
     }
     if FilesModel.dialog != "" : FileOperationDialog { width: 100%; height: 100%; }
     if EditorModel.open : EditorDialog { width: 100%; height: 100%; }
     if ImageViewerModel.open : ImageViewerDialog { width: 100%; height: 100%; }
-    if WorldsModel.backup-dialog : BackupsDialog { width: 100%; height: 100%; }
     if WorldsModel.mr-dialog : DatapackSearchDialog { width: 100%; height: 100%; }
     if WorldsModel.confirm-kind != "" : WorldConfirmDialog { width: 100%; height: 100%; }
+    if ServerBackupsModel.confirm-kind != "" : ServerBackupConfirm { width: 100%; height: 100%; }
     if ModsModel.delete-confirm : ModDeleteDialog { width: 100%; height: 100%; }
     if VelocityModel.add-dialog : VelocityAddDialog { width: 100%; height: 100%; }
     if ConfigModel.discard-open || VelocityModel.discard-open : Rectangle {
         width: 100%; height: 100%; background: #0009; TouchArea { }
-        Rectangle { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: 540px; height: 180px; background: Theme.surface1; border-radius: 10px;
+        ModalFrame { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: 540px; height: 180px;
+            focus-first => { cancel-discard.focus(); } focus-last => { discard.focus(); }
             VerticalLayout { padding: 20px; spacing: 16px;
                 Text { text: @tr("Discard unsaved changes?"); color: Theme.fg; font-size: 20px; wrap: word-wrap; }
                 HorizontalLayout { spacing: 12px;
-                    discard := ActionButton { label: @tr("Discard"); clicked => { if ConfigModel.discard-open { ConfigModel.confirm-discard(); } else { VelocityModel.confirm-discard(); } } }
-                    cancel-discard := ActionButton { label: @tr("Cancel"); clicked => { if ConfigModel.discard-open { ConfigModel.cancel-discard(); } else { VelocityModel.cancel-discard(); } } }
+                    cancel-discard := ActionButton { label: @tr("Cancel"); icon: ConfigModel.discard-open ? Icons.close : Icons.none; accent: true; clicked => { if ConfigModel.discard-open { ConfigModel.cancel-discard(); } else { VelocityModel.cancel-discard(); } } }
+                    discard := ActionButton { label: @tr("Discard"); icon: ConfigModel.discard-open ? Icons.undo : Icons.none; danger: true; clicked => { if ConfigModel.discard-open { ConfigModel.confirm-discard(); } else { VelocityModel.confirm-discard(); } } }
                 }
             }
         }

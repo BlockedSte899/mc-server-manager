@@ -95,6 +95,7 @@ pub fn config(root: &Path, target: &str) -> Result<Value, String> {
         }
     }
     if target == "windows" {
+        absolutize(root, &mut value["nsis"]["installerIcon"])?;
         absolutize(root, &mut value["nsis"]["template"])?;
         let languages = value["nsis"]["customLanguageFiles"]
             .as_object_mut()
@@ -130,9 +131,13 @@ fn absolutize(root: &Path, value: &mut Value) -> Result<(), String> {
 }
 
 pub fn generate(root: &Path, target: &str) -> Result<PathBuf, String> {
-    let value = config(root, target)?;
     let folder = root.join("target/package-config");
-    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    generate_in(root, target, &folder)
+}
+
+pub fn generate_in(root: &Path, target: &str, folder: &Path) -> Result<PathBuf, String> {
+    let value = config(root, target)?;
+    fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let path = folder.join(format!("{target}.json"));
     let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
     // Never overwrite a prior build's config; use a fresh build workspace.
@@ -183,7 +188,24 @@ pub fn collect(root: &Path, target: &str) -> Result<PathBuf, String> {
         if entry.metadata().map_err(|e| e.to_string())?.len() == 0 {
             return Err("Empty artifact".into());
         }
+        // Pinned Windows packager derives filenames from its main binary.
+        // Preserve that binary for the WiX upgrade family, rename only release
+        // assets. Arbitrary fixture/foreign names are not rewritten.
         let normalized = name.replace(' ', "-");
+        let normalized = normalized
+            .strip_prefix("mc-server-manager_")
+            .map(|suffix| format!("brassmc_{suffix}"))
+            .or_else(|| {
+                normalized
+                    .strip_prefix("mc-server-manager-")
+                    .map(|suffix| format!("brassmc-{suffix}"))
+            })
+            .or_else(|| {
+                normalized
+                    .strip_prefix("MC-Server-Manager_")
+                    .map(|suffix| format!("brassmc_{suffix}"))
+            })
+            .unwrap_or(normalized);
         let ext = ext.to_owned();
         files.push((path, normalized, ext));
     }
@@ -221,6 +243,9 @@ pub fn collect(root: &Path, target: &str) -> Result<PathBuf, String> {
             .find(|(_, _, ext)| ext == "AppImage")
             .ok_or("Missing AppImage")?
             .0;
+        copy_new(source, &output.join("brassmc_amd64.AppImage"))?;
+        copy_new(source, &output.join("zincmc_amd64.AppImage"))?;
+        // Explicit deprecated download alias, not the primary release name.
         copy_new(source, &output.join("mc-server-manager_amd64.AppImage"))?;
     }
     for name in ["LICENSE", "README.md"] {
@@ -257,6 +282,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         [cmd] if cmd == "packager-version" => println!("{PACKAGER_VERSION}"),
         [cmd, tag] if cmd == "tag" => validate_tag(&workspace_version(&root)?, tag)?,
         [cmd, target] if cmd == "config" => println!("{}", generate(&root, target)?.display()),
+        [cmd, target, folder] if cmd == "config" => println!("{}", generate_in(&root, target, Path::new(folder))?.display()),
         [cmd, target] if cmd == "collect" => println!("{}", collect(&root, target)?.display()),
         _ => return Err("Usage: cargo run --example package -- {version|packager-version|tag TAG|config PLATFORM|collect PLATFORM}".into()),
     }

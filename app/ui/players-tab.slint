@@ -1,72 +1,148 @@
-import { ScrollView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ServerView, ActionButton } from "widgets.slint";
+import { ServerView, ConfirmDialog, TestProbe } from "widgets.slint";
 import { PlayersModel, OnlinePlayer } from "players-model.slint";
 import { ThemedLineEdit } from "themed-widgets.slint";
-component PlayerList inherits Rectangle {
-    in property <string> heading;
-    in property <[string]> entries;
-    in property <string> action;
-    in property <bool> enabled;
-    min-height: 70px;
-    VerticalLayout { spacing: 6px;
-        Text { text: root.heading; color: Theme.fg; font-weight: 700; }
-        for name in root.entries : HorizontalLayout { spacing: 12px;
-            Text { text: name; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-label: name; }
-            remove := ActionButton { label: @tr("Remove") + " (" + root.heading + ") · " + name; display-label: @tr("Remove"); enabled: root.enabled; clicked => { PlayersModel.action(root.action,name); } }
-        }
+import { Notice } from "desktop.slint";
+import { DashboardTab } from "dashboard-navigation.slint";
+import { FileAction } from "file-controls.slint";
+import { ConsoleAction, LogActionHint } from "log-controls.slint";
+import { Icons, IconHint } from "icons.slint";
+
+// Same crisp head geometry everywhere. An address is NOT a player identity.
+component PlayerHead inherits Rectangle {
+    in property <OnlinePlayer> player;
+    width: 32px; height: 32px; horizontal-stretch: 0; vertical-stretch: 0;
+    accessible-role: none;
+    if !root.player.placeholder : avatar := Image { width: 32px; height: 32px; source: root.player.avatar; image-fit: contain; image-rendering: pixelated; }
+    if root.player.placeholder : Rectangle { width: 32px; height: 32px; background: Theme.surface3;
+        Rectangle { x: 4px; y: 4px; width: 24px; height: 24px; background: Theme.fg-dim.with-alpha(0.3); }
+        Rectangle { x: 4px; y: 4px; width: 24px; height: 8px; background: Theme.fg-dim.with-alpha(0.5); }
+        Rectangle { x: 8px; y: 16px; width: 4px; height: 4px; background: Theme.fg; }
+        Rectangle { x: 20px; y: 16px; width: 4px; height: 4px; background: Theme.fg; }
+        Rectangle { x: 12px; y: 24px; width: 8px; height: 4px; background: Theme.fg-dim; }
     }
 }
+component PlayerAction inherits FileAction { control-height: 34px; icon-size: 16px; corner-radius: 6px; icon-only: true; }
 component OnlinePlayerRow inherits Rectangle {
     in property <OnlinePlayer> player;
     in property <bool> is-proxy;
     in property <bool> actions-enabled;
-    height: 38px;
-    HorizontalLayout { spacing: 8px;
-        if !root.player.placeholder : avatar := Image { source: root.player.avatar; width: 32px; height: 32px; image-fit: contain; }
-        if root.player.placeholder : Text { text: "◇"; color: Theme.fg-dim; width: 32px; }
-        name := Text { text: root.player.name; font-size: 14px; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-label: root.player.name; }
-        if !root.is-proxy : kick := ActionButton { label: @tr("Kick") + " · " + root.player.name; display-label: @tr("Kick"); enabled: root.actions-enabled; clicked => { PlayersModel.action("kick",root.player.name); } }
-        if !root.is-proxy : ban := ActionButton { label: @tr("Ban") + " · " + root.player.name; display-label: @tr("Ban"); enabled: root.actions-enabled; clicked => { PlayersModel.action("ban",root.player.name); } }
-        if !root.is-proxy : op := ActionButton { label: "Op · " + root.player.name; display-label: "Op"; enabled: root.actions-enabled; clicked => { PlayersModel.action("op",root.player.name); } }
+    in property <bool> recovery-enabled;
+    in property <string> page: "online";
+    callback request(string,string,string);
+    height: 48px; vertical-stretch: 0;
+    HorizontalLayout { padding-top: 8px; padding-bottom: 8px; spacing: 10px;
+        PlayerHead { player: root.player; }
+        VerticalLayout { spacing: 1px;
+            name := Text { text: root.player.name; font-size: 14px; font-weight: 600; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-label: root.player.name; Tooltip { IconHint { text: root.player.name; } } }
+            if root.page == "ips" : Text { text: @tr("Owner unknown — address only"); font-size: 12px; color: Theme.fg-dim; overflow: elide; }
+        }
+        if !root.is-proxy && root.page == "online" : kick := PlayerAction { label: @tr("Kick") + " · " + root.player.name; icon: Icons.back; danger: true; enabled: root.actions-enabled; clicked => { root.request("kick",root.player.name,@tr("Kick")); } }
+        if !root.is-proxy && root.page == "online" : ban := PlayerAction { label: @tr("Ban") + " · " + root.player.name; icon: Icons.kill; danger: true; enabled: root.actions-enabled; clicked => { root.request("ban",root.player.name,@tr("Ban")); } }
+        if !root.is-proxy && root.page == "online" : op := PlayerAction { label: @tr("Make operator") + " · " + root.player.name; icon: Icons.up; enabled: root.actions-enabled; clicked => { PlayersModel.action("op",root.player.name); } }
+        if !root.is-proxy && root.page != "online" : remove := PlayerAction {
+            label: (root.page == "ops" ? @tr("Remove operator") : root.page == "whitelist" ? @tr("Remove from whitelist") : @tr("Unban")) + " · " + root.player.name;
+            icon: root.page == "ops" || root.page == "whitelist" ? Icons.trash : Icons.undo;
+            danger: root.page == "ops" || root.page == "whitelist";
+            enabled: root.actions-enabled || (root.page == "ips" && root.recovery-enabled);
+            clicked => { root.request(root.page == "ops" ? "deop" : root.page == "whitelist" ? "whitelist-remove" : root.page == "ips" ? (root.recovery-enabled ? "recover-ip" : "pardon-ip") : "pardon",root.player.name,self.label); }
+        }
     }
+    Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: Theme.edge.with-alpha(0.5); }
 }
 export component PlayersTab inherits Rectangle {
     private property <bool> actions-enabled: PlayersModel.ready && !PlayersModel.busy && ServerView.status == "running";
-    VerticalLayout { spacing: 10px;
-        HorizontalLayout { spacing: 10px;
-            refresh := ActionButton { label: @tr("Refresh"); enabled: !PlayersModel.loading && !PlayersModel.busy; clicked => { PlayersModel.refresh(); } }
-            Text { text: @tr("Online: {0} / {1}",PlayersModel.online.length,PlayersModel.max-online); color: Theme.fg; vertical-alignment: center; }
-        }
-        if ServerView.status != "running" : Text { text: @tr("Server is stopped. Disk lists only; actions require a running server."); color: Theme.fg-dim; wrap: word-wrap; }
-        if PlayersModel.error != "" : Text { text: PlayersModel.error; color: #f38ba8; wrap: word-wrap; max-height: 60px; overflow: elide; }
-        ScrollView { content-width: self.width; vertical-stretch: 1;
-            VerticalLayout { spacing: 14px; padding-right: 16px;
-                for player in PlayersModel.online : OnlinePlayerRow { player: player; is-proxy: PlayersModel.is-proxy; actions-enabled: root.actions-enabled; }
-                if PlayersModel.is-proxy : HorizontalLayout { spacing: 8px;
-                    command := ThemedLineEdit { text <=> PlayersModel.command; placeholder-text: @tr("Proxy console command"); edited(v) => { PlayersModel.input-edited("command",v); } accepted => { PlayersModel.send-command(); } }
-                    send := ActionButton { label: @tr("Send"); enabled: root.actions-enabled && PlayersModel.can-send; clicked => { PlayersModel.send-command(); } }
+    private property <bool> recovery-enabled: PlayersModel.ready && !PlayersModel.busy && !PlayersModel.is-proxy && ServerView.status == "stopped";
+    private property <string> page: PlayersModel.active-page;
+    private property <bool> confirm-open;
+    private property <string> pending-kind;
+    private property <string> pending-target;
+    private property <string> pending-label;
+    private property <string> scope-key: PlayersModel.server-id + ":" + root.page;
+    changed scope-key => { root.confirm-open = false; root.pending-kind = ""; root.pending-target = ""; }
+    function request(kind: string, target: string, label: string) {
+        if root.actions-enabled || (kind == "recover-ip" && root.recovery-enabled) { root.pending-kind = kind; root.pending-target = target; root.pending-label = label; root.confirm-open = true; }
+    }
+    VerticalLayout { spacing: 8px;
+        toolbar := HorizontalLayout { spacing: 8px; min-height: 42px; max-height: 42px; vertical-stretch: 0;
+            Rectangle { min-width: 34px; horizontal-stretch: 1; }
+            navigation := Rectangle { min-width: segments.preferred-width; preferred-width: self.min-width; max-width: self.min-width; height: 42px; horizontal-stretch: 0; background: Theme.surface1; border-radius: 16px; border-width: 1px; border-color: Theme.edge; accessible-role: tab-list;
+                segments := HorizontalLayout { x: 0px; y: 0px; height: 42px; padding: 4px; spacing: 2px;
+                    online-tab := DashboardTab { label: @tr("Online"); icon: Icons.users; selected: root.page == "online"; enabled: !root.confirm-open; clicked => { PlayersModel.select-page("online"); } }
+                    ops-tab := DashboardTab { label: @tr("Operators"); icon: Icons.up; selected: root.page == "ops"; enabled: !root.confirm-open && !PlayersModel.is-proxy; clicked => { PlayersModel.select-page("ops"); } }
+                    whitelist-tab := DashboardTab { label: @tr("Whitelist"); icon: Icons.list; selected: root.page == "whitelist"; enabled: !root.confirm-open && !PlayersModel.is-proxy; clicked => { PlayersModel.select-page("whitelist"); } }
+                    banned-tab := DashboardTab { label: @tr("Banned players"); icon: Icons.kill; selected: root.page == "banned"; enabled: !root.confirm-open && !PlayersModel.is-proxy; clicked => { PlayersModel.select-page("banned"); } }
+                    ips-tab := DashboardTab { label: @tr("Banned IPs"); icon: Icons.world; selected: root.page == "ips"; enabled: !root.confirm-open && !PlayersModel.is-proxy; clicked => { PlayersModel.select-page("ips"); } }
                 }
-                if !PlayersModel.is-proxy : VerticalLayout { spacing: 12px;
-                    Text { text: PlayersModel.whitelist-enabled ? @tr("Whitelist enabled") : @tr("Whitelist disabled"); color: Theme.fg-dim; }
-                    HorizontalLayout { spacing: 8px;
-                        whitelist-name := ThemedLineEdit { text <=> PlayersModel.whitelist-name; placeholder-text: @tr("Whitelist player"); edited(v) => { PlayersModel.input-edited("whitelist",v); } }
-                        whitelist-add := ActionButton { label: @tr("Add to whitelist"); min-width: 200px; enabled: root.actions-enabled && PlayersModel.whitelist-name != ""; clicked => { PlayersModel.action("whitelist-add",PlayersModel.whitelist-name); } }
-                    }
-                    PlayerList { heading: @tr("Whitelist"); entries: PlayersModel.whitelist; action: "whitelist-remove"; enabled: root.actions-enabled; }
-                    HorizontalLayout { spacing: 8px;
-                        op-name := ThemedLineEdit { text <=> PlayersModel.op-name; placeholder-text: @tr("Operator player"); edited(v) => { PlayersModel.input-edited("op",v); } }
-                        op-add := ActionButton { label: @tr("Make operator"); enabled: root.actions-enabled && PlayersModel.op-name != ""; clicked => { PlayersModel.action("op",PlayersModel.op-name); } }
-                    }
-                    PlayerList { heading: @tr("Operators"); entries: PlayersModel.ops; action: "deop"; enabled: root.actions-enabled; }
-                    HorizontalLayout { spacing: 8px;
-                        ban-target := ThemedLineEdit { text <=> PlayersModel.ban-target; placeholder-text: @tr("Player name or IP"); edited(v) => { PlayersModel.input-edited("ban",v); } }
-                        ban := ActionButton { label: @tr("Ban"); enabled: root.actions-enabled && PlayersModel.ban-target != ""; clicked => { PlayersModel.action("ban-target",PlayersModel.ban-target); } }
-                    }
-                    PlayerList { heading: @tr("Banned players"); entries: PlayersModel.banned; action: "pardon"; enabled: root.actions-enabled; }
-                    PlayerList { heading: @tr("Banned IP addresses"); entries: PlayersModel.banned-ips; action: "pardon-ip"; enabled: root.actions-enabled; }
+            }
+            Rectangle { min-width: 34px; horizontal-stretch: 1;
+                HorizontalLayout { alignment: end;
+                    refresh := ConsoleAction { label: PlayersModel.refreshing || PlayersModel.loading ? @tr("Refreshing players") : @tr("Refresh players"); icon: Icons.refresh; selected: PlayersModel.refreshing || PlayersModel.loading; enabled: !root.confirm-open && !PlayersModel.loading && !PlayersModel.refreshing && !PlayersModel.busy; clicked => { PlayersModel.refresh(); } }
                 }
             }
         }
+        context := HorizontalLayout { min-height: 22px; max-height: 22px; vertical-stretch: 0; spacing: 8px;
+            Text { text: root.page == "online" ? @tr("Online: {0} / {1}",PlayersModel.online.length,PlayersModel.max-online) : root.page == "ops" ? @tr("Operators") : root.page == "whitelist" ? @tr("Whitelist") : root.page == "banned" ? @tr("Banned players") : @tr("Banned IPs"); color: Theme.fg; font-size: 13px; font-weight: 600; horizontal-stretch: 0; vertical-alignment: center; }
+            if root.page != "online" : Text { text: "· " + PlayersModel.entry-count; color: Theme.fg-dim; font-size: 12px; horizontal-stretch: 0; vertical-alignment: center; }
+            if root.page == "whitelist" : Text { text: PlayersModel.whitelist-enabled ? @tr("Whitelist enabled") : @tr("Whitelist disabled"); color: Theme.fg-dim; font-size: 12px; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if PlayersModel.error != "" : Notice { text: PlayersModel.error; }
+        if root.page != "online" && !PlayersModel.is-proxy : HorizontalLayout { spacing: 8px; min-height: 34px; max-height: 34px; vertical-stretch: 0;
+            if root.page == "whitelist" : whitelist-name := ThemedLineEdit { text <=> PlayersModel.whitelist-name; placeholder-text: @tr("Player name"); enabled: root.actions-enabled && !root.confirm-open; edited(v) => { PlayersModel.input-edited("whitelist",v); } }
+            if root.page == "ops" : op-name := ThemedLineEdit { text <=> PlayersModel.op-name; placeholder-text: @tr("Player name"); enabled: root.actions-enabled && !root.confirm-open; edited(v) => { PlayersModel.input-edited("op",v); } }
+            if root.page == "banned" : ban-target := ThemedLineEdit { text <=> PlayersModel.ban-target; placeholder-text: @tr("Player name"); enabled: root.actions-enabled && !root.confirm-open; edited(v) => { PlayersModel.input-edited("ban",v); } }
+            if root.page == "ips" : ip-target := ThemedLineEdit { text <=> PlayersModel.ip-target; placeholder-text: @tr("IPv4 or IPv6 address"); enabled: root.actions-enabled && !root.confirm-open; edited(v) => { PlayersModel.input-edited("ip",v); } }
+            add := FileAction { label: root.page == "ops" ? @tr("Make operator") : root.page == "whitelist" ? @tr("Add to whitelist") : @tr("Ban"); icon: Icons.plus; control-height: 34px; primary: true; enabled: root.actions-enabled && !root.confirm-open && (root.page == "ops" ? PlayersModel.op-name != "" : root.page == "whitelist" ? PlayersModel.whitelist-name != "" : root.page == "ips" ? PlayersModel.ip-target != "" : PlayersModel.ban-target != ""); clicked => {
+                if root.page == "ops" { PlayersModel.action("op",PlayersModel.op-name); }
+                else if root.page == "whitelist" { PlayersModel.action("whitelist-add",PlayersModel.whitelist-name); }
+                else { root.request(root.page == "ips" ? "ban-ip" : "ban",root.page == "ips" ? PlayersModel.ip-target : PlayersModel.ban-target,@tr("Ban")); }
+            } }
+            from-players := PlayerAction { label: root.page == "ips" ? @tr("Ban IP of online player") : @tr("Choose from players"); icon: Icons.users; selected: PlayersModel.picker-open; enabled: root.actions-enabled && !root.confirm-open; clicked => { PlayersModel.toggle-picker(); } }
+        }
+        if PlayersModel.picker-open && root.page != "online" : picker := Rectangle { min-height: 144px; max-height: 144px; vertical-stretch: 0; background: Theme.surface1; border-radius: 6px; border-width: 1px; border-color: Theme.edge;
+            keys := FocusScope { width: 100%; height: 100%;
+              key-pressed(event) => { if event.text == Key.Escape { PlayersModel.toggle-picker(); return accept; } reject }
+              VerticalLayout { padding: 8px; spacing: 4px;
+                HorizontalLayout { spacing: 8px; min-height: 28px; max-height: 28px;
+                    picker-search := ThemedLineEdit { text <=> PlayersModel.picker-query; placeholder-text: root.page == "ips" ? @tr("Search online players") : @tr("Search known players"); enabled: root.actions-enabled && !root.confirm-open; edited(v) => { PlayersModel.search-players(v); } }
+                    picker-close := FileAction { label: @tr("Close player picker"); icon: Icons.close; icon-only: true; clicked => { PlayersModel.toggle-picker(); } }
+                }
+                picker-list := ListView { vertical-stretch: 1; for player in PlayersModel.picker-rows : Rectangle { height: 40px;
+                    HorizontalLayout { spacing: 8px; padding-top: 4px; padding-bottom: 4px;
+                        PlayerHead { player: player; }
+                        Text { text: player.name; font-size: 13px; color: Theme.fg; vertical-alignment: center; overflow: elide; }
+                        choose := FileAction { label: @tr("Choose") + " · " + player.name; icon: Icons.plus; icon-only: true; enabled: root.actions-enabled && !root.confirm-open; clicked => { if root.page == "ips" { root.request("ban-ip-player",player.name,@tr("Ban IP of online player")); } else { PlayersModel.choose-player(player.name); } } }
+                    }
+                } }
+                HorizontalLayout { min-height: 28px; max-height: 28px; spacing: 8px;
+                    Text { text: PlayersModel.picker-count == 0 ? @tr("No matching players") : @tr("Page {0} / {1}",PlayersModel.picker-index + 1,PlayersModel.picker-pages); color: Theme.fg-dim; font-size: 12px; vertical-alignment: center; }
+                    FileAction { label: @tr("Previous players"); icon: Icons.back; icon-only: true; enabled: PlayersModel.picker-index > 0; clicked => { PlayersModel.navigate-picker(-1); } }
+                    FileAction { label: @tr("Next players"); icon: Icons.chevron-right; icon-only: true; enabled: PlayersModel.picker-index + 1 < PlayersModel.picker-pages; clicked => { PlayersModel.navigate-picker(1); } }
+                }
+              }
+            }
+        }
+        body := Rectangle { vertical-stretch: 1; min-height: 0px;
+            rows := ListView { width: 100%; height: 100%;
+                for player in (root.page == "online" ? PlayersModel.online : PlayersModel.page-rows) : OnlinePlayerRow { player: player; page: root.page; is-proxy: PlayersModel.is-proxy; actions-enabled: root.actions-enabled && !root.confirm-open; recovery-enabled: root.recovery-enabled && !root.confirm-open; request(kind,target,label) => { root.request(kind,target,label); } }
+            }
+            if (root.page == "online" ? PlayersModel.online.length : PlayersModel.entry-count) == 0 : Text { y: 12px; width: 100%; text: PlayersModel.loading ? @tr("Waiting for the first snapshot") : PlayersModel.error != "" ? @tr("Refresh to retry") : root.page == "online" ? @tr("No players online") : @tr("This list is empty"); color: Theme.fg-dim; font-size: 13px; wrap: word-wrap; }
+        }
+        if root.page != "online" : HorizontalLayout { min-height: 28px; max-height: 28px; spacing: 8px; vertical-stretch: 0;
+            Text { text: @tr("Page {0} / {1}",PlayersModel.page-index + 1,PlayersModel.page-count); color: Theme.fg-dim; font-size: 12px; vertical-alignment: center; }
+            previous := FileAction { label: @tr("Previous page"); icon: Icons.back; icon-only: true; enabled: !root.confirm-open && PlayersModel.page-index > 0; clicked => { PlayersModel.navigate(-1); } }
+            next := FileAction { label: @tr("Next page"); icon: Icons.chevron-right; icon-only: true; enabled: !root.confirm-open && PlayersModel.page-index + 1 < PlayersModel.page-count; clicked => { PlayersModel.navigate(1); } }
+        }
+        if PlayersModel.is-proxy : HorizontalLayout { spacing: 8px; min-height: 34px; max-height: 34px; vertical-stretch: 0;
+            command := ThemedLineEdit { text <=> PlayersModel.command; placeholder-text: @tr("Proxy console command"); edited(v) => { PlayersModel.input-edited("command",v); } accepted => { PlayersModel.send-command(); } }
+            send := FileAction { label: @tr("Send"); icon: Icons.send; control-height: 34px; enabled: root.actions-enabled && PlayersModel.can-send; clicked => { PlayersModel.send-command(); } }
+        }
     }
+    if refresh.hint-active : LogActionHint { text: refresh.hint-text; available-width: root.width; available-height: root.height; anchor-x: refresh.absolute-position.x - root.absolute-position.x; anchor-y: toolbar.height; }
+    confirm := ConfirmDialog { width: 100%; height: 100%; open <=> root.confirm-open; with-icons: true; danger: true; dlg-title: root.pending-label; message: root.pending-kind == "recover-ip" ? @tr("Remove the stored IP ban for {0} while stopped? Takes effect on next start; the server will not be started automatically.",root.pending-target) : @tr("Apply this action to {0}?",root.pending-target); confirm-label: @tr("Confirm"); confirmed => { if root.actions-enabled || (root.pending-kind == "recover-ip" && root.recovery-enabled) { PlayersModel.action(root.pending-kind,root.pending-target); } root.pending-kind = ""; root.pending-target = ""; } cancelled => { root.pending-kind = ""; root.pending-target = ""; } }
+    page-probe := TestProbe { value: PlayersModel.active-page; }
+    page-count-probe := TestProbe { value: "\{PlayersModel.page-index};\{PlayersModel.page-count};\{PlayersModel.entry-count}"; }
+    picker-count-probe := TestProbe { value: (PlayersModel.picker-open ? "true" : "false") + ";\{PlayersModel.picker-index};\{PlayersModel.picker-pages};\{PlayersModel.picker-count}"; }
 }

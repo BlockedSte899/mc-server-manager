@@ -24,11 +24,16 @@ export global LaunchModel {
     in-out property <bool> resolving;
     in-out property <bool> scanning;
     in-out property <bool> picking;
+    // Controller-owned admission token; independent of the lifetime of picking.
+    in-out property <int> java-pick-sequence;
+    in-out property <int> session-sequence;
+    in-out property <bool> java-scanned;
     in-out property <[JavaInstallItem]> java-installs;
     in-out property <string> current-version;
     in-out property <string> current-loader;
     in-out property <bool> needs-loader;
     in-out property <bool> version-open;
+    in-out property <bool> custom-version-open;
     in-out property <bool> confirm-open;
     in-out property <bool> versions-loading;
     in-out property <bool> loaders-loading;
@@ -49,6 +54,7 @@ export global LaunchModel {
     callback remove-rule(int);
     callback rescan-java();
     callback select-java(string);
+    callback choose-detected-java(string, int) -> bool;
     callback pick-java();
     callback open-versions();
     callback select-version(string);

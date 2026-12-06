@@ -836,6 +836,25 @@ pub fn read_image(root: &Path, rel: &str) -> Result<DecodedImage, String> {
     let bytes = bounded_read(&source(root, rel)?, MAX_IMAGE_BYTES)?;
     decode_image(&bytes, rel)
 }
+/// Passive local preview: identical sandbox/decoder limits to the full viewer,
+/// then a bounded RGBA downscale. Call off UI; never resolves remote resources.
+pub fn read_thumbnail(root: &Path, rel: &str) -> Result<DecodedImage, String> {
+    let decoded = read_image(root, rel)?;
+    let image = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
+        .ok_or("Invalid decoded image")?;
+    let small = if image.width() > 96 || image.height() > 96 {
+        image::DynamicImage::ImageRgba8(image)
+            .thumbnail(96, 96)
+            .into_rgba8()
+    } else {
+        image
+    };
+    Ok(DecodedImage {
+        width: small.width(),
+        height: small.height(),
+        rgba: small.into_raw(),
+    })
+}
 pub fn decode_image(bytes: &[u8], name: &str) -> Result<DecodedImage, String> {
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err("File exceeds preview size limit".into());

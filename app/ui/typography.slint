@@ -1,0 +1,18 @@
+import "fonts/DejaVuSansMono.ttf";
+import "fonts/Monocraft.ttf";
+import "fonts/Monocraft-Bold.ttf";
+// Runtime tokens are initialized once by the Rust allowlisted startup adapter.
+export global Typography {
+    in-out property <bool> initialized;
+    in-out property <string> ui-id: "system";
+    in-out property <string> code-id: "dejavu";
+    in-out property <string> ui-family;
+    in-out property <string> code-family: "DejaVu Sans Mono";
+    // The unmodified Monocraft release has97 units of leading per1080 UPEM.
+    out property <float> code-leading: self.code-id == "monocraft" ? 97.0 / 1080.0 : 0;
+    public pure function preview-family(id: string) -> string {
+        // An explicit unresolved sans-serif request uses the backend's platform
+        // fallback chain, rather than inheriting a running Monocraft UI Window.
+        return id == "monocraft" ? "Monocraft" : id == "dejavu" ? "DejaVu Sans Mono" : "sans-serif";
+    }
+}

@@ -122,6 +122,20 @@ fn key(app: &AppWindow, text: impl Into<slint::SharedString>) {
     app.window()
         .dispatch_event(WindowEvent::KeyReleased { text });
 }
+fn backtab(app: &AppWindow) {
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    key(app, Key::Tab);
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+}
+fn detect_open(app: &AppWindow) -> bool {
+    ElementHandle::find_by_element_id(app, "ServerScreen::java-overlay")
+        .next()
+        .is_some()
+}
 fn keyboard_edit(app: &AppWindow, id: &str, text: &str) {
     click(app, id);
     app.window().dispatch_event(WindowEvent::KeyPressed {
@@ -201,16 +215,38 @@ pub(crate) async fn checks() {
     let core = Arc::new(CoreState::new(settings.clone()));
     let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
     let scan = Arc::new(tokio::sync::Semaphore::new(0));
+    let scan_calls = Arc::new(AtomicUsize::new(0));
+    let scan_completions = Arc::new(AtomicUsize::new(0));
     let picker = Arc::new(tokio::sync::Semaphore::new(0));
+    let picker_calls = Arc::new(AtomicUsize::new(0));
     let discover: Arc<dyn Fn() -> Job<Vec<JavaInstall>> + Send + Sync> = Arc::new({
         let java = java.clone();
         let scan = scan.clone();
+        let scan_calls = scan_calls.clone();
+        let scan_completions = scan_completions.clone();
         move || {
             let java = java.clone();
             let scan = scan.clone();
+            let scan_completions = scan_completions.clone();
+            let call = scan_calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 scan.acquire().await.unwrap().forget();
-                java::detect_candidates(vec![(java, "Fixture".into())]).await
+                let rows = match call {
+                    0 => java::detect_candidates(vec![(java, "Fixture".into())]).await,
+                    2 => Vec::new(),
+                    _ => vec![JavaInstall {
+                        major: 21,
+                        path: if matches!(call, 1 | 3) {
+                            "/synthetic-only/other/bin/java".into()
+                        } else {
+                            java.to_string_lossy().into_owned()
+                        },
+                        vendor: "Fixture".into(),
+                        source: "Fixture".into(),
+                    }],
+                };
+                scan_completions.fetch_add(1, Ordering::SeqCst);
+                rows
             })
         }
     });
@@ -253,13 +289,16 @@ pub(crate) async fn checks() {
         }),
         pick_file: Arc::new({
             let picker = picker.clone();
+            let calls = picker_calls.clone();
             let java = java.to_string_lossy().into_owned();
             move |_| {
                 let picker = picker.clone();
-                let java = java.clone();
+                // First pick cancels without a path; the stale-result case
+                // below still receives the fake executable path.
+                let path = (calls.fetch_add(1, Ordering::SeqCst) != 0).then(|| java.clone());
                 Box::pin(async move {
                     picker.acquire().await.unwrap().forget();
-                    Some(java)
+                    path
                 })
             }
         }),
@@ -296,13 +335,52 @@ pub(crate) async fn checks() {
         !app.get_launch_resolving() && !app.get_launch_command().is_empty()
     })
     .await;
+    let m = app.global::<LaunchModel>();
+    let pick_before = m.get_java_pick_sequence();
+    let viewer_is_open = || {
+        ElementHandle::find_by_element_id(&app, "ServerScreen::command-overlay")
+            .next()
+            .is_some()
+    };
+    element(&app, "LaunchTab::view-command").invoke_accessible_default_action();
+    slint::platform::update_timers_and_animations();
+    assert!(viewer_is_open());
+    // Drive the real controller callback directly (the viewer blocks the
+    // underlying button). The injected picker waits on a semaphore, not IO.
+    m.invoke_pick_java();
+    let admitted = pick_before.wrapping_add(1);
+    assert_eq!(m.get_java_pick_sequence(), admitted);
+    assert!(m.get_picking());
+    m.invoke_pick_java();
+    assert_eq!(m.get_java_pick_sequence(), admitted, "duplicate rejected");
+    assert!(!viewer_is_open());
+    picker.add_permits(1);
+    until("cancelled fake picker", || !m.get_picking()).await;
+    assert_eq!(picker_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        m.get_java_pick_sequence(),
+        admitted,
+        "completion is not admission"
+    );
+    assert!(
+        !viewer_is_open(),
+        "picker completion must not reopen viewer"
+    );
+    element(&app, "LaunchTab::view-command").invoke_accessible_default_action();
+    slint::platform::update_timers_and_animations();
+    assert!(
+        viewer_is_open(),
+        "a fresh request can open after completion"
+    );
+    key(&app, Key::Escape);
+    assert!(!viewer_is_open());
+
     // Hold the real baseline read, not a timer. A focused Alpha field must
     // not accept keys or callback edits while Beta's snapshot is pending.
     let beta_dir = settings.server_folder("beta");
     let mut beta = manager::find_server(&settings, "beta").unwrap();
     beta.max_ram = 4096;
     manager::save_meta(&beta_dir, &beta).unwrap();
-    let m = app.global::<LaunchModel>();
     keyboard_edit(&app, "LaunchTab::min-ram", "512");
     let baseline_gate = core.settings.lock().await;
     m.invoke_open("beta".into());
@@ -321,6 +399,12 @@ pub(crate) async fn checks() {
     m.invoke_select_java("/must-not-be-used".into());
     m.invoke_add_rule();
     m.invoke_save();
+    m.invoke_pick_java();
+    assert_eq!(
+        m.get_java_pick_sequence(),
+        admitted,
+        "close/open and a pick without a baseline do not change the token"
+    );
     assert!(
         !m.get_dirty(),
         "loading callbacks cannot bump draft revision"
@@ -435,13 +519,112 @@ pub(crate) async fn checks() {
     assert!(app.get_launch_preview_error().is_empty());
     assert_eq!(app.get_launch_resolved_path(), java.to_string_lossy());
     // A late real scanner result cannot change the currently edited choice.
+    let persisted = fs::read(settings.server_folder("alpha").join("server.json")).unwrap();
     click(&app, "LaunchTab::rescan-java");
+    turn().await;
+    assert!(!app.get_launch_scanning());
+    assert_eq!(scan_calls.load(Ordering::SeqCst), 0);
+    assert!(
+        ElementHandle::find_by_element_id(&app, "ServerScreen::java-overlay")
+            .next()
+            .is_some()
+    );
+    click(&app, "ServerScreen::discover-java");
+    until("explicit discovery began", || {
+        scan_calls.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    click(&app, "ServerScreen::close-java");
     click(&app, "LaunchTab::java-auto");
     scan.add_permits(1);
     until("scan", || !app.get_launch_scanning()).await;
     assert_eq!(app.get_launch_java_count(), 1);
     assert_eq!(app.get_launch_java_choice(), "auto");
+
+    click(&app, "LaunchTab::rescan-java");
+    turn().await;
+    // Close receives focus when Scan again is activated. Shift+Tab focuses
+    // the old Choose, still enabled until the deferred reply arrives.
+    // Exercise both a disjoint result and the complete removal of all rows.
+    for (remaining, expected_path) in [(1, Some("/synthetic-only/other/bin/java")), (0, None)] {
+        key(&app, Key::Return);
+        assert!(m.get_scanning(), "Scan again should have initial focus");
+        assert_eq!(app.get_launch_java_count(), 1, "retain the pending list");
+        assert_eq!(
+            element(&app, "ServerScreen::choose-java").accessible_enabled(),
+            Some(true)
+        );
+        assert_eq!(
+            element(&app, "LaunchTab::java-auto").accessible_enabled(),
+            Some(false)
+        );
+        backtab(&app);
+        if remaining == 0 {
+            // The same row owns logical focus while the host window is inactive.
+            app.window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        }
+        scan.add_permits(1);
+        until("replace focused Java result", || !m.get_scanning()).await;
+        turn().await;
+        if remaining == 0 {
+            app.window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        }
+        assert_eq!(app.get_launch_java_count(), remaining);
+        assert_eq!(
+            m.get_java_installs()
+                .row_data(0)
+                .as_ref()
+                .map(|r| r.path.as_str()),
+            expected_path
+        );
+        key(&app, Key::Escape);
+        assert!(
+            !detect_open(&app),
+            "first Escape must dismiss Detect after replacement"
+        );
+        assert_eq!(m.get_java_choice(), "auto", "Escape never selected Java");
+        key(&app, Key::Return);
+        turn().await;
+        assert!(detect_open(&app), "Detect opener must regain focus");
+    }
+
+    // Programmatic scan admission does not move focus off Discover. Its
+    // subsequent activation proves the result did not steal stable focus.
+    m.invoke_rescan_java();
+    turn().await;
+    scan.add_permits(1);
+    until("publish results from stable focus", || !m.get_scanning()).await;
+    turn().await;
+    key(&app, Key::Return);
+    assert!(m.get_scanning(), "result stole focus from Discover");
+    key(&app, Key::Escape);
+    assert!(!detect_open(&app));
+    click(&app, "LaunchTab::min-ram");
+    key(&app, Key::Home);
+    let before = m.get_min_ram();
+    scan.add_permits(1);
+    until("publish with Detect closed", || !m.get_scanning()).await;
+    turn().await;
+    assert!(!detect_open(&app), "scan completion must not reopen Detect");
+    key(&app, "1");
+    assert_eq!(m.get_min_ram(), format!("1{before}").as_str());
+    set(&app, "LaunchTab::min-ram", &before);
+
+    click(&app, "LaunchTab::rescan-java");
+    click(&app, "ServerScreen::choose-java");
+    assert_eq!(app.get_launch_java_choice(), "manual");
+    assert_eq!(m.get_java_path(), java.to_string_lossy());
+    assert!(app.get_launch_dirty());
+    assert_eq!(
+        fs::read(settings.server_folder("alpha").join("server.json")).unwrap(),
+        persisted
+    );
+    until("selected runtime preview", || !app.get_launch_resolving()).await;
+    assert_eq!(app.get_launch_resolved_path(), java.to_string_lossy());
     click(&app, "LaunchTab::pick-java");
+    assert_eq!(m.get_java_pick_sequence(), admitted.wrapping_add(1));
     set(&app, "LaunchTab::java-path", "/newer/manual/java");
     picker.add_permits(1);
     until("stale picker", || !app.get_launch_picking()).await;
@@ -485,12 +668,22 @@ pub(crate) async fn checks() {
     until("rapid reopen", || !app.get_launch_loading()).await;
     assert_eq!(app.get_launch_server(), "alpha");
     click(&app, "LaunchTab::rescan-java");
+    click(&app, "ServerScreen::discover-java");
+    until("old server discovery admitted", || {
+        scan_calls.load(Ordering::SeqCst) == 6
+    })
+    .await;
+    let old_sequence = m.get_session_sequence();
     open(&app, "beta").await;
     open(&app, "alpha").await;
     scan.add_permits(1);
-    turn().await;
+    until("old discovery resolved", || {
+        scan_completions.load(Ordering::SeqCst) == 6
+    })
+    .await;
     turn().await;
     assert_eq!(app.get_launch_java_count(), 0);
+    assert!(!m.invoke_choose_detected_java(java.to_string_lossy().as_ref().into(), old_sequence));
     assert_eq!(app.get_launch_min_ram(), "1536");
     // Catalog is selected-core aware, numerically sorted, and read-only.
     click(&app, "LaunchTab::change-version");
@@ -512,7 +705,12 @@ pub(crate) async fn checks() {
         "1.21.1"
     );
     assert_eq!(app.get_launch_picked_loader(), "0.15.0");
-    set(&app, "LaunchTab::version-input", "1.21.1");
+    assert!(!m.get_custom_version_open());
+    element(&app, "LaunchTab::version-options").invoke_accessible_expand_action();
+    ElementHandle::find_by_accessible_label(&app, "1.21.1")
+        .next()
+        .unwrap()
+        .invoke_accessible_default_action();
     let newer = request(&mut requests).await;
     assert_eq!(newer.mc.as_deref(), Some("1.21.1"));
     newer.reply.send(Ok(vec!["0.16.0".into()])).unwrap();
@@ -526,7 +724,11 @@ pub(crate) async fn checks() {
             .unwrap(),
         "0.16.0"
     );
-    set(&app, "LaunchTab::loader-input", "0.16.0");
+    element(&app, "LaunchTab::loader-options").invoke_accessible_expand_action();
+    ElementHandle::find_by_accessible_label(&app, "0.16.0")
+        .next()
+        .unwrap()
+        .invoke_accessible_default_action();
     click(&app, "LaunchTab::apply-version");
     assert!(app.get_launch_confirm_open());
     click(&app, "LaunchTab::cancel-confirm");
@@ -555,6 +757,7 @@ pub(crate) async fn checks() {
     loaders.reply.send(Ok(vec![])).unwrap();
     until("offline error", || !app.get_launch_versions_loading()).await;
     assert!(!app.get_launch_version_error().is_empty());
+    element(&app, "LaunchTab::custom-version-toggle").invoke_accessible_default_action();
     set(&app, "LaunchTab::version-input", "1.21.1");
     let loaders = request(&mut requests).await;
     loaders.reply.send(Ok(vec!["0.16.0".into()])).unwrap();
@@ -613,6 +816,17 @@ pub(crate) async fn checks() {
     assert_eq!(version.calls.load(Ordering::SeqCst), 2);
     assert_eq!(app.get_launch_version(), "1.21.1");
     assert_eq!(app.get_launch_progress(), 100.);
+    let patched_card = app
+        .global::<ServersModel>()
+        .get_items()
+        .iter()
+        .find(|r| r.id == "alpha")
+        .unwrap();
+    assert_eq!(patched_card.loader_version, "0.16.0");
+    assert_eq!(
+        patched_card.name_initial,
+        crate::server_card::name_initial(patched_card.name.as_str())
+    );
     assert_eq!(
         app.global::<ServersModel>()
             .get_items()
@@ -644,6 +858,53 @@ pub(crate) async fn checks() {
     assert_eq!(json["future_field"]["preserve"], true);
     assert!(core.process.running.lock().await.is_empty());
     assert_eq!(app.global::<ServerView>().get_active_tab(), "launch");
+    // Exact same-core MC/loader selections for every supported loader family.
+    // Only fixture metadata is changed; the injected backend never installs Java.
+    for (kind, loader) in [
+        ("forge", "52.0.1"),
+        ("neoforge", "21.1.1"),
+        ("quilt", "0.27.0"),
+    ] {
+        let mut fixture = manager::find_server(&settings, "beta").unwrap();
+        fixture.core = kind.into();
+        fixture.mc_version = "1.21".into();
+        fixture.loader_version = Some("fixture-old".into());
+        manager::save_meta(&settings.server_folder("beta"), &fixture).unwrap();
+        m.invoke_close();
+        open(&app, "beta").await;
+        m.invoke_open_versions();
+        assert!(!m.get_custom_version_open());
+        let versions = request(&mut requests).await;
+        assert_eq!(versions.core, kind);
+        versions.reply.send(Ok(vec!["1.21.1".into()])).unwrap();
+        let initial = request(&mut requests).await;
+        assert_eq!(initial.core, kind);
+        initial.reply.send(Ok(vec!["fixture-old".into()])).unwrap();
+        until("initial family loader", || !m.get_loaders_loading()).await;
+        m.invoke_select_version("1.21.1".into());
+        assert!(m.get_picked_loader().is_empty());
+        let loaders = request(&mut requests).await;
+        assert_eq!(loaders.core, kind);
+        assert_eq!(loaders.mc.as_deref(), Some("1.21.1"));
+        loaders.reply.send(Ok(vec![loader.into()])).unwrap();
+        until("selected family loader", || !m.get_loaders_loading()).await;
+        m.invoke_select_loader(loader.into());
+        m.invoke_request_apply();
+        assert!(m.get_confirm_open());
+        version.entered.store(false, Ordering::SeqCst);
+        m.invoke_confirm();
+        until("family fake apply", || {
+            version.entered.load(Ordering::SeqCst)
+        })
+        .await;
+        version.gate.add_permits(1);
+        until("family commit", || !m.get_applying()).await;
+        assert!(!m.get_version_open(), "{}", m.get_version_error());
+        let saved = manager::find_server(&settings, "beta").unwrap();
+        assert_eq!(saved.core, kind);
+        assert_eq!(saved.mc_version, "1.21.1");
+        assert_eq!(saved.loader_version.as_deref(), Some(loader));
+    }
     // A failed load is not a baseline either: no stale editable form or Save.
     let m = app.global::<LaunchModel>();
     m.invoke_open("missing-fixture".into());

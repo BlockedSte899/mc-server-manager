@@ -1,0 +1,194 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { CodeFont } from "code-font.slint";
+import { Shortcut } from "shortcuts.slint";
+import { ConsolePage, TestProbe } from "widgets.slint";
+import { IconColors } from "icons.slint";
+
+// Only this bounded native input shapes glyphs. No hidden whole-buffer input,
+// private selection offsets or cross-page emulation.
+component ConsolePageView inherits ContextMenuArea {
+    in property <string> label;
+    in property <ConsolePage> page;
+    in property <float> factor;
+    in property <length> page-height;
+    in property <bool> pinned;
+    in property <bool> navigation-pending;
+    in property <bool> navigation-end;
+    in property <bool> following;
+    // Viewport edges in this page's local coordinates. Keep the SAME native
+    // input touching the nearest clip edge while its logical page is offscreen.
+    // Slint otherwise treats a fully clipped focused item as hidden on the next
+    // pointer/key event and clears its native selection. No focus/selection
+    // transfer, extra input, or text/layout-size change is involved.
+    in property <length> viewport-top;
+    in property <length> viewport-bottom;
+    callback navigation-ready() -> bool;
+    callback navigation-finished();
+    // The conditional input must exist before focus can be transferred. This
+    // one-shot deferred handoff also works when the destination already exists.
+    Timer {
+        interval: 1ms; running: root.navigation-pending;
+        triggered => {
+            if root.navigation-pending && root.enabled && root.navigation-ready() {
+                input.focus();
+                // Public setter clamps to the actual UTF8 end (not characters).
+                let offset = root.navigation-end ? 2147483647 : 0;
+                input.set-selection-offsets(offset,offset);
+                root.navigation-finished();
+            }
+        }
+    }
+    changed pinned => { if !self.pinned {input.set-selection-offsets(0,0);} }
+    callback selected();
+    callback reveal(Point);
+    callback navigate(KeyEvent) -> EventResult;
+    out property <length> text-width: input.preferred-width;
+    changed following => { if self.following {input.set-selection-offsets(0,0);} }
+    forward-focus: input;
+    Menu {
+        MenuItem { title: @tr("Copy"); enabled: root.enabled; activated => { input.copy(); } }
+        MenuItem { title: @tr("Select all in this page"); enabled: root.enabled; activated => { root.selected(); input.select-all(); } }
+    }
+    input := TextInput {
+        y: root.pinned ? min(max(0px,root.viewport-top - self.height),root.viewport-bottom) : 0px;
+        // At the clip edge the parked rectangle has no visible intersection.
+        // Suppress boundary rasterization too; never paint offscreen text here.
+        opacity: self.y == 0px ? 1 : 0;
+        width: 100%; height: 100%; text: root.page.text;
+        read-only: true; enabled: root.enabled; single-line: false; wrap: no-wrap;
+        font-family: CodeFont.family; font-size: CodeFont.size; line-height-factor: root.factor; color: Theme.fg;
+        selection-background-color: Theme.accent; selection-foreground-color: IconColors.ink(Theme.accent);
+        page-height: root.page-height;
+        accessible-role: text-input; accessible-label: root.label;
+        accessible-description: @tr("Selection is local to this page; the toolbar copies all loaded records");
+        accessible-action-set-selection-offsets(a,b) => { if root.enabled {root.selected(); self.set-selection-offsets(a,b);} }
+        changed has-focus => { if self.has-focus { root.selected(); } }
+        key-pressed(event) => {
+            if !root.enabled { return accept; }
+            let navigation = root.navigate(event);
+            if navigation == accept { return accept; }
+            let kind = Shortcut.kind(event);
+            if kind == "all" { root.selected(); self.select-all(); return accept; }
+            if kind == "copy" { self.copy(); return accept; }
+            if kind == "paste" || kind == "cut" || kind == "undo" || kind == "redo" || kind == "save" || event.text == Key.Return { return accept; }
+            reject
+        }
+        cursor-position-changed(point) => {
+            if input.has-focus && root.pinned && !root.navigation-pending && !root.following {root.reveal(point);}
+        }
+    }
+    focus-probe := TestProbe { value: (input.has-focus ? "true" : "false")+";"+(root.pinned ? "true" : "false")+";\{root.page.first-row};"+(root.navigation-pending ? "true" : "false"); }
+    metrics-probe := TestProbe { x: 0px; y: 0px; value: "\{root.page.rows};\{input.preferred-height/1px};" + CodeFont.family; }
+}
+
+export component SelectableConsole inherits Rectangle {
+    in property <string> label: @tr("Console output");
+    in property <[ConsolePage]> pages;
+    in property <[string]> tones;
+    in property <[string]> source-lines;
+    in property <int> display-count;
+    in property <int> visual-rows;
+    in property <int> revision;
+    in property <bool> presentation-available;
+    in property <length> publication-y;
+    in property <int> removed-visual-rows;
+    in-out property <length> viewport-y;
+    in-out property <bool> following: true;
+    in-out property <bool> selection-held;
+    in-out property <int> pinned: -1;
+    in property <bool> enabled: true;
+    background: Theme.surface0; border-color: Theme.edge; border-width: 1px; border-radius: 6px;
+    accessible-role: groupbox; accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-description: @tr("{0} displayed lines",root.display-count);
+    private property <int> pending-page: -1;
+    private property <int> pending-revision: -1;
+    private property <bool> pending-end;
+    changed enabled => { if !self.enabled {root.pending-page=-1;} }
+    // Own focus only during the deferred conditional handoff. Blur to any other
+    // control/modal cancels it; a stale timer can never steal external focus.
+    navigation-focus := FocusScope {
+        width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => { return root.navigate(event,root.pending-page); }
+        changed has-focus => { if !self.has-focus {root.pending-page=-1;} }
+    }
+    private property <length> measured-width;
+    private property <float> factor: CodeFont.row-height/(natural.font-metrics.ascent - natural.font-metrics.descent + CodeFont.size * CodeFont.leading);
+    natural := Text { width: 0px; height: 0px; opacity: 0; text: "0"; font-family: CodeFont.family; font-size: CodeFont.size; accessible-role: none; }
+    private property <length> bottom: min(0px,scroll.visible-height - scroll.content-height);
+    changed bottom => { if root.following { scroll.content-y=root.bottom; } }
+    changed following => { if self.following { root.pending-page=-1;root.pinned=-1; scroll.content-y=root.bottom; } }
+    changed selection-held => { if !self.selection-held {root.pending-page=-1;root.pinned=-1;} }
+    changed revision => {
+        root.pending-page=-1;
+        if root.visual-rows == 0 {root.measured-width=0px;root.pinned=-1;}
+        if root.following {scroll.content-y=root.bottom;}
+        // Rust already applied the fragment displacement synchronously. Changed
+        // handlers are deferred: clamp CURRENT y, never replay publication-y
+        // over a later wheel or native cursor navigation.
+        else {scroll.content-y=min(0px,max(root.bottom,scroll.content-y));}
+    }
+    function navigate(event:KeyEvent,index:int) -> EventResult {
+        if !root.enabled || root.pages.length == 0 {return accept;}
+        let home=(event.modifiers.control || event.modifiers.meta) && event.text == Key.Home;
+        let end=(event.modifiers.control || event.modifiers.meta) && event.text == Key.End;
+        if home || end || event.text == Key.PageUp || event.text == Key.PageDown {
+            root.following=false;
+            root.selection-held=true;
+            root.pending-end=end;
+            root.pending-revision=root.revision;
+            root.pending-page=home ? root.pages[index].first-slot : end ? root.pages[index].last-slot : event.text == Key.PageUp ? root.pages[index].previous-slot : root.pages[index].next-slot;
+            navigation-focus.focus();
+            root.pinned=-1;
+            scroll.content-y=end ? root.bottom : max(root.bottom,-(8px+root.pages[root.pending-page].first-row*CodeFont.row-height));
+            return accept;
+        }
+        reject
+    }
+    scroll := ScrollView { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+        content-y <=> root.viewport-y;
+        content-width: max(self.visible-width,root.measured-width+16px);
+        content-height: max(self.visible-height,root.visual-rows*CodeFont.row-height+16px);
+        private property <int> first: max(0,floor((-self.content-y - 8px)/CodeFont.row-height));
+        scrolled => { if self.content-y > root.bottom+2px { root.following=false; } }
+        for i in min(200,ceil(scroll.visible-height/CodeFont.row-height)+2) : tone := Rectangle {
+            private property <int> line-index: scroll.first+i;
+            private property <string> kind: self.line-index < root.tones.length ? root.tones[self.line-index] : "";
+            private property <color> ink: self.kind == "error" ? (Theme.surface0.red+Theme.surface0.green+Theme.surface0.blue > 384 ? #b3261e : #ffb4ab) : self.kind == "warn" ? (Theme.surface0.red+Theme.surface0.green+Theme.surface0.blue > 384 ? #795200 : #e9c46a) : Theme.accent;
+            y: 8px+self.line-index*CodeFont.row-height; width: scroll.content-width; height: CodeFont.row-height;
+            background: self.kind == "warn" || self.kind == "error" ? self.ink.with-alpha(0.08) : transparent;
+            paint-probe := TestProbe { value: parent.kind+";\{parent.background.alpha};\{Theme.surface0.red};\{Theme.surface0.green};\{Theme.surface0.blue}"; }
+            if self.kind != "" : Rectangle { x: 1px; y: 3px; width: 2px; height: parent.height - 6px; background: parent.ink.with-alpha(parent.kind == "info" ? 0.35 : 0.9); }
+        }
+        // Small metadata nodes do not shape offscreen text. The conditional owns
+        // only viewport-intersecting inputs plus ONE explicitly pinned selection.
+        for page[index] in root.pages : Rectangle {
+            x: 8px; y: 8px+page.first-row*CodeFont.row-height; width: scroll.content-width - 16px; height: page.rows*CodeFont.row-height;
+            if page.rows>0 && (index == root.pinned || (page.first-row+page.rows >= scroll.first - 2 && page.first-row <= scroll.first+ceil(scroll.visible-height/CodeFont.row-height)+2)) : view := ConsolePageView {
+                width: parent.width; height: parent.height; page: page; enabled: root.enabled; factor: root.factor; page-height: scroll.visible-height; label: root.label;
+                pinned: root.pinned == index; following: root.following;
+                viewport-top: -scroll.content-y - (8px+page.first-row*CodeFont.row-height);
+                viewport-bottom: self.viewport-top+scroll.visible-height;
+                navigation-pending: root.pending-page == index && root.pending-revision == root.revision;
+                navigation-end: root.pending-end;
+                navigation-ready => { return navigation-focus.has-focus && root.pending-revision == root.revision; }
+                navigation-finished => { root.pending-page=-1;root.pinned=index; }
+                selected => { root.selection-held=true;root.pinned=index; }
+                changed text-width => { root.measured-width=max(root.measured-width,self.text-width); }
+                navigate(event) => { return root.navigate(event,index); }
+                reveal(point) => {
+                    let x=point.x+8px;let y=round(point.y/CodeFont.row-height)*CodeFont.row-height+8px+page.first-row*CodeFont.row-height;
+                    if x+scroll.content-x < 0px {scroll.content-x=-x;}else if x+scroll.content-x > scroll.visible-width - 4px {scroll.content-x=scroll.visible-width - x - 4px;}
+                    // Native drag stays in this page; don't recycle its anchor.
+                    if y+scroll.content-y < 0px {scroll.content-y=-y;}else if y+scroll.content-y+CodeFont.row-height > scroll.visible-height {scroll.content-y=scroll.visible-height - y - CodeFont.row-height;}
+                }
+            }
+        }
+    }
+    if !root.presentation-available : Text { x: 12px; y: 12px; width: parent.width - 24px; text: @tr("Console text projection unavailable"); color: Theme.fg-dim; font-size: 13px; wrap: word-wrap; }
+    probe := TestProbe { value: "\{root.display-count};\{scroll.content-x/1px};\{scroll.content-y/1px};\{scroll.content-width/1px};\{root.visual-rows*CodeFont.row-height/1px}"; }
+    // Read-only source observability even while the displayed snapshot is frozen.
+    // TestProbe is metadata, not another native text/shaping surface.
+    source-tail-probe := TestProbe { value: root.source-lines.length > 0 ? root.source-lines[root.source-lines.length - 1] : ""; }
+}

@@ -1,20 +1,36 @@
 import { Theme } from "theme.slint";
-import { ActionButton } from "widgets.slint";
+import { FileAction } from "file-controls.slint";
+import { Icons } from "icons.slint";
 import { ConfigModel } from "config-model.slint";
 import { ExportModel } from "provision-models.slint";
+import { Hint, Divider } from "desktop.slint";
+import { ScrollView } from "std-widgets.slint";
 export component ExportPanel inherits Rectangle {
+    in property <bool> show-actions: true;
+    in property <bool> show-details: true;
+    in property <bool> show-disclaimer: true;
     vertical-stretch: 0;
     min-height: content.preferred-height;
-    content := VerticalLayout { spacing: 6px;
-        layout := HorizontalLayout { spacing: 12px;
-            export := ActionButton { label: @tr("Export .mrpack"); min-width: 190px; enabled: ConfigModel.ready && !ExportModel.busy; clicked => { ExportModel.export(ConfigModel.server-id); } }
-            if ExportModel.result-path != "" : clear := ActionButton { label: @tr("Clear result"); min-width: 170px; enabled: !ExportModel.busy; clicked => { ExportModel.clear-result(); } }
-            Text { text: @tr("Artifacts only — not a world/configuration backup"); color: Theme.fg-dim; wrap: word-wrap; vertical-alignment: center; }
-            if ExportModel.busy : cancel := ActionButton { label: @tr("Cancel job"); min-width: 150px; enabled: !ExportModel.cancelling; clicked => { ExportModel.cancel-job(); } }
+    max-height: content.preferred-height;
+    preferred-width: content.preferred-width;
+    content := VerticalLayout { spacing: 6px; alignment: start;
+        if root.show-actions : layout := HorizontalLayout { spacing: 8px; vertical-stretch: 0;
+            export := FileAction { label: @tr("Export as .mrpack"); icon: Icons.archive; control-height: 34px; enabled: ConfigModel.ready && !ExportModel.busy; clicked => { ExportModel.export(ConfigModel.server-id); } }
+            if ExportModel.result-path != "" : clear := FileAction { label: @tr("Clear result"); icon: Icons.close; control-height: 34px; enabled: !ExportModel.busy; clicked => { ExportModel.clear-result(); } }
+            if ExportModel.busy : cancel := FileAction { label: @tr("Cancel job"); icon: Icons.close; icon-only: true; control-height: 34px; enabled: !ExportModel.cancelling; clicked => { ExportModel.cancel-job(); } }
         }
-        if ExportModel.busy : Text { text: ExportModel.cancelling ? @tr("Cancelling…") : ExportModel.stage; color: Theme.fg; }
-        if ExportModel.error != "" : Text { text: ExportModel.error; color: #f38ba8; wrap: word-wrap; max-height: 42px; overflow: elide; }
-        if ExportModel.result-path != "" : result := Text { text: ExportModel.result-name + " · \{ExportModel.files} · " + ExportModel.result-path; color: Theme.fg; overflow: elide; accessible-label: ExportModel.result-path; }
-        for warning in ExportModel.warnings : Text { text: warning; color: #f9e2af; wrap: word-wrap; max-height: 42px; overflow: elide; accessible-label: warning; }
+        if root.show-disclaimer : Hint { text: @tr("Artifacts only — not a world/configuration backup"); }
+        // Bound the entire result batch, not each warning independently: many
+        // warnings must not push Config's editable body/save actions offscreen.
+        if root.show-details && (ExportModel.busy || ExportModel.error != "" || ExportModel.result-path != "" || ExportModel.warnings.length > 0) : details := ScrollView {
+            vertical-stretch: 0; content-width: self.width;
+            preferred-height: min(details-content.preferred-height,96px); max-height: 96px;
+            details-content := VerticalLayout { spacing: 6px; padding-right: 18px; alignment: start;
+                if ExportModel.busy : Text { text: ExportModel.cancelling ? @tr("Cancelling…") : ExportModel.stage; color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-stretch: 0; }
+                if ExportModel.error != "" : Text { text: ExportModel.error; color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-stretch: 0; accessible-label: self.text; }
+                if ExportModel.result-path != "" : result := Text { text: ExportModel.result-name + " · \{ExportModel.files} · " + ExportModel.result-path; color: Theme.fg; font-size: 13px; overflow: elide; vertical-stretch: 0; accessible-label: ExportModel.result-path; }
+                for warning in ExportModel.warnings : Text { text: warning; color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-stretch: 0; accessible-label: warning; }
+            }
+        }
     }
 }

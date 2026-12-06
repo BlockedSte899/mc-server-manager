@@ -1,4 +1,4 @@
-name: Rust Slint checks and packages
+name: BrassMC checks and packages
 
 on:
   pull_request:
@@ -67,7 +67,7 @@ jobs:
         run: bash scripts/package-linux.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: bundles-linux
+          name: brassmc-bundles-linux
           path: target/release-assets/linux/*
           if-no-files-found: error
 
@@ -84,7 +84,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-installer-guard-logs
+          name: brassmc-windows-installer-guard-logs
           path: .opencode/tmp/windows-upgrade-guard/*/*.log
           include-hidden-files: true
           if-no-files-found: ignore
@@ -113,7 +113,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
-          name: bundles-windows
+          name: brassmc-bundles-windows
           path: target/release-assets/windows/*
           if-no-files-found: error
 
@@ -155,23 +155,23 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/bundles-linux/*.AppImage
-            artifacts/bundles-linux/*.deb
-            artifacts/bundles-linux/*.rpm
-            artifacts/bundles-windows/*.exe
-            artifacts/bundles-windows/*.msi
-            artifacts/bundles-linux/LICENSE
-            artifacts/bundles-linux/README.md
+            artifacts/brassmc-bundles-linux/*.AppImage
+            artifacts/brassmc-bundles-linux/*.deb
+            artifacts/brassmc-bundles-linux/*.rpm
+            artifacts/brassmc-bundles-windows/*.exe
+            artifacts/brassmc-bundles-windows/*.msi
+            artifacts/brassmc-bundles-linux/LICENSE
+            artifacts/brassmc-bundles-linux/README.md
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
-            Rust + Slint packages; GPL-3.0-only. Corresponding source is the
+            BrassMC Rust + Slint packages; GPL-3.0-only. Corresponding source is the
             repository source archive at this exact tag (GitHub's Source code
             links), including Cargo.lock, packaging scripts and build instructions.
             These unsigned packages need native-platform testing; do not assume
             that older Tauri release assets have the same runtime requirements.
 
-            Linux: download mc-server-manager_amd64.AppImage, chmod +x it, then
+            Linux: download brassmc_amd64.AppImage, chmod +x it, then
             run it. FUSE may be required; --appimage-extract-and-run is available.
             Cross-distro/NixOS graphics compatibility is not guaranteed: prefer
             the Nix package on NixOS. Debian/RPM need the declared distro libraries.

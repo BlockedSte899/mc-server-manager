@@ -1,4 +1,8 @@
 import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ModalFrame, Desktop } from "desktop.slint";
+import { Icons, UiIcon } from "icons.slint";
+import { ButtonInput } from "button-input.slint";
 // Shared UI definitions for the Slint migration (stage 2).
 //
 // This file holds the UI data contract (structs), the application-wide
@@ -11,9 +15,11 @@ import { Theme } from "theme.slint";
 export struct ServerItem {
     id: string,
     name: string,
+    name-initial: string,  // first Unicode scalar, uppercased; ? for empty name
     status: string,        // "running" | "stopped" | "starting" | "stopping"
     core: string,          // paper | velocity | vanilla | fabric | ...
     mc-version: string,
+    loader-version: string, // existing optional ServerMeta loader; empty = none
     is-proxy: bool,
     players-online: int,  // -1 = unknown
     cpu-percent: float,    // -1.0 = no data
@@ -30,17 +36,61 @@ export struct ToastItem {
 // ─── Globals (state comes from Rust, actions go back to Rust) ───
 
 export global Nav {
+    // Explicit synchronous event, not a coalescible changed-property observer.
+    // Rust binds this once; navigation handlers are never replaced by it.
+    callback scope-invalidated();
+    callback wizard-suspended();
+    callback rename-suspended();
     in-out property <string> current-screen: "servers"; // servers|server|settings|import|wizard
     in-out property <string> server-id;
+    out property <int> screen-revision: 0;
+    public function show-screen(screen: string) {
+        if screen != self.current-screen {
+            if self.current-screen == "wizard" { self.wizard-suspended(); }
+            self.scope-invalidated();
+            if self.current-screen == "servers" {
+                self.rename-suspended();
+                ServersModel.list-confirm-delete = false;
+                ServersModel.list-confirm-restart = false;
+            }
+            self.screen-revision += 1;
+            self.current-screen = screen;
+        }
+    }
 }
+
 
 export global ServersModel {
     in-out property <[ServerItem]> items;
+    in-out property <bool> rename-open;
+    in-out property <bool> rename-loading;
+    in-out property <bool> rename-ready;
+    in-out property <bool> rename-saving;
+    in-out property <string> rename-id;
+    in-out property <string> rename-original;
+    in-out property <string> rename-draft;
+    in-out property <string> rename-error;
+    callback rename(string);
+    callback save-name();
+    callback cancel-name();
+    in-out property <bool> list-confirm-delete;
+    in-out property <bool> list-confirm-restart;
+    out property <int> list-confirm-revision;
+    public function begin-list-confirmation(kind: string) {
+        if self.list-confirm-delete || self.list-confirm-restart { return; }
+        if kind == "delete" || kind == "restart" {
+            self.list-confirm-revision += 1;
+            self.list-confirm-delete = kind == "delete";
+            self.list-confirm-restart = kind == "restart";
+        }
+    }
     callback start(string);        // id — implemented in Rust
     callback stop(string);         // id — implemented in Rust
+    callback kill(string);         // id — existing process::kill, AFTER confirmation
     callback restart(string);      // id — called AFTER confirmation
     callback delete(string);       // id — called AFTER confirmation
     callback open-server(string);  // id → Nav.current-screen = "server"; Nav.server-id = id
+    callback open-server-settings(string); // same navigation guards; selects Config or Velocity
 }
 
 export global ToastsModel {
@@ -50,17 +100,64 @@ export global ToastsModel {
 
 export struct CommandSuggestion { name: string, hint: string }
 export global ServerView {
+    public function select-identity(id: string) {
+        if id != self.server-id { Nav.scope-invalidated(); self.server-id = id; }
+    }
+    public function show-tab(tab: string) {
+        if tab != self.active-tab { Nav.scope-invalidated(); self.active-tab = tab; }
+    }
+    changed server-id => { ConsoleStats.refresh(); ConsoleModel.reset-output(); }
+    changed status => { ConsoleStats.refresh(); }
     in-out property <bool> mods-available;
     in-out property <bool> uses-plugins;
     in-out property <string> server-id;
     in-out property <string> name;
     in-out property <string> status;
+    in-out property <string> core;
+    in-out property <string> core-label; // read-only uppercase projection, no schema change
+    in-out property <string> version;
+    in-out property <string> loader;
+    in-out property <string> action-kind;
+    in-out property <bool> action-open;
+    in-out property <string> action-name;
+    callback request-action(string); // captures ID/name/settings/root/epoch/selection
+    callback confirm-action();
+    callback cancel-action();
     in-out property <string> active-tab: "console";
     in-out property <bool> is-proxy;
+    in-out property <bool> type-resolved; // authoritative identity from server settings open
     callback select-tab(string);
     callback back();
 }
+export struct ConsolePage {
+    previous-slot: int,
+    next-slot: int,
+    first-slot: int,
+    last-slot: int,
+    text: string,
+    first-row: int,
+    rows: int,
+    continuation: bool,
+}
 export global ConsoleModel {
+    // Opaque unique clean-record identities aligned with filtered lines.
+    in-out property <[string]> source-row-ids;
+    in-out property <[string]> display-row-ids;
+    in-out property <[int]> display-row-offsets;
+    in-out property <int> removed-visual-rows;
+    in-out property <length> viewport-y;
+    in-out property <length> publication-y;
+    in-out property <bool> selection-held;
+    // A single immutable native page, not a publication lock.
+    in-out property <int> pinned-page: -1;
+    changed pinned-page => { self.present(); }
+    changed selection-held => { self.present(); }
+    in-out property <[string]> source-lines;
+    in-out property <string> source-server;
+    in-out property <[string]> frozen-source;
+    in-out property <[ConsolePage]> pages;
+    in-out property <int> visual-rows;
+    callback copy-all();
     in-out property <[string]> lines;
     in-out property <int> line-count;
     in-out property <bool> loading;
@@ -71,6 +168,16 @@ export global ConsoleModel {
     in-out property <[CommandSuggestion]> suggestions;
     in-out property <int> suggestion-index;
     in-out property <bool> hints-visible;
+    in-out property <string> display-text;
+    in-out property <[string]> display-tones;
+    in-out property <int> display-count;
+    in-out property <int> display-revision;
+    in-out property <bool> presentation-available;
+    in-out property <int> command-bytes;
+    callback present();
+    callback reset-output();
+    changed following => { if self.following {self.selection-held=false;self.pinned-page=-1;} self.present(); }
+    changed lines => { self.present(); }
     callback send();
     callback clear();
     callback search(string);
@@ -82,37 +189,97 @@ export global ConsoleModel {
     callback accept-suggestion(int);
     callback dismiss-hints();
 }
+export global ConsoleStats {
+    in-out property <string> uptime: "—";
+    in-out property <string> players: "—";
+    in-out property <string> server-ram: "—";
+    in-out property <string> limit: "—";
+    in-out property <string> system-ram: "—";
+    in-out property <string> server-cpu: "—";
+    in-out property <string> system-cpu: "—";
+    in-out property <float> server-ram-percent;
+    in-out property <float> system-ram-percent;
+    in-out property <float> server-cpu-percent;
+    in-out property <float> system-cpu-percent;
+    callback refresh();
+}
 export global LogsModel {
+    in-out property <string> source-file;
+    in-out property <string> source-checkpoint;
+    in-out property <[string]> source-row-ids;
+    in-out property <[string]> display-row-ids;
+    in-out property <[int]> display-row-offsets;
+    in-out property <int> removed-visual-rows;
+    in-out property <length> viewport-y;
+    in-out property <length> publication-y;
+    in-out property <bool> selection-held;
+    in-out property <int> pinned-page: -1;
+    changed pinned-page => { self.present(); }
+    in-out property <[string]> source-lines;
+    in-out property <string> source-server;
+    in-out property <[string]> frozen-source;
+    in-out property <[ConsolePage]> pages;
+    in-out property <int> visual-rows;
+    in-out property <string> display-text;
+    in-out property <[string]> display-tones;
+    in-out property <int> display-count;
+    in-out property <int> display-revision;
+    in-out property <bool> presentation-available;
+    callback present();
+    callback reset-output();
+    callback copy-all();
     in-out property <[string]> lines;
+    changed lines => { self.present(); }
     in-out property <string> path;
     in-out property <string> total-lines: "0";
     in-out property <bool> truncated;
     in-out property <bool> loading;
     in-out property <string> error;
     in-out property <bool> following: true;
+    changed following => { if self.following {self.selection-held=false;self.pinned-page=-1;} self.present(); }
     callback refresh();
     callback copy();
 }
 
 export component ActionButton inherits Rectangle {
+    private property <int> focus-serial;
+    private property <bool> keyboard-armed: true;
+    private property <bool> keyboard-focus: focus.has-focus && root.keyboard-armed && root.focus-serial == ButtonInput.pointer-serial;
     in property <string> label;
     // Keep target-bearing accessibility identity independent of concise text.
     in property <string> display-label: root.label;
     in property <bool> enabled: true;
     in property <bool> accent: false;
+    in property <bool> selected: false;
     in property <bool> danger: false;
+    in property <image> icon; // opt-in only; empty preserves all old geometry
     callback clicked();
-    height: 34px;
+    height: Desktop.control;
     min-width: 100px;
+    preferred-width: button-text.preferred-width + 24px + (root.icon.width > 0 ? 24px : 0px);
+    max-width: button-text.preferred-width + 24px + (root.icon.width > 0 ? 24px : 0px);
+    horizontal-stretch: 0; vertical-stretch: 0;
     border-radius: 6px;
-    background: root.danger ? #f38ba8 : root.accent ? Theme.accent : area.has-hover ? Theme.edge : Theme.surface2;
+    border-width: root.keyboard-focus || root.selected || root.danger ? 1px : 0px;
+    border-color: root.keyboard-focus || root.selected ? Theme.accent : root.danger ? Theme.magenta : Theme.edge;
+    background: root.danger ? Theme.magenta.with-alpha(area.has-hover ? 0.20 : 0.10) : root.accent ? Theme.accent : root.selected ? Theme.surface3 : area.has-hover ? Theme.edge : Theme.surface2;
     opacity: root.enabled ? 1 : 0.4;
     accessible-role: button;
     accessible-label: root.label;
     accessible-description: button-text.text;
     accessible-enabled: root.enabled;
-    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
-    button-text := Text { x: 8px; width: max(0px, parent.width - 16px); height: parent.height; text: root.display-label; overflow: elide; color: root.accent || root.danger ? Theme.surface0 : Theme.fg; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; accessible-role: none; }
+    out property <bool> has-focus: root.keyboard-focus;
+    forward-focus: focus;
+    accessible-action-default => { if root.enabled { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; root.clicked(); } }
+    probe-focus := Text { x: 0px; y: 0px; width: 1px; height: 1px; opacity: 0; accessible-role: text; accessible-label: root.keyboard-focus ? "focused" : "unfocused"; }
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { ButtonInput.pointer-activated(); root.keyboard-armed = false; focus.focus(); root.keyboard-armed = false; root.clicked(); root.keyboard-armed = false; } }
+    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        changed has-focus => { if self.has-focus && root.keyboard-armed { root.focus-serial = ButtonInput.pointer-serial; } }
+        focus-changed-event(reason) => { if self.has-focus && (reason == FocusReason.tab-navigation || reason == FocusReason.programmatic) { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; } }
+        key-pressed(event) => { if root.enabled && root.keyboard-focus && (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; } reject }
+    }
+    if root.icon.width > 0 : action-glyph := UiIcon { x: 8px; y: (parent.height - self.height) / 2; source: root.icon; ink: root.accent ? Theme.surface0 : Theme.fg; }
+    button-text := Text { x: root.icon.width > 0 ? 32px : 8px; width: max(0px, parent.width - self.x - 8px); height: parent.height; text: root.display-label; overflow: elide; color: root.accent ? Theme.surface0 : Theme.fg; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; accessible-role: none; }
 }
 
 // ─── Test probe (substitute for the missing @testable attribute) ────
@@ -137,51 +304,15 @@ export component TestProbe inherits Rectangle {
 
 // ─── ConfirmDialog ───
 
-component DialogButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> accent: false;
-    in property <bool> danger: false;
-    callback clicked();
-
-    height: 32px;
-    min-width: 96px;
-    border-radius: 6px;
-    border-width: root.accent || root.danger ? 0px : 1px;
-    border-color: btn-ta.has-hover ? Theme.accent : Theme.edge;
-    background: root.danger ? #f38ba8
-        : root.accent ? Theme.accent
-        : btn-ta.has-hover ? Theme.edge.with-alpha(0.4)
-        : transparent;
-    accessible-role: button;
-    accessible-label: root.label;
-
-    btn-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    Text {
-        width: 100%;
-        height: 100%;
-        text: root.label;
-        font-size: 13px;
-        font-weight: 600;
-        color: root.accent || root.danger ? Theme.surface0 : Theme.fg;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        // The wrapped button already carries the label; do not duplicate
-        // it in the accessibility tree.
-        accessible-role: none;
-    }
-}
-
 export component ConfirmDialog inherits Rectangle {
     in property <string> dlg-title;
     in property <string> message;
     in property <string> confirm-label: @tr("Confirm");
     in property <bool> danger: false;         // red confirm button
+    in property <bool> with-icons: false;     // Servers opts in; others unchanged
     in-out property <bool> open: false;
     callback confirmed();                     // the parent performs the action
+    callback cancelled();                     // additive: clear captured pending action
 
     if root.open : Rectangle {
         width: 100%;
@@ -190,12 +321,15 @@ export component ConfirmDialog inherits Rectangle {
 
         // Backdrop: clicking anywhere outside the card closes the dialog.
         TouchArea {
-            clicked => { root.open = false; }
+            clicked => { root.open = false; root.cancelled(); }
         }
 
-        Rectangle {
-            width: 420px;
-            height: 176px;
+        panel := ModalFrame {
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            width: min(560px, parent.width - 48px);
+            height: min(280px, parent.height - 48px);
+            focus-first => { cancel.focus(); }
+            focus-last => { confirm.focus(); }
             background: Theme.surface2;
             border-radius: 8px;
             border-width: 1px;
@@ -215,52 +349,32 @@ export component ConfirmDialog inherits Rectangle {
                     spacing: 8px;
                     Text {
                         text: root.dlg-title;
-                        font-size: 16px;
-                        font-weight: 700;
+                        font-size: 20px;
+                        font-weight: 600;
                         color: Theme.fg;
                         vertical-alignment: center;
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    Rectangle {
-                        width: 26px;
-                        height: 26px;
-                        border-radius: 6px;
-                        background: close-ta.has-hover ? Theme.edge.with-alpha(0.4) : transparent;
-                        close-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open = false; }
-                        }
-                        accessible-role: button;
-                        accessible-label: @tr("Close");
-                        Text {
-                            text: "✕";
-                            font-size: 13px;
-                            color: Theme.fg-dim;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            accessible-role: none;
-                        }
-                    }
+                    ActionButton { label: @tr("Close"); display-label: root.with-icons ? "" : "×"; icon: root.with-icons ? Icons.close : Icons.none; min-width: 34px; max-width: 34px; clicked => { root.open = false; root.cancelled(); } }
                 }
 
-                Text {
-                    text: root.message;
-                    font-size: 13px;
-                    color: Theme.fg;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    vertical-stretch: 1;
+                ScrollView { content-width: self.width; vertical-stretch: 1;
+                    VerticalLayout { padding-right: 18px; alignment: start;
+                        Text { text: root.message; font-size: 14px; color: Theme.fg; wrap: word-wrap; accessible-label: self.text; }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
-                    DialogButton {
+                    cancel := ActionButton {
+                        icon: root.with-icons ? Icons.close : Icons.none;
                         label: @tr("Cancel");
-                        clicked => { root.open = false; }
+                        accent: root.danger;
+                        clicked => { root.open = false; root.cancelled(); }
                     }
-                    DialogButton {
+                    confirm := ActionButton {
+                        icon: root.with-icons ? (root.danger ? Icons.trash : Icons.restart) : Icons.none;
                         label: root.confirm-label;
                         accent: !root.danger;
                         danger: root.danger;

@@ -77,7 +77,7 @@ impl Autostart for DesktopAutostart {
             return remove_if_exists(&self.path());
         }
         let exec = desktop_exec(&self.executable)?;
-        let text = format!("[Desktop Entry]\nType=Application\nName=MC Server Manager\nExec={exec}\nTerminal=false\nHidden=false\nX-GNOME-Autostart-enabled=true\n");
+        let text = format!("[Desktop Entry]\nType=Application\nName=BrassMC\nExec={exec}\nTerminal=false\nHidden=false\nX-GNOME-Autostart-enabled=true\n");
         super::settings::atomic_write(&self.path(), text.as_bytes())
     }
 }
@@ -197,6 +197,11 @@ mod tests {
         a.set_enabled(true).unwrap();
         a.set_enabled(true).unwrap();
         assert!(a.is_enabled().unwrap());
+        let entry = root.path().join("autostart/mc-server-manager.desktop");
+        assert!(std::fs::read_to_string(&entry)
+            .unwrap()
+            .contains("Name=BrassMC\n"));
+        assert!(!root.path().join("autostart/zincmc.desktop").exists());
         a.set_enabled(false).unwrap();
         a.set_enabled(false).unwrap();
         assert!(!a.is_enabled().unwrap());

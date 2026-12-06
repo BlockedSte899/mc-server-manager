@@ -1,12 +1,20 @@
 import { ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ConfigModel, QuickProperty } from "config-model.slint";
-import { ThemedLineEdit, ThemedCheckBox } from "themed-widgets.slint";
-import { ActionButton } from "widgets.slint";
+import { DesktopModel } from "desktop-model.slint";
+import { ThemedLineEdit } from "themed-widgets.slint";
+import { ConfigSwitch, MotdFormat } from "config-controls.slint";
+import { FileAction } from "file-controls.slint";
+import { Icons, UiIcon, IconHint } from "icons.slint";
+import { CodeFont } from "code-font.slint";
+import { TestProbe } from "widgets.slint";
 import { ExportPanel } from "export-panel.slint";
+import { ExportModel } from "provision-models.slint";
+import { SettingsModel } from "settings-model.slint";
+import { Desktop, Notice, Divider, SectionTitle } from "desktop.slint";
 component QuickPropertyRow inherits Rectangle {
     in property <QuickProperty> item;
-    height: 38px;
+    height: root.item.boolean ? 38px : 64px; vertical-stretch: 0;
     private property <string> human-label: root.property-label(root.item.key);
     pure function property-label(key:string)->string {
         return key=="motd" ? @tr("MOTD")
@@ -30,44 +38,147 @@ component QuickPropertyRow inherits Rectangle {
             : key=="prevent-proxy-connections" ? @tr("Prevent proxy connections")
             : key=="max-tick-time" ? @tr("Max tick time (ms)") : key;
     }
-    HorizontalLayout { spacing: 12px;
-        if !root.item.boolean : label := Text { text: root.human-label; color: Theme.fg; width: 260px; vertical-alignment: center; overflow: elide; accessible-label: root.human-label; }
-        if root.item.boolean : toggle := ThemedCheckBox { text: root.human-label; accessible-label: root.human-label + " · " + root.item.key; checked: root.item.value == "true"; enabled: root.item.editable; toggled => { ConfigModel.quick-edited(root.item.key,self.checked ? "true" : "false"); } }
-        if !root.item.boolean : value := ThemedLineEdit { text: root.item.value; read-only: !root.item.editable; accessible-label: root.human-label + " · " + root.item.key; placeholder-text: root.human-label; edited(value) => { ConfigModel.quick-edited(root.item.key,value); } }
+    VerticalLayout { spacing: 4px; alignment: start;
+        if !root.item.boolean : label := Text { text: root.human-label; color: Theme.fg; font-size: 13px; height: 20px; vertical-alignment: center; overflow: elide; accessible-label: root.human-label; }
+        if root.item.boolean : toggle := ConfigSwitch { text: root.human-label; accessible-label: root.human-label + " · " + root.item.key; checked: root.item.value == "true"; enabled: root.item.editable && ConfigModel.quick-valid && !ConfigModel.saving && !ConfigModel.discard-open; toggled(value) => { ConfigModel.quick-edited(root.item.key,value ? "true" : "false"); } }
+        if !root.item.boolean : value := ThemedLineEdit { text: root.item.value; enabled: ConfigModel.quick-valid && !ConfigModel.saving && !ConfigModel.discard-open; read-only: !root.item.editable; accessible-label: root.human-label + " · " + root.item.key; placeholder-text: root.human-label; edited(value) => { ConfigModel.quick-edited(root.item.key,value); } }
     }
 }
 export component ConfigTab inherits Rectangle {
+    private property <bool> window-active: DesktopModel.window-visible && !DesktopModel.quitting;
+    changed window-active => { if !self.window-active { ConfigModel.cancel-icon(); } }
+    private property <bool> editable: ConfigModel.quick-valid && !ConfigModel.saving && !ConfigModel.discard-open;
+    private property <string> icon-hint: SettingsModel.committed-require-64px-server-icons
+        ? @tr("Requires a 64×64 PNG")
+        : @tr("Minecraft: use 64×64 PNG");
     VerticalLayout { spacing: 8px;
-        HorizontalLayout { spacing: 8px;
-            save := ActionButton { label: ConfigModel.saving ? @tr("Saving…") : @tr("Save"); enabled: ConfigModel.ready && !ConfigModel.saving && !ConfigModel.discard-open; accent: true; clicked => { ConfigModel.save(); } }
-            reload := ActionButton { label: @tr("Reload"); enabled: !ConfigModel.loading && !ConfigModel.saving && !ConfigModel.picking; clicked => { ConfigModel.reload(); } }
-            raw-mode := ActionButton { label: ConfigModel.raw-mode ? @tr("Quick settings") : @tr("Raw properties"); min-width: 190px; clicked => { ConfigModel.raw-mode = !ConfigModel.raw-mode; } }
-            Text { text: ConfigModel.dirty ? @tr("Unsaved changes") : @tr("Saved"); color: Theme.fg-dim; vertical-alignment: center; overflow: elide; }
+        toolbar := HorizontalLayout { spacing: 8px; min-height: 34px; max-height: 34px; vertical-stretch: 0;
+            reload := FileAction { label: @tr("Reload"); icon: Icons.refresh; control-height: 34px; enabled: !ConfigModel.loading && !ConfigModel.saving && !ConfigModel.picking && !ConfigModel.discard-open; clicked => { ConfigModel.reload(); } }
+            status := Text { text: ConfigModel.dirty ? @tr("Unsaved changes") : @tr("Saved"); color: ConfigModel.dirty ? Theme.accent : Theme.fg-dim; font-size: 13px; vertical-alignment: center; overflow: elide; accessible-label: self.text; }
+            Rectangle { horizontal-stretch: 1; }
+            ExportPanel { show-details: false; show-disclaimer: false; horizontal-stretch: 0; min-width: self.preferred-width; max-width: self.preferred-width; }
+            save := FileAction { label: ConfigModel.saving ? @tr("Saving…") : @tr("Save Changes"); icon: Icons.save; control-height: 34px; primary: true; enabled: ConfigModel.ready && !ConfigModel.saving && !ConfigModel.picking && !ConfigModel.discard-open; clicked => { ConfigModel.save(); } }
         }
-        ExportPanel {}
-        Text { text: @tr("Changes apply after restart. PNG icon: exactly 64×64."); color: Theme.fg-dim; wrap: word-wrap; }
+        ExportPanel { show-actions: false; show-disclaimer: ExportModel.busy || ExportModel.error != "" || ExportModel.result-path != "" || ExportModel.warnings.length > 0; }
         if ConfigModel.loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
-        if ConfigModel.error != "" : Text { text: ConfigModel.error; color: #f38ba8; wrap: word-wrap; max-height: 60px; overflow: elide; }
-        if ConfigModel.ready && ConfigModel.raw-mode : raw := TextEdit { text <=> ConfigModel.raw; font-family: "monospace"; font-size: 14px; accessible-label: @tr("Raw properties"); edited(text) => { ConfigModel.raw-edited(text); } }
-        if ConfigModel.ready && !ConfigModel.raw-mode : body := ScrollView { vertical-stretch: 1; content-width: self.width;
-            VerticalLayout { spacing: 10px; padding-right: 16px;
-                HorizontalLayout { spacing: 12px;
-                    if ConfigModel.has-icon : Image { source: ConfigModel.icon; width: 64px; height: 64px; image-fit: contain; }
-                    pick-icon := ActionButton { label: @tr("Choose PNG icon"); enabled: !ConfigModel.picking && !ConfigModel.saving; clicked => { ConfigModel.pick-icon(); } }
-                    Rectangle { horizontal-stretch: 1; }
+        if ConfigModel.error != "" : Notice { text: ConfigModel.error; }
+        if ConfigModel.ready : body := ScrollView { vertical-stretch: 1; content-width: self.visible-width;
+            page := VerticalLayout { spacing: 12px; alignment: start; padding-right: 4px; padding-bottom: 12px;
+                identity-panel := Rectangle { height: identity-content.preferred-height; vertical-stretch: 0; background: Theme.surface1; border-radius: 8px; border-width: 1px; border-color: Theme.edge;
+                    private property <int> selection-anchor;
+                    private property <int> selection-cursor;
+                    private property <string> selection-text;
+                    function apply-format(code:string) {
+                        // Native1.18.1 collapses the anchor on FocusOut. Pointer
+                        // formatting keeps editor focus; Tab captures the REAL
+                        // public byte range before that native blur occurs.
+                        let retained = !motd.has-focus && self.selection-text == motd.text
+                            && motd.anchor-position-byte-offset == motd.cursor-position-byte-offset
+                            && motd.cursor-position-byte-offset == self.selection-cursor;
+                        let anchor = retained ? self.selection-anchor : motd.anchor-position-byte-offset;
+                        let cursor = retained ? self.selection-cursor : motd.cursor-position-byte-offset;
+                        let before = ConfigModel.motd;
+                        ConfigModel.format(code,anchor,cursor);
+                        if ConfigModel.motd != before {
+                            motd.focus();
+                            motd.set-selection-offsets(min(anchor,cursor)+2,min(anchor,cursor)+2);
+                            self.selection-text = "";
+                        }
+                    }
+                    identity-content := VerticalLayout { padding: 16px; spacing: 0px; alignment: start;
+                        VerticalLayout { spacing: 12px; alignment: start;
+                        SectionTitle { text: @tr("Server Icon & MOTD"); }
+                        HorizontalLayout { spacing: 20px;
+                            icon-target := Rectangle { width: 154px; horizontal-stretch: 0; height: icon-content.preferred-height;
+                              icon-content := VerticalLayout { spacing: 8px; alignment: start;
+                                icon-preview := Rectangle { width: 64px; height: 64px; horizontal-stretch: 0; background: Theme.surface2; border-width: 1px; border-radius: 4px;
+                                    border-color: Theme.edge;
+                                    if ConfigModel.has-icon : Image { width: 64px; height: 64px; source: ConfigModel.icon; image-fit: contain; image-rendering: pixelated; }
+                                    if !ConfigModel.has-icon : UiIcon { x: 20px; y: 20px; width: 24px; height: 24px; source: Icons.server; }
+                                }
+                                pick-icon := FileAction { label: @tr("Choose PNG icon"); hint: root.icon-hint; external-hint: true; icon: Icons.upload; control-height: 34px; enabled: !ConfigModel.picking && !ConfigModel.saving && !ConfigModel.discard-open; clicked => { ConfigModel.pick-icon(); } }
+                                Text { text: @tr("PNG · saved immediately"); color: Theme.fg-dim; font-size: 12px; wrap: word-wrap; vertical-stretch: 0; }
+                                Text { text: @tr("Icon drop unavailable"); color: Theme.fg-dim; font-size: 12px; wrap: word-wrap; vertical-stretch: 0; }
+                                if !ConfigModel.picking : enter-icon-path := FileAction { label: @tr("Enter icon path…"); icon: Icons.folder-open; enabled: !ConfigModel.saving && !ConfigModel.discard-open; clicked => { ConfigModel.icon-path-open = !ConfigModel.icon-path-open; } }
+                              }
+                            }
+                            motd-column := Rectangle { horizontal-stretch: 1; min-width: 0px; height: motd-content.preferred-height;
+                              motd-content := VerticalLayout { spacing: 6px; alignment: start;
+                                HorizontalLayout { spacing: 2px; alignment: start; min-height: 28px; max-height: 28px;
+                                    for color[index] in [#000000,#0000aa,#00aa00,#00aaaa,#aa0000,#aa00aa,#ffaa00,#aaaaaa,#555555,#5555ff,#55ff55,#55ffff,#ff5555,#ff55ff,#ffff55,#ffffff] : MotdFormat { code: ["0","1","2","3","4","5","6","7","8","9","a","b","c","d","e","f"][index]; swatch: color; is-color: true; enabled: root.editable && ConfigModel.motd-editable; clicked => { identity-panel.apply-format(self.code); } }
+                                }
+                                HorizontalLayout { spacing: 4px; alignment: start; min-height: 28px; max-height: 28px;
+                                    for code[index] in ["l","o","n","m","k","r"] : MotdFormat { code: code; caption: ["B","I","U̲","S̶","K","↺"][index]; enabled: root.editable && ConfigModel.motd-editable; clicked => { identity-panel.apply-format(code); } }
+                                }
+                                motd-frame := Rectangle { height: 80px; horizontal-stretch: 1; vertical-stretch: 0; background: Theme.surface2; border-width: 1px; border-color: motd.has-focus ? Theme.accent : Theme.control-border; border-radius: 6px;
+                                    motd := TextInput { x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px; text <=> ConfigModel.motd; enabled: root.editable; read-only: !ConfigModel.motd-editable; color: Theme.fg; selection-background-color: Theme.accent; selection-foreground-color: Theme.surface0; font-size: 14px; wrap: word-wrap; accessible-label: "MOTD"; edited => { ConfigModel.quick-edited("motd",self.text); }
+                                        key-pressed(event) => { if event.text == Key.Tab { identity-panel.selection-anchor = self.anchor-position-byte-offset; identity-panel.selection-cursor = self.cursor-position-byte-offset; identity-panel.selection-text = self.text; } reject }
+                                    }
+                                }
+                                Text { text: @tr("Plain text preview (no HTML)"); color: Theme.fg-dim; font-size: 12px; vertical-stretch: 0; }
+                                Notice { text: ConfigModel.preview; limit: 40px; }
+                              }
+                            }
+                        }
+                        if ConfigModel.picking && ConfigModel.icon-choosing : FileAction { label: @tr("Cancel icon selection"); icon: Icons.close; clicked => { ConfigModel.cancel-icon(); } }
+                        if ConfigModel.icon-status != "" : Text { text: ConfigModel.icon-status; color: Theme.fg-dim; wrap: word-wrap; font-size: 12px; vertical-stretch: 0; }
+                        }
+                        path-row := Rectangle {
+                            visible: ConfigModel.icon-path-open;
+                            min-height: ConfigModel.icon-path-open ? Desktop.control + 12px : 0px;
+                            max-height: self.min-height;
+                            vertical-stretch: 0;
+                            private property <bool> available: ConfigModel.icon-path-open && !ConfigModel.picking && !ConfigModel.saving && !ConfigModel.discard-open;
+                            HorizontalLayout { y: 12px; height: Desktop.control; spacing: 8px;
+                                icon-path := ThemedLineEdit { text <=> ConfigModel.icon-path; placeholder-text: SettingsModel.committed-require-64px-server-icons ? @tr("Path to a 64×64 PNG") : @tr("Path to a PNG"); accessible-label: @tr("Icon file path"); horizontal-stretch: 1; enabled: path-row.available; }
+                                import-icon := FileAction { label: @tr("Import icon"); hint: root.icon-hint; external-hint: true; icon: Icons.upload; enabled: path-row.available; clicked => { ConfigModel.import-icon-path(); } }
+                            }
+                        }
+                    }
                 }
-                Text { text: "MOTD"; color: Theme.fg; }
-                motd := TextInput { height: 60px; text <=> ConfigModel.motd; read-only: !ConfigModel.motd-editable; color: Theme.fg; wrap: word-wrap; accessible-label: "MOTD"; edited => { ConfigModel.quick-edited("motd",self.text); } }
-                HorizontalLayout { spacing: 2px;
-                    for code in ["0","1","2","3","4","5","6","7","8","9","a","b","c","d","e","f"] : ActionButton { label: "&" + code; min-width: 34px; enabled: ConfigModel.motd-editable; clicked => { ConfigModel.format(code,motd.anchor-position-byte-offset,motd.cursor-position-byte-offset); } }
+                // The sole height authority is Quick's intrinsic form content.
+                // Raw's preferred/document height never participates in this layout.
+                columns := Rectangle { height: quick-panel.preferred-height; vertical-stretch: 0;
+                    quick-panel := Rectangle { x: 0px; y: 0px; width: (parent.width - 12px)/2; height: self.preferred-height; preferred-height: quick-content.preferred-height; background: Theme.surface1; border-radius: 8px; border-width: 1px; border-color: Theme.edge;
+                        quick-content := VerticalLayout { padding: 16px; spacing: 6px; alignment: start;
+                            SectionTitle { text: @tr("Quick settings"); }
+                            if !ConfigModel.quick-valid : Text { text: @tr("Fix raw syntax to unlock quick settings"); color: Theme.fg-dim; font-size: 12px; wrap: word-wrap; vertical-stretch: 0; }
+                            for item in ConfigModel.quick : QuickPropertyRow { item: item; }
+                        }
+                    }
+                    raw-panel := Rectangle { x: quick-panel.x + quick-panel.width + 12px; y: 0px; width: quick-panel.width; height: quick-panel.height; background: Theme.surface1; border-radius: 8px; border-width: 1px; border-color: Theme.edge;
+                        VerticalLayout { padding: 16px; spacing: 6px;
+                            SectionTitle { text: "server.properties"; }
+                            raw := TextEdit { min-height: 0px; preferred-height: 0px; vertical-stretch: 1; text <=> ConfigModel.raw; enabled: !ConfigModel.saving && !ConfigModel.discard-open; font-family: CodeFont.family; font-size: CodeFont.size; wrap: no-wrap; accessible-label: @tr("Raw properties"); edited(text) => { ConfigModel.raw-edited(text); } }
+                        }
+                    }
                 }
-                HorizontalLayout { spacing: 4px;
-                    for code in ["l","o","n","m","k","r"] : ActionButton { label: "&" + code; min-width: 40px; enabled: ConfigModel.motd-editable; clicked => { ConfigModel.format(code,motd.anchor-position-byte-offset,motd.cursor-position-byte-offset); } }
-                    Text { text: @tr("Plain text preview (no HTML)"); color: Theme.fg-dim; vertical-alignment: center; }
-                }
-                Text { text: ConfigModel.preview; color: Theme.fg; wrap: word-wrap; max-height: 80px; overflow: elide; }
-                for item in ConfigModel.quick : QuickPropertyRow { item: item; }
             }
+            // Last paint in the scrollport; no input or layout ownership.
+            // Hover takes precedence over keyboard focus on the other action.
+            private property <bool> import-hint-active: ConfigModel.icon-path-open && import-icon.hint-active;
+            private property <bool> hint-at-import: self.import-hint-active
+                && (import-icon.hint-hovered || !pick-icon.hint-active || !pick-icon.hint-hovered);
+            private property <length> hint-center: (self.hint-at-import
+                ? import-icon.absolute-position.x + import-icon.width / 2
+                : pick-icon.absolute-position.x + pick-icon.width / 2) - self.absolute-position.x;
+            private property <length> hint-top: (self.hint-at-import
+                ? import-icon.absolute-position.y : pick-icon.absolute-position.y) - self.absolute-position.y;
+            private property <length> hint-bottom: self.hint-top + (self.hint-at-import ? import-icon.height : pick-icon.height);
+            if root.window-active && (pick-icon.hint-active || body.import-hint-active)
+                && body.hint-bottom > 0px && body.hint-top < body.visible-height : icon-action-hint := IconHint {
+                text: root.icon-hint;
+                width: min(220px, body.visible-width - 8px);
+                x: clamp(body.hint-center - self.width / 2, 4px, body.visible-width - self.width - 4px);
+                y: -body.content-y + clamp(body.hint-top >= self.height + 10px
+                    ? body.hint-top - self.height - 6px : body.hint-bottom + 6px,
+                    4px, max(4px, body.visible-height - self.height - 4px));
+                visible: body.visible-width >= 100px && body.visible-height >= self.height + 8px;
+            }
+            // Pin invisible geometry-only probes into the visible intersection;
+            // document/MOTD values are deliberately never mirrored here.
+            scroll-probe := TestProbe { x: 1px; y: -body.content-y + 1px; value: "\{body.content-y / 1px};\{body.content-height / 1px};\{body.visible-height / 1px}"; }
+            raw-scroll-probe := TestProbe { x: 2px; y: -body.content-y + 1px; value: "\{raw.content-y / 1px};\{raw.content-height / 1px};\{raw.visible-height / 1px}"; }
         }
     }
 }

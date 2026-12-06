@@ -1,0 +1,159 @@
+import { Theme } from "theme.slint";
+import { ButtonInput } from "button-input.slint";
+
+// Official Lucide0.460.1 subset; source and full licenses: icons/LICENSE and
+// THIRD_PARTY_NOTICES.md. SVGs embed at build time; no runtime asset requests.
+export global Icons {
+    out property <image> none;
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> send: @image-url("icons/send.svg");
+    out property <image> stop: @image-url("icons/square.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> terminal: @image-url("icons/square-terminal.svg");
+    out property <image> restart: @image-url("icons/rotate-cw.svg");
+    out property <image> trash: @image-url("icons/trash-2.svg");
+    out property <image> users: @image-url("icons/users.svg");
+    out property <image> cpu: @image-url("icons/cpu.svg");
+    out property <image> memory: @image-url("icons/memory-stick.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> import: @image-url("icons/cloud-download.svg");
+    out property <image> server: @image-url("icons/server.svg");
+    out property <image> close: @image-url("icons/x.svg");
+    out property <image> back: @image-url("icons/arrow-left.svg");
+    out property <image> kill: @image-url("icons/skull.svg");
+    out property <image> logs: @image-url("icons/file-text.svg");
+    out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> world: @image-url("icons/globe.svg");
+    out property <image> package: @image-url("icons/package.svg");
+    out property <image> file-plus: @image-url("icons/file-plus-2.svg");
+    out property <image> folder-plus: @image-url("icons/folder-plus.svg");
+    out property <image> upload: @image-url("icons/upload.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
+    out property <image> cut: @image-url("icons/scissors.svg");
+    out property <image> clipboard: @image-url("icons/clipboard.svg");
+    out property <image> pencil: @image-url("icons/pencil.svg");
+    out property <image> archive: @image-url("icons/archive.svg");
+    out property <image> unzip: @image-url("icons/file-archive.svg");
+    out property <image> refresh: @image-url("icons/refresh-cw.svg");
+    out property <image> folder-open: @image-url("icons/folder-open.svg");
+    out property <image> up: @image-url("icons/arrow-up.svg");
+    out property <image> down: @image-url("icons/arrow-down.svg");
+    out property <image> list: @image-url("icons/list.svg");
+    out property <image> grid: @image-url("icons/layout-grid.svg");
+    out property <image> chevron-right: @image-url("icons/chevron-right.svg");
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> select-all: @image-url("icons/list-checks.svg");
+    out property <image> undo: @image-url("icons/undo-2.svg");
+    out property <image> redo: @image-url("icons/redo-2.svg");
+    out property <image> save: @image-url("icons/save.svg");
+    // Locally drawn two-stroke magnifier, not part of the Lucide subset.
+    out property <image> search: @image-url("icons/local-search.svg");
+    // User-supplied core artwork; Purpur has a documented small-size stroke
+    // adaptation of the exact same paths. Monochrome alpha follows
+    // theme ink through UiIcon; provenance caveat: brands/cores/README.md.
+    public pure function core(kind: string) -> image {
+        return kind == "velocity" ? @image-url("brands/cores/velocity.svg")
+            : kind == "paper" ? @image-url("brands/cores/paper.svg")
+            : kind == "purpur" ? @image-url("brands/cores/purpur-small.svg")
+            : kind == "spigot" ? @image-url("brands/cores/spigot.svg")
+            : kind == "bukkit" ? @image-url("brands/cores/bukkit.svg")
+            : kind == "vanilla" ? @image-url("brands/cores/vanilla.svg")
+            : kind == "fabric" ? @image-url("brands/cores/fabric.svg")
+            : kind == "quilt" ? @image-url("brands/cores/quilt.svg")
+            : kind == "forge" ? @image-url("brands/cores/forge.svg")
+            : kind == "neoforge" ? @image-url("brands/cores/neoforge.svg")
+            : self.server;
+    }
+}
+export component UiIcon inherits Image {
+    in property <color> ink: Theme.fg-dim;
+    width: 16px; height: 16px; image-fit: contain; colorize: root.ink;
+    accessible-role: none;
+}
+export component IconHint inherits Rectangle {
+    in property <string> text;
+    width: min(320px, message.preferred-width + 16px);
+    height: message.preferred-height + 8px;
+    background: Theme.surface3; border-width: 1px; border-color: Theme.edge; border-radius: 4px;
+    accessible-role: AccessibleRole.text; accessible-label: root.text;
+    message := Text { x: 8px; y: 4px; width: parent.width - 16px; text: root.text; color: Theme.fg; font-size: 12px; wrap: word-wrap; }
+}
+
+// Scoped opt-in contrast on the actual opaque fill, not the window's theme
+// brightness. WCAG sRGB transfer function and black/white crossover luminance.
+export global IconColors {
+    public pure function linear(channel: float) -> float {
+        let c = channel / 255;
+        return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+    }
+    public pure function luminance(fill: color) -> float {
+        return 0.2126 * self.linear(fill.red) + 0.7152 * self.linear(fill.green) + 0.0722 * self.linear(fill.blue);
+    }
+    public pure function ink(fill: color) -> color { return self.luminance(fill) > 0.1791288 ? #000000 : #ffffff; }
+    public pure function accent-ink(fill: color, accent: color) -> color {
+        let a = self.luminance(accent); let b = self.luminance(fill);
+        return (max(a,b)+0.05)/(min(a,b)+0.05) >= 4.5 ? accent : self.ink(fill);
+    }
+}
+
+// Opt-in control: existing ActionButton defaults and other screens stay intact.
+// Legacy web primary/outline/subtle/ghost styles, with real keyboard semantics.
+export component IconButton inherits Rectangle {
+    private property <int> focus-serial;
+    private property <bool> keyboard-armed: true;
+    in property <string> label;
+    in property <string> context;
+    in property <string> display-label;
+    in property <image> icon;
+    in property <length> icon-size: 15px;
+    in property <string> variant: "ghost";
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    in property <bool> hint-below;
+    in property <bool> hint-right;
+    in property <bool> large: false; // legacy md header button; footer stays sm
+    in property <color> primary-color: Theme.brand;
+    in property <bool> contrast-on-fill: false;
+    out property <bool> has-focus: root.enabled && focus.has-focus && root.keyboard-armed && root.focus-serial == ButtonInput.pointer-serial;
+    out property <bool> has-hover: area.has-hover;
+    out property <color> fill: root.variant == "danger" ? (area.has-hover ? #991b1b : #b91c1c) : root.variant == "primary" ? (area.has-hover ? root.primary-color.mix(#000000,0.85) : root.primary-color) : root.variant == "ghost" ? (area.has-hover ? Theme.surface2 : transparent) : area.has-hover ? Theme.surface3 : Theme.surface2;
+    out property <color> content-ink: root.ink;
+    private property <bool> light: Theme.surface0.red + Theme.surface0.green + Theme.surface0.blue > 384;
+    private property <color> ink: root.variant == "danger" ? IconColors.ink(root.fill) : root.danger ? (root.light ? (area.has-hover ? #991b1b : #b91c1c) : (area.has-hover ? #fca5a5 : #f87171)) : root.variant == "primary" ? (root.contrast-on-fill ? IconColors.ink(root.fill) : root.light ? #ffffff : #020617) : root.light ? Theme.fg : root.variant == "outline" ? #f1f5f9 : #e2e8f0;
+    private property <length> inset: root.large ? 16px : 12px;
+    private property <length> gap: root.large ? 8px : 6px;
+    private property <string> tip: root.label + (root.context == "" ? "" : " · " + root.context);
+    callback clicked();
+    height: root.large ? 38px : 34px; vertical-stretch: 0; horizontal-stretch: 0;
+    min-width: root.display-label == "" ? 36px : caption.preferred-width + root.icon-size + 2*root.inset + root.gap;
+    preferred-width: self.min-width; max-width: self.min-width;
+    border-radius: 8px;
+    border-width: root.has-focus || root.variant != "ghost" ? 1px : 0px;
+    border-color: root.has-focus ? Theme.accent : root.variant == "primary" ? root.primary-color : Theme.control-border;
+    // Slint mix factor is the weight of SELF (pinned color.rs), so .85
+    // reproduces web darken(brand,.15), not an85%-black hover.
+    background: root.fill;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button; accessible-label: root.label; accessible-description: root.tip; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; root.clicked(); } }
+    forward-focus: focus;
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { ButtonInput.pointer-activated(); root.keyboard-armed = false; focus.focus(); root.keyboard-armed = false; root.clicked(); root.keyboard-armed = false; } }
+    // In pinned1.18.1 a disabled FocusScope ignores FocusOut *before* clearing
+    // has-focus. Keep event delivery alive, but exclude disabled controls from
+    // traversal/activation. Modal handoff can now retire the actual old owner.
+    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        changed has-focus => { if self.has-focus && root.keyboard-armed { root.focus-serial = ButtonInput.pointer-serial; } }
+        focus-changed-event(reason) => { if self.has-focus && (reason == FocusReason.tab-navigation || reason == FocusReason.programmatic) { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; } }
+        key-pressed(event) => { if root.has-focus && (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; } reject }
+    }
+    glyph := UiIcon { x: root.display-label == "" ? (parent.width - self.width)/2 : root.inset; y: (parent.height - self.height)/2; width: root.icon-size; height: root.icon-size; source: root.icon; ink: root.ink; }
+    caption := Text { x: root.inset + root.icon-size + root.gap; width: max(0px,parent.width - self.x - root.inset); height: parent.height; text: root.display-label; color: root.ink; font-size: 14px; font-weight: root.variant == "primary" ? 600 : 400; vertical-alignment: center; accessible-role: none; }
+    // Pinned1.18.1 lowers conditional Tooltip to a conditional TooltipArea,
+    // destroying its owned popup as soon as the control becomes ineligible.
+    if root.enabled : Tooltip { IconHint { text: root.tip; } }
+    if root.has-focus && !area.has-hover : focus-hint := IconHint {
+        text: root.tip; x: root.hint-right ? parent.width - self.width : 0px;
+        y: root.hint-below ? parent.height : -self.height - 6px;
+    }
+    probe-focus := Text { width: 1px; height: 1px; opacity: 0; accessible-role: text; accessible-label: root.has-focus ? "focused" : "unfocused"; }
+}

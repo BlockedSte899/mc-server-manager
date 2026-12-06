@@ -13,6 +13,8 @@ OutFile "upgrade-guard-test.exe"
   !error "Missing isolated test directory"
 !endif
 !define PRODUCTNAME "MCSM isolated guard test"
+!define LEGACYPRODUCTNAME "MCSM legacy isolated guard test"
+!define PREVIOUSPRODUCTNAME "MCSM previous Zinc isolated guard test"
 !define MAINBINARYNAME "mcsm-guard-test"
 !define UNINSTKEY "${TESTKEY}\Uninstall"
 !define MANUPRODUCTKEY "${TESTKEY}\Manufacturer"
@@ -211,6 +213,13 @@ Section
   ; verifies _?= kept the COMPLETE Unicode/spaced root, not its first word.
   !insertmacro SetTestReg "${UNINSTKEY}" "UninstallString" '$\"$TestOldRoot\uninstall.exe$\"'
   !insertmacro SetTestReg "${UNINSTKEY}" "InstallLocation" '$\"$TestOldRoot$\"'
+  ; The renamed product must recognize its previous DisplayName without
+  ; changing keys, executing a foreign product or rewriting fixture data.
+  !insertmacro SetTestReg "${UNINSTKEY}" "DisplayName" "${LEGACYPRODUCTNAME}"
+  !insertmacro AssertResolved 35
+  !insertmacro SetTestReg "${UNINSTKEY}" "DisplayName" "${PREVIOUSPRODUCTNAME}"
+  !insertmacro AssertResolved 36
+  !insertmacro SetTestReg "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
   StrCpy $R2 "radio-canary"
   StrCpy $R5 "version-canary"
   !insertmacro AssertInvoked 20

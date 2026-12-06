@@ -132,6 +132,7 @@ pub(crate) async fn checks() {
     .unwrap();
     fs::set_permissions(&java_path, fs::Permissions::from_mode(0o755)).unwrap();
     let initial = Settings {
+        theme: "dark".into(), // Existing-user fixture, not the new-user default.
         servers_dir: servers.to_string_lossy().into(),
         console_max_lines: 7654,
         notify_desktop: false,
@@ -370,6 +371,8 @@ pub(crate) async fn checks() {
     );
     m.invoke_select_language("ru".into());
     m.invoke_back();
+    assert!(m.get_exit_open());
+    m.invoke_discard_and_leave();
     assert_eq!(app.get_theme_id(), "dark");
     assert_eq!(m.get_lang(), "en");
     assert!(
@@ -397,6 +400,8 @@ pub(crate) async fn checks() {
     m.invoke_reset_custom();
     assert_eq!(m.get_custom_brand(), "#27c985");
     m.invoke_back();
+    assert!(m.get_exit_open());
+    m.invoke_discard_and_leave();
     assert_eq!(
         app.global::<Theme>().get_brand(),
         slint::Color::from_rgb_u8(170, 187, 204)
@@ -432,6 +437,7 @@ pub(crate) async fn checks() {
     m.invoke_rescan();
     until("scan started", || calls.load(Ordering::SeqCst) == 2).await;
     m.invoke_back();
+    m.invoke_discard_and_leave();
     open(&app).await;
     // Start a newer scan. Old result must not clear the new scanning flag.
     m.invoke_rescan();
@@ -455,6 +461,7 @@ pub(crate) async fn checks() {
     until("picker complete", || !m.get_picking()).await;
     assert!(m.get_servers_dir().ends_with("picked folder"));
     m.invoke_back();
+    m.invoke_discard_and_leave();
     // Failed settings write rolls back login startup and leaves core unchanged.
     open(&app).await;
     let before = core.settings.lock().await.clone();
@@ -491,6 +498,213 @@ pub(crate) async fn checks() {
     until("save newer draft", || !m.get_saving()).await;
     assert_eq!(core.settings.lock().await.max_ram_default, 8192);
     m.invoke_back();
+    app.hide().unwrap();
+    exit_regression().await;
+}
+
+async fn exit_regression() {
+    let root = tempfile::tempdir().unwrap();
+    let initial = Settings {
+        servers_dir: root.path().join("servers").to_string_lossy().into(),
+        ..Settings::default()
+    };
+    let path = root.path().join("settings.json");
+    initial.save_to(&path).unwrap();
+    let original_bytes = fs::read(&path).unwrap();
+    let core = Arc::new(CoreState::new(initial.clone()));
+    let pick_gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let app = AppWindow::new().unwrap();
+    let session = connect_session(
+        &app,
+        core.clone(),
+        SettingsDependencies {
+            path: path.clone(),
+            autostart: Arc::new(DesktopAutostart {
+                config_root: root.path().join("xdg"),
+                executable: root.path().join("app"),
+            }),
+            discover: Arc::new(|| Box::pin(async { Vec::new() })),
+            pick_folder: Arc::new({
+                let gate = pick_gate.clone();
+                move |_| {
+                    let gate = gate.clone();
+                    Box::pin(async move {
+                        gate.acquire().await.unwrap().forget();
+                        Some("/never-apply-fixture".into())
+                    })
+                }
+            }),
+        },
+    );
+    app.show().unwrap();
+    open(&app).await;
+    let m = app.global::<SettingsModel>();
+    m.set_query("RAM".into());
+    m.invoke_filter();
+    m.set_min_ram("64".into());
+    m.invoke_edited();
+    m.invoke_select_theme("nord".into());
+    m.invoke_select_language("ru".into());
+    click(&app, "SettingsScreen::back");
+    assert!(m.get_exit_open());
+    m.invoke_open(); // Never replace an already-mounted session.
+    m.invoke_select_theme("dark".into());
+    m.invoke_select_language("en".into());
+    m.invoke_pick_directory();
+    m.invoke_rescan();
+    m.invoke_save();
+    assert!(!m.get_picking() && !m.get_scanning() && !m.get_saving());
+    key(&app, Key::Return);
+    assert!(!m.get_exit_open());
+    assert_eq!(m.get_query(), "RAM");
+    assert_eq!(m.get_min_ram(), "64");
+    assert_eq!(
+        (m.get_theme().as_str(), m.get_lang().as_str()),
+        ("nord", "ru")
+    );
+    assert_eq!(fs::read(&path).unwrap(), original_bytes);
+
+    click(&app, "SettingsScreen::back");
+    click(&app, "SettingsScreen::save-and-leave");
+    assert!(!m.get_exit_open() && m.get_dirty());
+    assert!(m.get_error().contains("128"));
+    assert_eq!(app.get_current_screen(), "settings");
+    assert_eq!(fs::read(&path).unwrap(), original_bytes);
+
+    m.set_min_ram("1024".into());
+    m.invoke_edited();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    click(&app, "SettingsScreen::back");
+    click(&app, "SettingsScreen::save-and-leave");
+    until("exit write error", || !m.get_saving()).await;
+    assert!(!m.get_exit_open() && m.get_dirty() && !m.get_error().is_empty());
+    assert_eq!(app.get_current_screen(), "settings");
+    assert_eq!(*core.settings.lock().await, initial);
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, original_bytes).unwrap();
+
+    let held = core.process.configuration.lock().await;
+    m.invoke_back();
+    m.invoke_save_and_leave();
+    assert!(m.get_exit_open() && m.get_saving());
+    m.invoke_stay();
+    m.invoke_discard_and_leave();
+    m.invoke_open();
+    assert!(m.get_exit_open() && m.get_dirty());
+    // Only test code can inject this revision while the form is blocked.
+    // It exercises the completion's defensive revision comparison directly.
+    m.set_min_ram("1536".into());
+    lock(&session).revision += 1;
+    drop(held);
+    until("older exit snapshot committed", || !m.get_saving()).await;
+    assert_eq!(app.get_current_screen(), "settings");
+    assert_eq!(core.settings.lock().await.min_ram_default, 1024);
+    assert_eq!(m.get_min_ram(), "1536");
+    assert!(!m.get_exit_open() && m.get_dirty());
+    m.invoke_back();
+    m.invoke_save_and_leave();
+    until("latest snapshot saved and left", || {
+        app.get_current_screen() == "servers"
+    })
+    .await;
+    let saved: Settings = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.min_ram_default, 1536);
+    assert_eq!((saved.theme.as_str(), saved.lang.as_str()), ("nord", "ru"));
+
+    open(&app).await;
+    m.invoke_select_theme("dark".into());
+    m.invoke_select_language("en".into());
+    m.invoke_pick_directory();
+    click(&app, "SettingsScreen::back");
+    click(&app, "SettingsScreen::discard-and-leave");
+    open(&app).await;
+    pick_gate.add_permits(1);
+    turn().await;
+    assert_eq!(m.get_servers_dir(), initial.servers_dir);
+    assert_eq!(app.get_theme_id(), "nord");
+    assert_eq!(m.get_lang(), "ru");
+    assert!(!m.get_dirty());
+    assert_eq!(
+        serde_json::from_slice::<Settings>(&fs::read(&path).unwrap()).unwrap(),
+        saved
+    );
+    // Font preferences use the real Settings save/discard pipeline. Only their
+    // preview samples change in this running app; activation is startup-only.
+    m.set_category("fonts".into());
+    m.invoke_filter();
+    let active_ui = app.global::<crate::Typography>().get_ui_family();
+    let active_code = app.global::<crate::Typography>().get_code_family();
+    element(&app, "SettingsScreen::font-ui-monocraft").invoke_accessible_default_action();
+    element(&app, "SettingsScreen::font-code-monocraft").invoke_accessible_default_action();
+    m.set_mods_page_size("50".into());
+    m.invoke_edited();
+    assert_eq!(m.get_ui_font(), "monocraft");
+    assert_eq!(m.get_code_font(), "monocraft");
+    assert!(m.get_dirty());
+    m.invoke_save();
+    until("font settings committed", || !m.get_saving()).await;
+    assert!(m.get_error().is_empty());
+    let fonts_saved: Settings = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        (fonts_saved.ui_font.as_str(), fonts_saved.code_font.as_str()),
+        ("monocraft", "monocraft")
+    );
+    assert_eq!(fonts_saved.min_ram_default, saved.min_ram_default);
+    assert_eq!(fonts_saved.mods_page_size, 50);
+    assert_eq!(fonts_saved.theme, saved.theme);
+    assert_eq!(app.global::<crate::Typography>().get_ui_family(), active_ui);
+    assert_eq!(
+        app.global::<crate::Typography>().get_code_family(),
+        active_code
+    );
+    assert!(
+        !crate::font_view::apply_startup(&app, "monocraft", "monocraft"),
+        "never reshape a visible app"
+    );
+    m.invoke_select_font("code".into(), "system".into());
+    m.invoke_select_font("ui".into(), "../../arbitrary.ttf".into());
+    assert!(!m.get_dirty());
+    assert_eq!(m.get_code_font(), "monocraft");
+    m.invoke_select_font("ui".into(), "dejavu".into());
+    m.invoke_select_font("code".into(), "dejavu".into());
+    m.set_mods_page_size("10".into());
+    m.invoke_edited();
+    m.invoke_back();
+    assert!(m.get_exit_open());
+    m.invoke_discard_and_leave();
+    open(&app).await;
+    assert_eq!(m.get_ui_font(), "monocraft");
+    assert_eq!(m.get_code_font(), "monocraft");
+    assert_eq!(m.get_mods_page_size(), "50");
+    assert_eq!(
+        app.global::<crate::Typography>().get_code_family(),
+        active_code
+    );
+    assert_eq!(
+        serde_json::from_slice::<Settings>(&fs::read(&path).unwrap()).unwrap(),
+        fonts_saved
+    );
+    let restarted = AppWindow::new().unwrap();
+    assert!(crate::font_view::apply_startup(
+        &restarted,
+        &fonts_saved.ui_font,
+        &fonts_saved.code_font
+    ));
+    assert_eq!(
+        restarted.global::<crate::Typography>().get_ui_family(),
+        "Monocraft"
+    );
+    assert_eq!(
+        restarted.global::<crate::Typography>().get_code_family(),
+        "Monocraft"
+    );
+    assert!(
+        !crate::font_view::apply_startup(&restarted, "system", "dejavu"),
+        "initialization is one-shot"
+    );
+    restarted.show().unwrap();
+    restarted.hide().unwrap();
     app.hide().unwrap();
 }
 
@@ -529,8 +743,9 @@ async fn directory_change_refuses_running_and_old_start_snapshot() {
         "fixture".into(),
         RunningServer {
             pid,
-            child,
-            stdin,
+            child: Arc::new(tokio::sync::Mutex::new(child)),
+            stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
+            stop_requested: Default::default(),
             console: Arc::new(Mutex::new(RingBuffer::new(16))),
             started_at: Instant::now(),
         },
@@ -544,9 +759,9 @@ async fn directory_change_refuses_running_and_old_start_snapshot() {
         .contains("Stop all"));
     assert!(*core.settings.lock().await == old);
     assert!(!deps.path.exists());
-    let mut running = core.process.running.lock().await.remove("fixture").unwrap();
-    running.child.kill().await.unwrap();
-    running.child.wait().await.unwrap();
+    let running = core.process.running.lock().await.remove("fixture").unwrap();
+    running.child.lock().await.kill().await.unwrap();
+    running.child.lock().await.wait().await.unwrap();
     save_draft(&core, &deps, next, Some(false), false)
         .await
         .unwrap();

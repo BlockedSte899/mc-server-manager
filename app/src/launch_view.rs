@@ -84,6 +84,7 @@ impl Controller {
         s.meta = None;
         s.settings = None;
         let m = app.global::<LaunchModel>();
+        m.set_session_sequence(m.get_session_sequence().wrapping_add(1));
         m.set_server_id("".into());
         m.set_loading(false);
         m.set_ready(false);
@@ -91,10 +92,12 @@ impl Controller {
         m.set_dirty(false);
         m.set_applying(false);
         m.set_version_open(false);
+        m.set_custom_version_open(false);
         m.set_confirm_open(false);
         m.set_versions_loading(false);
         m.set_loaders_loading(false);
         m.set_scanning(false);
+        m.set_java_scanned(false);
         m.set_picking(false);
         m.set_resolving(false);
     }
@@ -322,7 +325,6 @@ impl Controller {
                     return;
                 }
                 let m = app.global::<LaunchModel>();
-                m.set_scanning(false);
                 m.set_java_installs(ModelRc::new(VecModel::from(
                     rows.into_iter()
                         .map(|j| JavaInstallItem {
@@ -333,6 +335,8 @@ impl Controller {
                         })
                         .collect::<Vec<_>>(),
                 )));
+                m.set_java_scanned(true);
+                m.set_scanning(false);
             });
         });
     }
@@ -345,6 +349,9 @@ impl Controller {
             let s = self.session();
             (s.generation, s.revision)
         };
+        // A viewer opened before this pick must stay retired even if the
+        // picker is already done when Slint next evaluates its bindings.
+        m.set_java_pick_sequence(m.get_java_pick_sequence().wrapping_add(1));
         m.set_picking(true);
         let path = m.get_java_path().to_string();
         let this = self.clone();
@@ -384,6 +391,31 @@ impl Controller {
         m.set_java_path(path.into());
         self.edited(app);
     }
+    fn choose_detected_java(
+        &self,
+        app: &AppWindow,
+        path: slint::SharedString,
+        sequence: i32,
+    ) -> bool {
+        let m = app.global::<LaunchModel>();
+        let view = app.global::<crate::ServerView>();
+        if app.global::<crate::Nav>().get_current_screen() != "server"
+            || view.get_active_tab() != "launch"
+            || m.get_server_id() != view.get_server_id()
+            || m.get_session_sequence() != sequence
+            || self.session().meta.is_none()
+            || m.get_picking()
+            || m.get_version_open()
+            || m.get_confirm_open()
+            || app.global::<crate::DesktopModel>().get_quitting()
+            || path.trim().is_empty()
+            || !m.get_java_installs().iter().any(|row| row.path == path)
+        {
+            return false;
+        }
+        self.select_java(app, path.into());
+        true
+    }
     fn open_versions(&self, app: &AppWindow) {
         let m = app.global::<LaunchModel>();
         if m.get_saving() || m.get_applying() {
@@ -398,6 +430,7 @@ impl Controller {
             (s.generation, s.dialog, meta.core, meta.mc_version)
         };
         m.set_version_open(true);
+        m.set_custom_version_open(false);
         m.set_confirm_open(false);
         m.set_version_error("".into());
         m.set_progress(-1.);
@@ -486,7 +519,7 @@ impl Controller {
             return;
         }
         let m = app.global::<LaunchModel>();
-        if m.get_applying() {
+        if m.get_applying() || !m.get_version_open() || m.get_picked_version() == version {
             return;
         }
         m.set_picked_version(version.into());
@@ -640,6 +673,14 @@ pub(crate) fn connect(
             }
         }
     });
+    app.global::<LaunchModel>().on_choose_detected_java({
+        let c = c.clone();
+        move |path, sequence| {
+            c.weak
+                .upgrade()
+                .is_some_and(|app| c.choose_detected_java(&app, path, sequence))
+        }
+    });
     app.global::<LaunchModel>().on_select_version({
         let c = c.clone();
         move |version| {
@@ -653,7 +694,7 @@ pub(crate) fn connect(
         move |loader| {
             if let Some(app) = c.weak.upgrade() {
                 let m = app.global::<LaunchModel>();
-                if c.session().meta.is_some() && !m.get_applying() {
+                if c.session().meta.is_some() && m.get_version_open() && !m.get_applying() {
                     m.set_picked_loader(loader);
                     m.set_confirm_open(false);
                 }
@@ -847,9 +888,7 @@ fn patch_card(app: &AppWindow, meta: &ServerMeta, directory: &std::path::Path, c
     for index in 0..model.row_count() {
         if let Some(mut row) = model.row_data(index) {
             if row.id == meta.id {
-                row.name = meta.name.clone().into();
-                row.mc_version = meta.mc_version.clone().into();
-                row.mem_max_mib = meta.max_ram.clamp(0, i32::MAX as i64) as i32;
+                crate::server_card::apply_metadata(&mut row, meta);
                 model.set_row_data(index, row);
                 break;
             }

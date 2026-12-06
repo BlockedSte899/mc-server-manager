@@ -1,4 +1,8 @@
+#[cfg(target_os = "linux")]
+pub(crate) mod backups;
 pub mod config;
+pub mod core_change;
+pub mod display_name;
 pub mod export;
 pub mod files;
 pub mod installers;

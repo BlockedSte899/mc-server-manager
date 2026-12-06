@@ -31,6 +31,7 @@ pub(crate) struct FakeCore {
     pub fail: AtomicBool,
     pub gate: Mutex<Option<Arc<Gate>>>,
     pub runtime_mode: AtomicUsize,
+    pub selected: Mutex<Vec<(String, String, Option<String>)>>,
 }
 use std::sync::Mutex;
 impl Default for FakeCore {
@@ -40,11 +41,17 @@ impl Default for FakeCore {
             fail: AtomicBool::new(false),
             gate: Mutex::new(None),
             runtime_mode: AtomicUsize::new(0),
+            selected: Mutex::new(Vec::new()),
         }
     }
 }
 impl CoreIo for FakeCore {
-    fn resolve(&self, _: CreateServerRequest) -> Job<Result<Artifact, String>> {
+    fn resolve(&self, request: CreateServerRequest) -> Job<Result<Artifact, String>> {
+        self.selected.lock().unwrap().push((
+            request.core,
+            request.mc_version,
+            request.loader_version,
+        ));
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             Ok(Artifact {
@@ -192,13 +199,25 @@ fn validation_all_cores_unicode_tokens_java25_and_bounds() {
 }
 #[tokio::test]
 async fn every_core_real_staging_publication_defaults_and_unicode_properties() {
-    let (_temp, core, _, deps) = setup();
+    let (_temp, core, io, deps) = setup();
     for kind in CORES {
         let meta = create(core.clone(), request(kind), deps.clone(), context())
             .await
             .unwrap();
         let settings = core.settings.lock().await.clone();
         let root = settings.server_folder(&meta.id);
+        let expected = request(kind);
+        assert_eq!(
+            io.selected.lock().unwrap().last().unwrap(),
+            &(
+                kind.into(),
+                expected.mc_version.clone(),
+                expected.loader_version.clone()
+            )
+        );
+        assert_eq!(meta.core, kind);
+        assert_eq!(meta.mc_version, expected.mc_version);
+        assert_eq!(meta.loader_version, expected.loader_version);
         assert!(root.join("server.jar").is_file());
         assert!(!meta.auto_start_on_boot);
         assert!(!meta.auto_restart_on_crash);

@@ -1,72 +1,396 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton } from "widgets.slint";
-import { ThemedLineEdit, ThemedCheckBox, ThemedComboBox } from "themed-widgets.slint";
+import { ConfigSwitch } from "config-controls.slint";
+import { Icons, UiIcon, IconColors, IconHint } from "icons.slint";
 import { WizardModel } from "provision-models.slint";
+import { ServerBackupsModel } from "backups-model.slint";
+import { DesktopModel } from "desktop-model.slint";
+import { ButtonInput } from "button-input.slint";
+
+// Local density/focus rules: other screens retain their existing controls.
+component WizardButton inherits Rectangle {
+    private property <int> focus-serial;
+    private property <bool> keyboard-armed: true;
+    private property <bool> keyboard-focus: focus.has-focus && root.keyboard-armed && root.focus-serial == ButtonInput.pointer-serial;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> accent: false;
+    in property <bool> subtle: false;
+    in property <bool> selected: false;
+    in property <bool> server-plus: false;
+    in property <image> icon;
+    in property <bool> icon-only: false;
+    private property <color> fill: root.accent ? (root.enabled && area.pressed ? Theme.accent.mix(#000000,0.72) : root.enabled && area.has-hover ? Theme.accent.mix(#000000,0.85) : Theme.accent) : root.enabled && area.pressed ? Theme.edge : root.selected || (root.enabled && area.has-hover) ? Theme.surface3 : root.subtle ? transparent : Theme.surface2;
+    private property <color> ink: root.accent ? IconColors.ink(root.fill) : root.subtle ? IconColors.accent-ink(Theme.surface1,Theme.accent) : Theme.fg;
+    callback clicked();
+    height: 34px; min-width: root.icon-only ? 34px : max(34px, caption.preferred-width + (root.server-plus ? 44px : root.icon.width > 0 ? 38px : 16px));
+    vertical-stretch: 0; horizontal-stretch: 0;
+    border-radius: 6px;
+    background: root.fill;
+    opacity: root.enabled ? 1 : 0.4;
+    border-width: root.enabled && root.keyboard-focus ? 2px : root.selected ? 1px : 0px;
+    border-color: root.enabled && root.keyboard-focus && root.accent ? root.ink : Theme.accent;
+    forward-focus: focus;
+    accessible-role: button; accessible-label: root.label;
+    accessible-description: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; root.clicked(); } }
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { ButtonInput.pointer-activated(); root.keyboard-armed = false; focus.focus(); root.clicked(); root.keyboard-armed = false; } }
+    if root.icon-only : UiIcon { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; source: root.icon; ink: root.ink; }
+    HorizontalLayout {
+        visible: !root.icon-only;
+        x: 0px; y: 0px; width: 100%; height: 34px;
+        padding-left: 8px; padding-right: 8px; spacing: 6px; alignment: center;
+        if root.server-plus : Rectangle {
+            width: 22px; height: 34px; horizontal-stretch: 0; vertical-stretch: 0;
+          server-plus := Rectangle {
+            x: 0px; y: (parent.height - self.height)/2; width: 22px; height: 16px;
+            // Composition of the already bundled Lucide server and plus;
+            // no new asset, external request or shield/security metaphor.
+            UiIcon { x: 0px; y: 0px; source: Icons.server; ink: root.ink; }
+            Rectangle { x: 12px; y: 6px; width: 10px; height: 10px; background: root.fill;
+                UiIcon { x: 0px; y: 0px; width: 10px; height: 10px; source: Icons.plus; ink: root.ink; }
+            }
+          }
+        }
+        if !root.server-plus && root.icon.width > 0 : Rectangle {
+            width: 16px; height: 34px; horizontal-stretch: 0;
+            glyph := UiIcon { x: 0px; y: 9px; width: 16px; height: 16px; source: root.icon; ink: root.ink; }
+        }
+        caption := Text { text: root.label; color: root.ink; font-size: 13px; font-weight: root.server-plus ? 700 : 400; vertical-alignment: center; accessible-role: none; }
+    }
+    focus := FocusScope {
+        x: 0px; y: 0px; width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        changed has-focus => { if self.has-focus && root.keyboard-armed { root.focus-serial = ButtonInput.pointer-serial; } }
+        focus-changed-event(reason) => { if self.has-focus && reason == FocusReason.tab-navigation { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; } }
+        key-pressed(event) => {
+            if root.enabled && root.keyboard-focus && (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    if root.icon-only && root.enabled : Tooltip { IconHint { text: root.label; } }
+}
+component WizardInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <InputType> input-type: InputType.text;
+    in property <bool> enabled: true;
+    in property <bool> read-only: false;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted();
+    min-width: 160px; min-height: 34px; max-height: 34px; vertical-stretch: 0; horizontal-stretch: 1;
+    background: Theme.surface2; border-radius: 6px; border-width: 1px;
+    border-color: root.enabled && input.has-focus ? Theme.accent : Theme.control-border;
+    opacity: root.enabled ? 1 : 0.45;
+    forward-focus: input;
+    accessible-role: text-input; accessible-enabled: root.enabled;
+    accessible-read-only: root.read-only;
+    accessible-value: root.input-type == InputType.password ? "" : root.text;
+    accessible-placeholder-text: root.placeholder-text;
+    accessible-action-set-value(value) => { if root.enabled && !root.read-only { root.text = value; root.edited(value); } }
+    input := TextInput {
+        // Slint reveals the focused item's bounds, not its decorative parent.
+        // Cover the whole 34px frame vertically so Tab reveals both borders.
+        // Keep horizontal text padding; center the same 14px text/caret inside.
+        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+        vertical-alignment: center;
+        single-line: true; enabled: root.enabled; read-only: root.read-only;
+        input-type: root.input-type; text <=> root.text;
+        color: Theme.fg; selection-background-color: Theme.accent; selection-foreground-color: IconColors.ink(Theme.accent);
+        font-size: 14px; accessible-role: none;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+    }
+    if root.text == "" : Text {
+        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+        text: root.placeholder-text; color: Theme.fg-dim; font-size: 14px;
+        vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+}
+// Controller-owned drafts must not be two-way linked to the global model:
+// version-edited needs the OLD version to invalidate loader requests first.
+// Native typing/a11y may detach the local editable text binding, but never this
+// independent read-only model projection. Acknowledgements leave the native
+// cursor/selection alone; only an actually different model value replaces text.
+component WizardDraftInput inherits WizardInput {
+    in property <string> model-text;
+    text: root.model-text;
+    changed model-text => { if root.text != root.model-text { root.text = root.model-text; } }
+}
+component WizardLabel inherits Text {
+    color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-stretch: 0;
+}
+component WizardHint inherits Text {
+    color: Theme.fg-dim; font-size: 12px; wrap: word-wrap; vertical-stretch: 0;
+}
+component WizardDisclosure inherits Rectangle {
+    private property <int> focus-serial;
+    private property <bool> keyboard-armed: true;
+    private property <bool> keyboard-focus: focus.has-focus && root.keyboard-armed && root.focus-serial == ButtonInput.pointer-serial;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> expanded;
+    callback clicked();
+    min-height: 24px; max-height: 24px; vertical-stretch: 0;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-expandable: true; accessible-expanded: root.expanded;
+    accessible-action-default => { if root.enabled { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; root.clicked(); } }
+    forward-focus: focus;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.enabled && area.has-hover ? Theme.surface2 : transparent;
+    border-radius: 4px; border-width: root.enabled && root.keyboard-focus ? 1px : 0px; border-color: Theme.accent;
+    caption := Text { x: 0px; y: 0px; width: 100%; height: 100%; text: root.label; color: IconColors.accent-ink(Theme.surface1,Theme.accent); font-size: 12px; vertical-alignment: center; accessible-role: none; }
+    Rectangle { x: 0px; y: 20px; width: min(parent.width, caption.preferred-width); height: 1px; background: caption.color; }
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { ButtonInput.pointer-activated(); root.keyboard-armed = false; focus.focus(); root.clicked(); root.keyboard-armed = false; } }
+    focus := FocusScope { x: 0px; y: 0px; width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        changed has-focus => { if self.has-focus && root.keyboard-armed { root.focus-serial = ButtonInput.pointer-serial; } }
+        focus-changed-event(reason) => { if self.has-focus && reason == FocusReason.tab-navigation { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; } }
+        key-pressed(event) => { if root.enabled && root.keyboard-focus && (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; } reject }
+    }
+}
+// Same themed catalog presentation, with bounded text and keyboard selection.
+// The model is read-only; choosing an entry only invokes the existing callback.
+component WizardCombo inherits Rectangle {
+    in property <[string]> model;
+    in property <string> current-value;
+    in property <string> placeholder-text;
+    in property <bool> enabled: true;
+    in property <bool> core-icons;
+    // Core popup bounds in host-window coordinates, supplied by the form's
+    // visible scrollport, not its taller/scrolled content.
+    in property <length> popup-viewport-y;
+    in property <length> popup-viewport-height;
+    private property <length> option-height: 32px;
+    private property <length> popup-inset: 1px;
+    private property <length> popup-edge-gap: 4px;
+    private property <length> popup-top: root.popup-viewport-y + root.popup-edge-gap;
+    private property <length> popup-bottom: max(root.popup-top, root.popup-viewport-y + root.popup-viewport-height - root.popup-edge-gap);
+    private property <length> anchor-top: clamp(root.absolute-position.y, root.popup-top, root.popup-bottom);
+    private property <length> anchor-bottom: clamp(root.absolute-position.y + root.height, root.popup-top, root.popup-bottom);
+    private property <length> room-above: root.anchor-top - root.popup-top;
+    private property <length> room-below: root.popup-bottom - root.anchor-bottom;
+    private property <length> desired-popup-height: min(root.model.length, 8) * root.option-height + 2 * root.popup-inset;
+    private property <bool> popup-above: root.room-below < root.desired-popup-height && root.room-above > root.room-below;
+    private property <length> popup-room: root.popup-above ? root.room-above : root.room-below;
+    private property <int> popup-rows: min(root.model.length, 8, max(0, floor((root.popup-room - 2 * root.popup-inset) / root.option-height)));
+    private property <length> bounded-popup-height: root.popup-rows * root.option-height + 2 * root.popup-inset;
+    private property <length> popup-origin-y: root.popup-above ? root.anchor-top - root.bounded-popup-height : root.anchor-bottom;
+    private property <int> selection: -1;
+    callback selected(string);
+    min-width: 160px; min-height: 34px; max-height: 34px; vertical-stretch: 0; horizontal-stretch: 1;
+    background: root.enabled && combo-area.has-hover ? Theme.surface3 : Theme.surface2; border-radius: 6px; border-width: 1px;
+    border-color: root.enabled && focus.has-focus ? Theme.accent : Theme.control-border;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: combobox; accessible-value: root.current-value;
+    accessible-enabled: root.enabled; accessible-expandable: root.model.length > 0;
+    accessible-action-expand => { if root.enabled && root.model.length > 0 { popup.show(); } }
+    forward-focus: focus;
+    // A custom/externally changed value is not a row selection. Home/End give
+    // deterministic access to the catalog without changing the typed draft.
+    changed current-value => { if root.model[root.selection] != root.current-value { root.selection = -1; } }
+    changed model => { root.selection = -1; }
+    function choose(index: int) {
+        if root.enabled && index >= 0 && index < root.model.length {
+            root.selection = index;
+            root.selected(root.model[index]);
+        }
+    }
+    if root.core-icons : core-glyph := UiIcon { x: 10px; y: (root.height - self.height) / 2; width: 16px; height: 16px; source: Icons.core(root.current-value); ink: Theme.fg; }
+    value-label := Text {
+        x: root.core-icons ? 34px : 10px; y: 0px; width: max(0px, parent.width - self.x - 26px); height: parent.height;
+        text: root.current-value != "" ? root.current-value : root.placeholder-text;
+        color: root.current-value != "" ? Theme.fg : Theme.fg-dim;
+        font-size: 14px; vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    UiIcon { x: parent.width - 26px; y: 9px; source: Icons.chevron-down; ink: Theme.fg-dim; }
+    combo-area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); if root.model.length > 0 { popup.show(); } } }
+    focus := FocusScope {
+        x: 0px; y: 0px; width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => {
+            if !root.enabled { return reject; }
+            if event.text == Key.DownArrow { root.choose(min(root.selection + 1, root.model.length - 1)); return accept; }
+            if event.text == Key.UpArrow { root.choose(max(0, root.selection - 1)); return accept; }
+            if event.text == Key.Home { root.choose(0); return accept; }
+            if event.text == Key.End { root.choose(root.model.length - 1); return accept; }
+            if event.text == " " || event.text == Key.Return { if root.model.length > 0 { popup.show(); } return accept; }
+            if event.text == Key.Escape { popup.close(); return accept; }
+            reject
+        }
+    }
+    popup := PopupWindow {
+        y: root.core-icons ? root.popup-origin-y - root.absolute-position.y : root.height;
+        width: root.width;
+        height: root.core-icons ? root.bounded-popup-height : min(root.model.length * 32px, 256px);
+        popup-frame := Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%; clip: root.core-icons;
+        background: Theme.surface1; border-width: 1px; border-color: Theme.edge;
+        option-scroll := ScrollView {
+            x: root.core-icons ? root.popup-inset : 0px; y: self.x;
+            width: parent.width - 2 * self.x; height: parent.height - 2 * self.y;
+            horizontal-scrollbar-policy: root.core-icons ? always-off : as-needed;
+            content-width: self.visible-width;
+            content-height: option-list.preferred-height;
+            option-list := VerticalLayout {
+            spacing: 0px; alignment: start;
+            for value[index] in root.model : option-row := Rectangle {
+                private property <bool> chosen: value == root.current-value;
+                // Core selection is authoritative, never inferred from hover.
+                // Other WizardCombo uses retain their previous appearance.
+                private property <color> option-fill: root.core-icons
+                    ? (self.chosen ? Theme.surface1.mix(Theme.accent,0.84) : area.has-hover ? Theme.surface1.mix(Theme.fg,0.94) : Theme.surface1)
+                    : area.has-hover || self.chosen ? Theme.surface3 : Theme.surface1;
+                height: root.option-height; vertical-stretch: 0;
+                background: self.option-fill;
+                accessible-role: button; accessible-label: value; accessible-enabled: root.enabled;
+                accessible-checkable: root.core-icons; accessible-checked: root.core-icons && self.chosen;
+                accessible-action-default => { root.choose(index); popup.close(); }
+                if root.core-icons : option-glyph := UiIcon { x: 10px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: Icons.core(value); ink: Theme.fg; }
+                option-label := Text { x: root.core-icons ? 34px : 10px; y: 0px; width: max(0px,parent.width - self.x - (root.core-icons ? 36px : 10px)); height: parent.height; text: value; color: Theme.fg; font-size: 14px; vertical-alignment: center; overflow: elide; accessible-role: none; }
+                if root.core-icons && option-row.chosen : option-check := Text { x: parent.width - 28px; y: 0px; width: 14px; height: parent.height; text: "✓"; color: Theme.fg; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+                area := TouchArea { enabled: root.enabled; clicked => { root.choose(index); popup.close(); focus.focus(); } }
+                if root.core-icons : probe-option-state := Text {
+                    width: 1px; height: 1px; opacity: 0; accessible-role: text;
+                    accessible-label: value + "|" + (option-row.chosen ? "selected" : "unselected") + "|" + (area.has-hover ? "hover" : "rest") + "|\{option-row.option-fill.red},\{option-row.option-fill.green},\{option-row.option-fill.blue}";
+                }
+            }
+        } }
+        if root.core-icons : probe-popup-geometry := Text {
+            x: 0px; y: 0px; width: 1px; height: 1px; opacity: 0; accessible-role: text;
+            // Requested host-window origin + actual frame/scrollport extents.
+            // Unlike absolute-position inside PopupWindow, origin includes
+            // the enclosing popup's anchor offset.
+            accessible-label: "\{root.absolute-position.x / 1px}|\{root.popup-origin-y / 1px}|\{popup-frame.width / 1px}|\{popup-frame.height / 1px}|\{option-scroll.visible-height / 1px}|\{option-scroll.content-height / 1px}|\{option-scroll.content-y / 1px}|" + (root.popup-above ? "above" : "below");
+        }
+        }
+    }
+}
+
 export component WizardScreen inherits Rectangle {
     background: Theme.surface0;
-    private property <bool> editable: WizardModel.ready && !WizardModel.busy;
-    VerticalLayout { padding: 24px; spacing: 12px;
-        HorizontalLayout { spacing: 16px;
-            back := ActionButton { label: @tr("Back to Servers"); min-width: 180px; enabled: !WizardModel.busy; clicked => { WizardModel.back(); } }
-            Text { text: WizardModel.core == "velocity" ? @tr("New Velocity proxy") : @tr("New Minecraft server"); font-size: 22px; color: Theme.fg; vertical-alignment: center; }
-        }
-        body := ScrollView { vertical-stretch: 1; content-width: self.width;
-            VerticalLayout { spacing: 10px; padding-right: 18px;
-                Text { text: @tr("Server name"); color: Theme.fg; }
-                name := ThemedLineEdit { text <=> WizardModel.name; enabled: root.editable; accessible-label: @tr("Server name"); }
-                HorizontalLayout { spacing: 16px;
-                    VerticalLayout { spacing: 6px;
-                        Text { text: @tr("Core"); color: Theme.fg; }
-                        core := ThemedComboBox { model: ["velocity","paper","purpur","spigot","bukkit","vanilla","fabric","quilt","forge","neoforge"]; current-value: WizardModel.core; enabled: root.editable; accessible-label: @tr("Core"); selected(value) => { WizardModel.core-edited(value); } }
+    private property <bool> available: !WizardModel.busy && !DesktopModel.quitting && ServerBackupsModel.restore-warning == "";
+    private property <bool> editable: WizardModel.ready && root.available;
+    // One native scroll surface owns header, content-height card and actions.
+    // No footer/spacer consumes the remainder of a tall window.
+    body := ScrollView {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        content-width: self.width;
+        content-height: work.height + 40px;
+        work := Rectangle {
+            x: (parent.width - self.width) / 2; y: 20px;
+            width: min(root.width - 48px, 640px);
+            height: work-layout.preferred-height;
+            work-layout := VerticalLayout {
+                spacing: 16px;
+                header := Rectangle {
+                    height: 52px; vertical-stretch: 0;
+                    VerticalLayout { x: 0px; y: 0px; width: max(0px, import-actions.x - 12px); spacing: 4px;
+                        title := Text { text: WizardModel.core == "velocity" ? @tr("New Velocity proxy") : @tr("New Minecraft server"); font-size: 20px; font-weight: 600; color: Theme.fg; vertical-stretch: 0; overflow: elide; }
+                        WizardHint { text: @tr("Choose a core, version and resources."); }
                     }
-                    VerticalLayout { spacing: 6px;
-                        Text { text: WizardModel.core == "velocity" ? @tr("Velocity version") : @tr("Minecraft version"); color: Theme.fg; }
-                        version := ThemedLineEdit { text: WizardModel.mc-version; enabled: root.editable; accessible-label: @tr("Custom version"); placeholder-text: @tr("Enter an exact version"); edited(value) => { WizardModel.version-edited(value); } }
-                    }
-                }
-                HorizontalLayout { spacing: 12px;
-                    load-versions := ActionButton { label: WizardModel.loading-versions ? @tr("Loading…") : @tr("Load versions"); min-width: 190px; enabled: root.editable && !WizardModel.loading-versions; clicked => { WizardModel.load-versions(); } }
-                    version-choice := ThemedComboBox { model: WizardModel.versions; current-value: WizardModel.mc-version; enabled: root.editable; accessible-label: @tr("Available versions"); selected(value) => { WizardModel.version-edited(value); } }
-                    if WizardModel.core == "vanilla" || WizardModel.core == "fabric" || WizardModel.core == "quilt" : snapshots := ThemedCheckBox { text: @tr("Include snapshots"); checked: WizardModel.include-snapshots; enabled: root.editable; toggled => { WizardModel.snapshots-edited(self.checked); } }
-                }
-                Text { text: @tr("Offline: enter a custom version, or explicitly load the catalog. First entry is latest/recommended."); color: Theme.fg-dim; wrap: word-wrap; }
-                if WizardModel.core == "fabric" || WizardModel.core == "quilt" || WizardModel.core == "forge" || WizardModel.core == "neoforge" : VerticalLayout { spacing: 8px;
-                    Text { text: @tr("Loader version"); color: Theme.fg; }
-                    HorizontalLayout { spacing: 12px;
-                        loader := ThemedLineEdit { text: WizardModel.loader-version; enabled: root.editable; accessible-label: @tr("Custom loader version"); edited(value) => { WizardModel.loader-edited(value); } }
-                        loader-choice := ThemedComboBox { model: WizardModel.loaders; current-value: WizardModel.loader-version; enabled: root.editable; accessible-label: @tr("Available loaders"); selected(value) => { WizardModel.loader-edited(value); } }
-                        load-loaders := ActionButton { label: WizardModel.loading-loaders ? @tr("Loading…") : @tr("Load loaders"); min-width: 180px; enabled: root.editable && !WizardModel.loading-loaders; clicked => { WizardModel.load-loaders(); } }
+                    import-actions := HorizontalLayout {
+                        x: parent.width - self.width; y: 0px; width: self.preferred-width; height: 34px; spacing: 8px;
+                        import-server := WizardButton { label: @tr("Import server"); icon: Icons.import; enabled: root.editable && !WizardModel.import-picking; clicked => { WizardModel.pick-import(); } }
+                        back := WizardButton { width: 34px; label: @tr("Back to Servers"); icon: Icons.back; icon-only: true; accent: true; enabled: root.available; clicked => { WizardModel.back(); } }
                     }
                 }
-                HorizontalLayout { spacing: 12px;
-                    VerticalLayout { spacing: 6px;
-                        Text { text: @tr("Java major"); color: Theme.fg; }
-                        java := ThemedLineEdit { text: WizardModel.java-major; enabled: root.editable; accessible-label: @tr("Java major"); edited(value) => { WizardModel.java-edited(value); } }
-                    }
-                    VerticalLayout { spacing: 6px;
-                        Text { text: @tr("Detected Java majors"); color: Theme.fg; }
-                        java-choice := ThemedComboBox { model: WizardModel.javas; current-value: WizardModel.java-major; enabled: root.editable; accessible-label: @tr("Detected Java majors"); selected(value) => { WizardModel.java-edited(value); } }
-                    }
-                    VerticalLayout { spacing: 6px;
-                        Text { text: @tr("Minimum RAM (MB)"); color: Theme.fg; }
-                        min-ram := ThemedLineEdit { text <=> WizardModel.min-ram; enabled: root.editable; accessible-label: @tr("Minimum RAM (MB)"); }
-                    }
-                    VerticalLayout { spacing: 6px;
-                        Text { text: @tr("Maximum RAM (MB)"); color: Theme.fg; }
-                        max-ram := ThemedLineEdit { text <=> WizardModel.max-ram; enabled: root.editable; accessible-label: @tr("Maximum RAM (MB)"); }
+                card := Rectangle {
+                    height: form.preferred-height; vertical-stretch: 0;
+                    background: Theme.surface1; border-width: 1px; border-color: Theme.edge; border-radius: 8px;
+                    form := VerticalLayout {
+                        padding: 20px; spacing: 12px;
+                        VerticalLayout { spacing: 6px; vertical-stretch: 0;
+                            WizardLabel { text: @tr("Server name"); }
+                            name := WizardInput { text <=> WizardModel.name; placeholder-text: @tr("My Survival Server"); enabled: root.editable; accessible-label: @tr("Server name"); }
+                        }
+                        VerticalLayout { spacing: 6px; vertical-stretch: 0;
+                            HorizontalLayout { spacing: 8px; vertical-stretch: 0;
+                                WizardLabel { text: WizardModel.core == "velocity" ? @tr("Velocity version") : @tr("Minecraft version"); vertical-alignment: center; horizontal-stretch: 1; }
+                                load-versions := WizardButton { width: 34px; label: WizardModel.loading-versions ? @tr("Loading…") : @tr("Load versions"); icon: Icons.refresh; icon-only: true; subtle: true; enabled: root.editable && !WizardModel.loading-versions; clicked => { WizardModel.load-versions(); } }
+                            }
+                            version-choice := WizardCombo { model: WizardModel.versions; current-value: WizardModel.mc-version; placeholder-text: @tr("Choose or enter a version"); enabled: root.editable; accessible-label: @tr("Available versions"); selected(value) => { WizardModel.version-edited(value); } }
+                            custom-toggle := WizardDisclosure { label: WizardModel.custom-version-open ? @tr("Hide custom version input") : @tr("… or type a custom version"); expanded: WizardModel.custom-version-open; enabled: root.editable; clicked => { WizardModel.custom-version-open = !WizardModel.custom-version-open; } }
+                            if WizardModel.custom-version-open : VerticalLayout { spacing: 6px; vertical-stretch: 0;
+                                version := WizardDraftInput { model-text: WizardModel.mc-version; enabled: root.editable; accessible-label: @tr("Custom version"); placeholder-text: @tr("Enter an exact version"); edited(value) => { WizardModel.version-edited(value); } }
+                                WizardHint { text: @tr("Editing here changes the selected version. Hiding this input keeps it. The core must provide a build."); }
+                            }
+                            if WizardModel.core == "vanilla" || WizardModel.core == "fabric" || WizardModel.core == "quilt" : snapshots := ConfigSwitch { text: @tr("Include snapshots"); checked: WizardModel.include-snapshots; enabled: root.editable; toggled(value) => { WizardModel.snapshots-edited(value); } }
+                            if WizardModel.loading-versions || WizardModel.versions.length == 0 : catalog-hint := WizardHint { text: WizardModel.loading-versions ? @tr("Loading the catalog… Manual version entry stays available.") : @tr("Refresh the catalog with ↻, or enter a custom version."); }
+                        }
+                        VerticalLayout { spacing: 6px; vertical-stretch: 0;
+                            WizardLabel { text: @tr("Core"); }
+                            core := WizardCombo { model: ["velocity","paper","purpur","spigot","bukkit","vanilla","fabric","quilt","forge","neoforge"]; core-icons: true; popup-viewport-y: body.absolute-position.y; popup-viewport-height: body.visible-height; current-value: WizardModel.core; enabled: root.editable; accessible-label: @tr("Core"); selected(value) => { WizardModel.core-edited(value); } }
+                            core-help := Rectangle {
+                                height: core-help-text.preferred-height + 16px; vertical-stretch: 0;
+                                background: Theme.surface2; border-radius: 6px;
+                                core-help-text := WizardHint { x: 8px; y: 8px; width: parent.width - 16px;
+                                    text: WizardModel.core == "velocity" ? @tr("Velocity is a proxy, not a game server. Enter a Velocity release.") : WizardModel.core == "paper" || WizardModel.core == "purpur" ? @tr("The latest available build for this game version is used.") : WizardModel.core == "spigot" || WizardModel.core == "bukkit" ? @tr("Downloads a prebuilt Spigot/CraftBukkit JAR from GetBukkit, not a local BuildTools build. Availability depends on the version.") : WizardModel.core == "vanilla" ? @tr("The official Minecraft server, without a plugin or mod loader.") : @tr("Choose a loader build compatible with the selected Minecraft version.");
+                                    accessible-role: text; accessible-label: self.text;
+                                }
+                            }
+                        }
+                        if WizardModel.core == "fabric" || WizardModel.core == "quilt" || WizardModel.core == "forge" || WizardModel.core == "neoforge" : VerticalLayout {
+                            spacing: 6px; vertical-stretch: 0;
+                            HorizontalLayout { spacing: 8px; vertical-stretch: 0;
+                                WizardLabel { text: @tr("Loader version"); vertical-alignment: center; horizontal-stretch: 1; }
+                                load-loaders := WizardButton { width: 34px; label: WizardModel.loading-loaders ? @tr("Loading…") : @tr("Load loaders"); icon: Icons.refresh; icon-only: true; subtle: true; enabled: root.editable && !WizardModel.loading-loaders; clicked => { WizardModel.load-loaders(); } }
+                            }
+                            loader-choice := WizardCombo { model: WizardModel.loaders; current-value: WizardModel.loader-version; placeholder-text: @tr("No catalog entries"); enabled: root.editable; accessible-label: @tr("Available loaders"); selected(value) => { WizardModel.loader-edited(value); } }
+                            custom-loader-toggle := WizardDisclosure { label: WizardModel.custom-loader-open ? @tr("Hide custom version input") : @tr("… or type a custom version"); accessible-description: @tr("Custom loader version"); expanded: WizardModel.custom-loader-open; enabled: root.editable; clicked => { WizardModel.custom-loader-open = !WizardModel.custom-loader-open; } }
+                            if WizardModel.custom-loader-open : loader := WizardDraftInput { model-text: WizardModel.loader-version; enabled: root.editable; accessible-label: @tr("Custom loader version"); placeholder-text: @tr("Enter an exact loader version"); edited(value) => { WizardModel.loader-edited(value); } }
+                            loader-hint := WizardHint { text: WizardModel.loading-loaders ? @tr("Loading loaders… Manual loader entry stays available.") : @tr("Choose a loader for the selected game version, or enter it manually."); }
+                        }
+                        VerticalLayout { spacing: 6px; vertical-stretch: 0;
+                            WizardLabel { text: @tr("Java major") + " · " + WizardModel.java-major; }
+                            if WizardModel.javas.length > 0 : java-choices := Rectangle {
+                                private property <int> columns: max(1, floor(self.width / 78px));
+                                height: ceil(WizardModel.javas.length / self.columns) * 40px - 6px; vertical-stretch: 0;
+                                for value[index] in WizardModel.javas : java-choice := WizardButton {
+                                    x: mod(index, parent.columns) * 78px; y: floor(index / parent.columns) * 40px; width: 72px;
+                                    label: "Java " + value; selected: value == WizardModel.java-major; enabled: root.editable;
+                                    accessible-checkable: true; accessible-checked: value == WizardModel.java-major;
+                                    clicked => { WizardModel.java-edited(value); }
+                                }
+                            }
+                            if WizardModel.javas.length > 0 : java-toggle := WizardDisclosure { label: WizardModel.manual-java-open ? @tr("Hide manual Java input") : @tr("Other Java major (8–99)"); expanded: WizardModel.manual-java-open; enabled: root.editable; clicked => { WizardModel.manual-java-open = !WizardModel.manual-java-open; } }
+                            if WizardModel.manual-java-open || WizardModel.javas.length == 0 : java := WizardDraftInput { model-text: WizardModel.java-major; enabled: root.editable; accessible-label: @tr("Java major"); edited(value) => { WizardModel.manual-java-open = true; WizardModel.java-edited(value); } }
+                            java-hint := WizardHint { text: WizardModel.loading-java ? @tr("Discovering Java…") : WizardModel.javas.length == 0 ? @tr("No Java detected. Enter a major manually; installers require a matching local Java.") : WizardModel.java-touched ? @tr("Manual Java selection. A matching local installation is required.") : @tr("Java is recommended from the core and version. You can override it (8–99)."); }
+                        }
+                        VerticalLayout { spacing: 6px; vertical-stretch: 0;
+                            HorizontalLayout { spacing: 16px; vertical-stretch: 0;
+                                VerticalLayout { spacing: 6px;
+                                    WizardLabel { text: @tr("Minimum RAM (MB)"); }
+                                    min-ram := WizardInput { text <=> WizardModel.min-ram; enabled: root.editable; accessible-label: @tr("Minimum RAM (MB)"); }
+                                }
+                                VerticalLayout { spacing: 6px;
+                                    WizardLabel { text: @tr("Maximum RAM (MB)"); }
+                                    max-ram := WizardInput { text <=> WizardModel.max-ram; enabled: root.editable; accessible-label: @tr("Maximum RAM (MB)"); }
+                                }
+                            }
+                            WizardHint { text: @tr("Memory is in MB. Maximum must be at least the minimum."); }
+                        }
+                        footer := Rectangle {
+                            height: actions.preferred-height; vertical-stretch: 0;
+                            actions := VerticalLayout {
+                                spacing: 8px;
+                                if WizardModel.error != "" : VerticalLayout { spacing: 4px; vertical-stretch: 0;
+                                    WizardLabel { text: @tr("Review before creating"); font-weight: 600; }
+                                    error-body := ScrollView {
+                                        content-width: self.width; vertical-stretch: 0;
+                                        preferred-height: min(error.preferred-height, 120px); max-height: 120px;
+                                        VerticalLayout { padding-right: 18px; spacing: 0px;
+                                            error := Text { text: WizardModel.error; color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-stretch: 0; accessible-label: self.text; }
+                                        }
+                                    }
+                                }
+                                if WizardModel.busy : progress := Text { text: WizardModel.cancelling ? @tr("Cancelling… waiting for active installer to finish safely") : WizardModel.stage + (WizardModel.indeterminate ? " …" : " · \{WizardModel.percent}%"); color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-stretch: 0; }
+                                eula := ConfigSwitch { text: @tr("I accept the Minecraft EULA (minecraft.net/eula)"); checked: WizardModel.accept-eula; enabled: root.editable; toggled(value) => { WizardModel.accept-eula = value; } }
+                                submit := WizardButton { label: @tr("Create server"); accent: true; server-plus: true; horizontal-stretch: 1; enabled: root.editable && !WizardModel.import-picking; clicked => { WizardModel.submit(); } }
+                                if WizardModel.busy : cancel := WizardButton { label: @tr("Cancel job"); horizontal-stretch: 1; enabled: !WizardModel.cancelling; clicked => { WizardModel.cancel-job(); } }
+                            }
+                        }
                     }
                 }
-                if WizardModel.loading-java || WizardModel.javas.length == 0 : Text { text: WizardModel.loading-java ? @tr("Discovering Java…") : @tr("No Java detected. Enter a major manually; installers require a matching local Java."); color: Theme.fg-dim; wrap: word-wrap; }
             }
-        }
-        if WizardModel.error != "" : error := Text { text: WizardModel.error; color: #f38ba8; wrap: word-wrap; max-height: 60px; overflow: elide; accessible-label: self.text; }
-        if WizardModel.busy : progress := Text { text: WizardModel.cancelling ? @tr("Cancelling… waiting for active installer to finish safely") : WizardModel.stage + (WizardModel.indeterminate ? " …" : " · \{WizardModel.percent}%"); color: Theme.fg; wrap: word-wrap; }
-        eula := ThemedCheckBox { text: @tr("I accept the Minecraft EULA (minecraft.net/eula)"); checked <=> WizardModel.accept-eula; enabled: root.editable; }
-        HorizontalLayout { spacing: 12px;
-            submit := ActionButton { label: @tr("Create server"); min-width: 200px; accent: true; enabled: root.editable; clicked => { WizardModel.submit(); } }
-            if WizardModel.busy : cancel := ActionButton { label: @tr("Cancel job"); min-width: 180px; enabled: !WizardModel.cancelling; clicked => { WizardModel.cancel-job(); } }
-            Rectangle { horizontal-stretch: 1; }
         }
     }
 }

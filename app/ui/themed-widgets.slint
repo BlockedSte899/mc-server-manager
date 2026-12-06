@@ -3,6 +3,10 @@
 // the surrounding rectangles would leave native controls in another palette.
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
+import { Desktop } from "desktop.slint";
+import { UiIcon } from "icons.slint";
+import { TestProbe } from "widgets.slint";
+import { ButtonInput } from "button-input.slint";
 
 export component ThemedLineEdit inherits Rectangle {
     in-out property <string> text;
@@ -10,22 +14,33 @@ export component ThemedLineEdit inherits Rectangle {
     in property <InputType> input-type: InputType.text;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
+    in property <bool> show-leading-icon;
+    in property <image> leading-icon;
+    private property <length> text-inset: root.show-leading-icon ? 32px : 10px;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
     callback accepted();
-    min-height: 34px; min-width: 160px;
+    min-height: Desktop.control; max-height: Desktop.control; min-width: 60px; vertical-stretch: 0;
     background: Theme.surface2; border-radius: 6px; border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.edge;
+    private property <color> outline: input.has-focus ? Theme.accent : Theme.control-border;
+    border-color: root.outline;
+    probe-control-paints := TestProbe { value: "\{root.outline.red},\{root.outline.green},\{root.outline.blue};\{Theme.surface2.red},\{Theme.surface2.green},\{Theme.surface2.blue}"; }
     opacity: root.enabled ? 1 : 0.45;
     forward-focus: input;
     accessible-role: text-input;
+    accessible-label: root.placeholder-text;
     accessible-enabled: root.enabled;
     accessible-read-only: root.read-only;
     accessible-value: root.input-type == InputType.password ? "" : root.text;
     accessible-placeholder-text: root.placeholder-text;
     accessible-action-set-value(value) => { if root.enabled && !root.read-only { root.text = value; root.edited(value); } }
+    if root.show-leading-icon : leading-glyph := UiIcon {
+        x: 10px; y: (root.height - self.height) / 2; width: 16px; height: 16px;
+        source: root.leading-icon; ink: Theme.fg-dim;
+    }
     input := TextInput {
-        x: 10px; y: 6px; width: parent.width - 20px; height: parent.height - 12px;
+        x: root.text-inset; y: 0px; width: parent.width - root.text-inset - 10px; height: parent.height;
+        vertical-alignment: center;
         single-line: true; enabled: root.enabled; read-only: root.read-only;
         input-type: root.input-type; text <=> root.text;
         color: Theme.fg; selection-background-color: Theme.accent; selection-foreground-color: Theme.surface0;
@@ -33,62 +48,96 @@ export component ThemedLineEdit inherits Rectangle {
         edited => { root.edited(self.text); }
         accepted => { root.accepted(); }
     }
-    if root.text == "" : Text {
-        x: 10px; width: parent.width - 20px; height: parent.height;
+    if root.text == "" : placeholder := Text {
+        x: root.text-inset; width: parent.width - root.text-inset - 10px; height: parent.height;
         text: root.placeholder-text; color: Theme.fg-dim; font-size: 14px;
         vertical-alignment: center; overflow: elide; accessible-role: none;
     }
 }
 
 export component ThemedCheckBox inherits Rectangle {
+    private property <int> focus-serial;
+    private property <bool> keyboard-armed: true;
+    private property <bool> keyboard-focus: focus.has-focus && root.keyboard-armed && root.focus-serial == ButtonInput.pointer-serial;
     in property <string> text;
     in property <bool> enabled: true;
-    in-out property <bool> checked;
-    callback toggled();
-    min-height: 28px;
+    in property <bool> checked;
+    in property <bool> compact;
+    callback toggled(bool);
+    min-height: root.compact ? 34px : 28px; vertical-stretch: 0;
+    min-width: root.compact ? 34px : 0px; max-width: root.compact ? 34px : 100000px;
+    horizontal-stretch: root.compact ? 0 : 1;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: checkbox; accessible-checkable: true;
-    accessible-label: root.text; accessible-checked <=> root.checked; accessible-enabled: root.enabled;
-    accessible-action-default => { root.toggle(); }
+    accessible-label: root.text; accessible-checked: root.checked; accessible-enabled: root.enabled;
+    accessible-action-default => { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; root.toggle(); }
     forward-focus: focus;
-    function toggle() { if root.enabled { root.checked = !root.checked; root.toggled(); } }
-    HorizontalLayout {
-        spacing: 10px;
-        Rectangle {
-            width: 20px; height: 20px; border-radius: 4px;
-            border-width: 1px; border-color: focus.has-focus ? Theme.accent : Theme.edge;
-            background: root.checked ? Theme.accent : Theme.surface2;
-            Text { text: root.checked ? "✓" : ""; color: Theme.surface0; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
-        }
-        Text { text: root.text; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
+    function toggle() { if root.enabled { root.toggled(!root.checked); } }
+    box := Rectangle {
+        x: root.compact ? (parent.width - self.width) / 2 : 0px;
+        y: (parent.height - self.height) / 2;
+        width: 20px; height: 20px; border-radius: 4px;
+        border-width: 1px; border-color: root.keyboard-focus ? Theme.accent : Theme.control-border;
+        background: root.checked ? Theme.accent : Theme.surface2;
+        Text { width: 100%; height: 100%; text: root.checked ? "✓" : ""; color: Theme.surface0; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
     }
-    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); root.toggle(); } }
-    focus := FocusScope { width: 0px; enabled: root.enabled; key-pressed(event) => { if event.text == " " || event.text == Key.Return { root.toggle(); return accept; } reject } }
+    if !root.compact : Text { x: 30px; y: 0px; width: max(0px, parent.width - self.x); height: parent.height; text: root.text; color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-alignment: center; accessible-role: none; }
+    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { ButtonInput.pointer-activated(); root.keyboard-armed = false; focus.focus(); root.toggle(); root.keyboard-armed = false; } }
+    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        changed has-focus => { if self.has-focus && root.keyboard-armed { root.focus-serial = ButtonInput.pointer-serial; } }
+        focus-changed-event(reason) => { if self.has-focus && reason == FocusReason.tab-navigation { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; } }
+        key-pressed(event) => { if root.enabled && root.keyboard-focus && (event.text == " " || event.text == Key.Return) { root.toggle(); return accept; } reject }
+    }
 }
 
 export component ThemedComboBox inherits Rectangle {
     in property <[string]> model;
     in property <bool> enabled: true;
+    in property <bool> outlined-popup: false;
+    // Opt-in for a parent preparing a modal overlay. Disabling items by
+    // itself does not remove an already open PopupWindow from the window.
+    in property <int> popup-dismissal;
+    changed popup-dismissal => { if !root.enabled && popup.is-open { popup.close(); } }
     in-out property <string> current-value;
     in-out property <int> current-index;
     callback selected(string);
-    min-height: 34px; min-width: 160px;
-    background: Theme.surface2; border-width: 1px; border-color: Theme.edge; border-radius: 6px;
+    min-height: Desktop.control; max-height: Desktop.control; min-width: 100px; vertical-stretch: 0;
+    private property <color> outline: focus.has-focus ? Theme.accent : Theme.control-border;
+    background: Theme.surface2; border-width: 1px; border-color: root.outline; border-radius: 6px;
+    probe-control-paints := TestProbe { value: "\{root.outline.red},\{root.outline.green},\{root.outline.blue};\{Theme.surface2.red},\{Theme.surface2.green},\{Theme.surface2.blue}"; }
+    opacity: root.enabled ? 1 : 0.45;
+    forward-focus: focus;
+    function expand() { if root.enabled && root.model.length > 0 { popup.show(); } }
+    function choose(index: int) { if root.enabled && index >= 0 && index < root.model.length { root.current-index = index; root.current-value = root.model[index]; root.selected(root.current-value); } }
+    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Home { root.choose(0); return accept; }
+            if event.text == Key.End { root.choose(root.model.length - 1); return accept; }
+            if event.text == Key.DownArrow { root.choose(min(root.current-index + 1, root.model.length - 1)); return accept; }
+            if event.text == Key.UpArrow { root.choose(max(root.current-index - 1, 0)); return accept; }
+            if event.text == " " || event.text == Key.Return { root.expand(); return accept; }
+            if event.text == Key.Escape { popup.close(); return accept; } reject
+        }
+    }
     accessible-role: combobox; accessible-value: root.current-value; accessible-enabled: root.enabled;
-    accessible-expandable: true; accessible-action-expand => { if root.enabled && root.model.length > 0 { popup.show(); } }
-    Text { x: 10px; width: parent.width - 20px; height: parent.height; text: root.current-value + " ▾"; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
-    TouchArea { enabled: root.enabled && root.model.length > 0; clicked => { popup.show(); } }
+    accessible-expandable: true; accessible-action-expand => { root.expand(); }
+    Text { x: 10px; width: parent.width - 36px; height: parent.height; text: root.current-value; color: Theme.fg; font-size: 14px; overflow: elide; vertical-alignment: center; accessible-role: none; }
+    Text { x: parent.width - 24px; width: 16px; height: parent.height; text: "▾"; color: Theme.fg-dim; vertical-alignment: center; accessible-role: none; }
+    TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.expand(); } }
     popup := PopupWindow {
         y: root.height;
-        width: root.width; height: min(root.model.length * 32px, 280px);
-        Rectangle { background: Theme.surface1; }
-        ScrollView { width: 100%; height: 100%; VerticalLayout {
+        private property <length> inset: root.outlined-popup ? 3px : 0px;
+        width: root.width; height: min(root.model.length * 32px, 280px) + 2 * self.inset;
+        popup-surface := Rectangle { x: 0px; y: 0px; width: 100%; height: 100%; background: Theme.surface1; border-width: root.outlined-popup ? 1px : 0px; border-color: Theme.fg-dim; border-radius: root.outlined-popup ? 6px : 0px; }
+        ScrollView { x: popup.inset; y: popup.inset; width: parent.width - 2 * popup.inset; height: parent.height - 2 * popup.inset; VerticalLayout {
             spacing: 0px;
             for value[index] in root.model : Rectangle {
                 height: 32px; background: area.has-hover ? Theme.surface3 : Theme.surface1;
                 accessible-role: button; accessible-label: value;
-                Text { x: 10px; width: parent.width - 20px; height: parent.height; text: value; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
-                area := TouchArea { clicked => { root.current-index = index; root.current-value = value; root.selected(value); popup.close(); } }
+                accessible-enabled: root.enabled;
+                accessible-action-default => { root.choose(index); popup.close(); }
+                Text { x: 10px; width: parent.width - 20px; height: parent.height; text: value; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-role: none; }
+                area := TouchArea { enabled: root.enabled; clicked => { root.choose(index); popup.close(); focus.focus(); } }
             }
         } }
     }

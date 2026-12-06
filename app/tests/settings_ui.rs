@@ -70,6 +70,19 @@ fn settings_presentation_and_bundled_gettext() {
         vendor: "FixtureVendor".into(),
         source: "FixtureSource".into(),
     }])));
+    let disclosure = ElementHandle::find_by_element_id(&app, "SettingsScreen::java-disclosure")
+        .next()
+        .unwrap();
+    assert_eq!(
+        disclosure.accessible_expanded(),
+        None,
+        "detected runtimes are fixed open"
+    );
+    assert_eq!(
+        disclosure.accessible_label().unwrap(),
+        "Найденные версии (1)"
+    );
+    disclosure.invoke_accessible_expand_action();
     assert!(ElementHandle::find_by_accessible_label(
         &app,
         "Java 21 · FixtureVendor · FixtureSource\n/fixture/java"

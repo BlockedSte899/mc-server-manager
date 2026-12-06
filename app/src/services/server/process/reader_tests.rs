@@ -40,8 +40,9 @@ async fn install(
         id.into(),
         RunningServer {
             pid: child.id().unwrap(),
-            child,
-            stdin,
+            child: Arc::new(tokio::sync::Mutex::new(child)),
+            stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
+            stop_requested: Arc::new(AtomicBool::new(false)),
             console: console.clone(),
             started_at: session,
         },

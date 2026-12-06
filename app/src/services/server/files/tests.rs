@@ -272,6 +272,43 @@ fn image_decode_and_bounds() {
     assert!(read_image(r, "big.svg").is_err());
     assert!(dimensions(8192, 8192).is_err());
 }
+#[test]
+fn passive_thumbnail_reuses_sandbox_decode_and_preserves_aspect_alpha() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    image::RgbaImage::from_pixel(320, 160, image::Rgba([200, 40, 100, 128]))
+        .save(r.join("wide.png"))
+        .unwrap();
+    let i = read_thumbnail(r, "wide.png").unwrap();
+    assert_eq!((i.width, i.height), (96, 48));
+    assert!(i
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| *p == [200, 40, 100, 128]));
+    image::RgbaImage::from_pixel(12, 8, image::Rgba([40, 80, 120, 255]))
+        .save(r.join("still.gif"))
+        .unwrap();
+    let gif = read_thumbnail(r, "still.gif").unwrap();
+    assert_eq!((gif.width, gif.height), (12, 8));
+    fs::write(r.join("bad.png"), b"invalid").unwrap();
+    assert!(read_thumbnail(r, "bad.png").is_err());
+    fs::write(r.join("outside.svg"),r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"><image href="file:///etc/passwd"/></svg>"#).unwrap();
+    assert!(read_thumbnail(r, "outside.svg").is_err());
+    fs::write(
+        r.join("huge.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="9000" height="9000"/>"#,
+    )
+    .unwrap();
+    assert!(read_thumbnail(r, "huge.svg").is_err());
+    assert!(read_thumbnail(r, "../outside.png").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(r.join("wide.png"), r.join("link.png")).unwrap();
+        assert!(read_thumbnail(r, "link.png").is_err());
+    }
+}
 
 #[cfg(unix)]
 #[test]

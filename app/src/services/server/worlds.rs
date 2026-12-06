@@ -8,8 +8,10 @@ use std::{
 };
 mod archive;
 mod datapacks;
+mod schedule;
 pub use archive::*;
 pub use datapacks::*;
+pub use schedule::*;
 pub const BACKUP_DIR: &str = "backups";
 pub const PACK_DIR: &str = "server-pack";
 /// Normalize once before mixing confined (canonical) paths with tree bases.
@@ -62,14 +64,18 @@ pub(crate) fn tree(path: &Path) -> Result<Vec<PathBuf>, String> {
     }
     Ok(out)
 }
+// (name, directory), also used for scheduler attribution of archived siblings.
+const WORLD_MARKERS: [(&str, bool); 5] = [
+    ("level.dat", false),
+    ("level.dat_old", false),
+    ("region", true),
+    ("DIM-1", true),
+    ("DIM1", true),
+];
 fn is_world(root: &Path, name: &str) -> Result<bool, String> {
-    for item in ["level.dat", "level.dat_old", "region", "DIM-1", "DIM1"] {
+    for (item, dir) in WORLD_MARKERS {
         let p = files::resolve(root, &format!("{name}/{item}"))?;
-        if if item.starts_with("level.dat") {
-            p.is_file()
-        } else {
-            p.is_dir()
-        } {
+        if if dir { p.is_dir() } else { p.is_file() } {
             return Ok(true);
         }
     }
@@ -205,22 +211,6 @@ pub async fn run<T: Send + 'static>(
     })
     .await
     .map_err(|e| e.to_string())?
-}
-pub fn save_auto(root: &Path, days: i64, keep: i64) -> Result<(), String> {
-    files::resolve(root, "server.json")?;
-    day_seconds(days)?;
-    day_seconds(keep)?;
-    if keep > 0
-        && std::time::SystemTime::now()
-            .checked_sub(std::time::Duration::from_secs(day_seconds(keep)?))
-            .is_none()
-    {
-        return Err("Invalid retention period".into());
-    }
-    let mut meta = super::manager::load_meta(root).ok_or("Cannot read server metadata")?;
-    meta.auto_backup_days = days;
-    meta.auto_backup_keep = keep;
-    super::manager::save_meta(root, &meta)
 }
 #[cfg(test)]
 mod tests;

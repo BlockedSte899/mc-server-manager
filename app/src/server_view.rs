@@ -6,7 +6,8 @@ use crate::{
         console::{suggestions, ConsoleState, History},
         events::SinkEvent,
         logs,
-        server::process,
+        server::{manager, process, runtime},
+        settings::Settings,
     },
     AppWindow, CommandSuggestion, ConsoleModel, LogsModel, Nav, ServerView, ServersModel,
     ToastsModel,
@@ -23,11 +24,35 @@ struct ViewState {
     console: ConsoleState,
     histories: HashMap<String, History>,
     selection: u64,
+    open_request: u64,
+    #[cfg(test)]
+    settings_replies: usize,
     input_revision: u64,
     sending: HashSet<(String, u64)>,
     logs_inflight: bool,
     logs_pending: bool,
+    #[cfg(test)]
+    logs_read_gate: Option<LogsReadGate>,
     dirty: bool,
+    pending_action: Option<ActionTicket>,
+    approved_action: Option<ActionTicket>,
+}
+
+#[cfg(test)]
+struct LogsReadGate {
+    ready: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[derive(Clone)]
+struct ActionTicket {
+    kind: String,
+    id: String,
+    name: String,
+    settings: Settings,
+    epoch: u64,
+    selection: u64,
+    header: bool,
 }
 
 struct TailRequest {
@@ -91,37 +116,43 @@ impl ServerBridge {
         });
         app.global::<ServersModel>().on_open_server({
             let b = this.clone();
-            move |id| b.open(id.as_str())
+            move |id| b.request_open(id.as_str(), false)
+        });
+        app.global::<ServersModel>().on_open_server_settings({
+            let b = this.clone();
+            move |id| b.request_open(id.as_str(), true)
         });
         app.global::<ServerView>().on_back({
             let b = this.clone();
             move || {
                 if let Some(app) = b.weak.upgrade() {
                     if crate::provision_view::busy(&app)
+                        || crate::backups_view::navigation_blocked(&app)
+                        || !crate::worlds_view::allow_discard_navigation(&app)
                         || !crate::details_view::request_navigation(&app, "back", "")
                         || !crate::files_view::request_navigation(&app, "back", "")
                     {
                         return;
                     }
-                    if let Ok(mut d) = b.data.lock() {
-                        d.selection += 1;
-                        d.console.back();
-                        d.logs_pending = false;
-                    }
-                    app.global::<Nav>().set_current_screen("servers".into());
-                    app.global::<Nav>().set_server_id("".into());
-                    app.global::<ServerView>().set_server_id("".into());
-                    app.global::<ConsoleModel>().set_loading(false);
-                    app.global::<LogsModel>().set_loading(false);
-                    app.global::<crate::LaunchModel>().invoke_close();
-                    app.global::<crate::FilesModel>().invoke_close();
-                    app.global::<crate::WorldsModel>().invoke_close();
-                    app.global::<crate::ModsModel>().invoke_close();
-                    app.global::<crate::PlayersModel>().invoke_close();
-                    app.global::<crate::ConfigModel>().invoke_close();
-                    app.global::<crate::VelocityModel>().invoke_close();
+                    b.close_selected(&app, false, true);
                 }
             }
+        });
+        app.global::<ServerView>().on_request_action({
+            let b = this.clone();
+            move |kind| b.request_action(kind.as_str())
+        });
+        app.global::<ServerView>().on_cancel_action({
+            let b = this.clone();
+            move || {
+                if let Some(app) = b.weak.upgrade() {
+                    b.cancel_action(&app);
+                }
+            }
+        });
+        app.global::<ServerView>().on_confirm_action({
+            let b = this.clone();
+            move || b.confirm_action()
         });
         app.global::<ServerView>().on_select_tab({
             let b = this.clone();
@@ -133,6 +164,7 @@ impl ServerBridge {
                         | "launch"
                         | "files"
                         | "worlds"
+                        | "backups"
                         | "mods"
                         | "players"
                         | "config"
@@ -141,7 +173,9 @@ impl ServerBridge {
                     return;
                 }
                 if let Some(app) = b.weak.upgrade() {
-                    if crate::provision_view::busy(&app) {
+                    if crate::provision_view::busy(&app)
+                        || crate::backups_view::navigation_blocked(&app)
+                    {
                         return;
                     }
                     if matches!(tab.as_str(), "config" | "velocity" | "players")
@@ -160,7 +194,18 @@ impl ServerBridge {
                     {
                         return;
                     }
-                    if tab == "worlds" && app.global::<ServerView>().get_is_proxy() {
+                    let previous = app.global::<ServerView>().get_active_tab();
+                    let worlds_route = matches!(tab.as_str(), "worlds" | "backups");
+                    let was_worlds = matches!(previous.as_str(), "worlds" | "backups");
+                    let worlds = app.global::<crate::WorldsModel>();
+                    if (worlds_route && app.global::<ServerView>().get_is_proxy())
+                        || (was_worlds
+                            && (worlds.get_mr_dialog()
+                                || !worlds.get_confirm_kind().is_empty()
+                                || worlds.get_busy()
+                                || worlds.get_picking()
+                                || worlds.get_installing()))
+                    {
                         return;
                     }
                     if !crate::details_view::request_navigation(&app, "tab", tab.as_str())
@@ -168,7 +213,13 @@ impl ServerBridge {
                     {
                         return;
                     }
-                    app.global::<ServerView>().set_active_tab(tab.clone());
+                    // An accepted same-tab Launch open also restarts its draft
+                    // session. Retire consent before any controller is reopened.
+                    app.global::<Nav>().invoke_scope_invalidated();
+                    app.global::<ServerView>().invoke_show_tab(tab.clone());
+                    if let Ok(mut d) = b.data.lock() {
+                        d.open_request += 1;
+                    }
                     if tab != "players" {
                         app.global::<crate::PlayersModel>().invoke_close();
                     }
@@ -196,12 +247,13 @@ impl ServerBridge {
                         app.global::<crate::ModsModel>()
                             .invoke_open(app.global::<ServerView>().get_server_id());
                     }
-                    if tab != "worlds" {
-                        app.global::<crate::WorldsModel>().invoke_close();
+                    if worlds_route {
+                        worlds.invoke_enter_route();
+                    } else if was_worlds {
+                        worlds.invoke_leave_route();
                     }
-                    if tab == "worlds" {
-                        app.global::<crate::WorldsModel>()
-                            .invoke_open(app.global::<ServerView>().get_server_id());
+                    if previous == "backups" && tab != "backups" {
+                        app.global::<crate::ServerBackupsModel>().invoke_close();
                     }
                     if tab == "logs" {
                         b.refresh_logs(&app);
@@ -228,6 +280,7 @@ impl ServerBridge {
                         return;
                     }
                     let generation = d.console.clear();
+                    app.global::<ConsoleModel>().invoke_reset_output();
                     let _ = b.tail.send(TailRequest {
                         id: d.console.server.clone(),
                         generation,
@@ -246,6 +299,7 @@ impl ServerBridge {
                     d.dirty = true;
                 }
                 if let Some(app) = b.weak.upgrade() {
+                    app.global::<ConsoleModel>().invoke_reset_output();
                     b.flush(&app);
                 }
             }
@@ -324,7 +378,11 @@ impl ServerBridge {
             let weak = app.as_weak();
             move || {
                 if let Some(app) = weak.upgrade() {
-                    let lines = app.global::<LogsModel>().get_lines();
+                    let model = app.global::<LogsModel>();
+                    if model.get_source_server() != app.global::<ServerView>().get_server_id() {
+                        return;
+                    }
+                    let lines = model.get_lines();
                     if lines.row_count() != 0 {
                         app.invoke_copy_text(
                             lines
@@ -357,33 +415,149 @@ impl ServerBridge {
         (this, timer)
     }
 
-    fn open(&self, id: &str) {
+    fn allow_open(&self, app: &AppWindow, id: &str, settings: bool) -> bool {
+        let kind = if settings {
+            "server-settings"
+        } else {
+            "server"
+        };
+        !self
+            .core
+            .quitting
+            .load(std::sync::atomic::Ordering::Acquire)
+            && !app.global::<ServersModel>().get_list_confirm_delete()
+            && !app.global::<ServersModel>().get_list_confirm_restart()
+            && !app.global::<ServerView>().get_action_open()
+            && !crate::provision_view::busy(app)
+            && !crate::display_name_view::navigation_blocked(app)
+            && !crate::backups_view::navigation_blocked(app)
+            && !app.global::<crate::SettingsModel>().get_saving()
+            && !(app.global::<Nav>().get_current_screen() == "settings"
+                && (app.global::<crate::SettingsModel>().get_dirty()
+                    || app.global::<crate::SettingsModel>().get_exit_open()))
+            && crate::worlds_view::allow_discard_navigation(app)
+            && crate::details_view::request_navigation(app, kind, id)
+            && crate::files_view::request_navigation(app, kind, id)
+    }
+
+    fn request_open(&self, id: &str, settings: bool) {
         let Some(app) = self.weak.upgrade() else {
             return;
         };
-        if crate::provision_view::busy(&app)
-            || !crate::details_view::request_navigation(&app, "server", id)
-            || !crate::files_view::request_navigation(&app, "server", id)
-        {
+        let request = {
+            let Ok(mut d) = self.data.lock() else { return };
+            d.open_request += 1;
+            d.open_request
+        };
+        if !self.allow_open(&app, id, settings) {
             return;
         }
+        app.global::<Nav>().invoke_scope_invalidated();
+        if !settings {
+            self.open(&app, id, None);
+            return;
+        }
+        let nav = app.global::<Nav>();
+        let origin = (
+            nav.get_screen_revision(),
+            nav.get_current_screen(),
+            nav.get_server_id(),
+            app.global::<ServersModel>().get_list_confirm_revision(),
+        );
+        let id = id.to_owned();
+        let this = self.clone();
+        let epoch = self
+            .core
+            .directory_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        let revision = self
+            .core
+            .servers_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        tokio::spawn(async move {
+            let settings = this.core.settings.lock().await.clone();
+            let result = tokio::task::spawn_blocking({
+                let id = id.clone();
+                move || crate::services::server::config::Identity::load(&settings, &id)
+            })
+            .await;
+            #[cfg(test)]
+            this.core.gear_delivery.wait().await;
+            let _ = this.weak.clone().upgrade_in_event_loop(move |app| {
+                #[cfg(test)]
+                {
+                    this.data.lock().unwrap().settings_replies += 1;
+                }
+                let nav = app.global::<Nav>();
+                if origin
+                    != (
+                        nav.get_screen_revision(),
+                        nav.get_current_screen(),
+                        nav.get_server_id(),
+                        app.global::<ServersModel>().get_list_confirm_revision(),
+                    )
+                    || this.data.lock().map_or(true, |d| d.open_request != request)
+                    || this
+                        .core
+                        .directory_epoch
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        != epoch
+                    || this
+                        .core
+                        .servers_revision
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        != revision
+                    || !this.allow_open(&app, &id, true)
+                {
+                    return;
+                }
+                match result {
+                    Ok(Ok(identity)) => this.open(&app, &id, Some(identity)),
+                    Ok(Err(e)) => error(&app, &e),
+                    Err(e) => error(&app, &e.to_string()),
+                }
+            });
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settings_replies(&self) -> usize {
+        self.data.lock().unwrap().settings_replies
+    }
+
+    fn open(
+        &self,
+        app: &AppWindow,
+        id: &str,
+        identity: Option<crate::services::server::config::Identity>,
+    ) {
+        app.global::<Nav>().invoke_scope_invalidated();
+        self.cancel_action(app);
         app.global::<crate::FilesModel>().invoke_close();
         app.global::<crate::WorldsModel>().invoke_close();
+        app.global::<crate::ServerBackupsModel>().invoke_close();
         app.global::<crate::ModsModel>().invoke_close();
         app.global::<crate::PlayersModel>().invoke_close();
         app.global::<crate::ConfigModel>().invoke_close();
         app.global::<Nav>().set_server_id(id.into());
         app.global::<crate::LaunchModel>().invoke_close();
-        app.global::<Nav>().set_current_screen("server".into());
+        app.global::<Nav>().invoke_show_screen("server".into());
         let view = app.global::<ServerView>();
-        view.set_server_id(id.into());
+        view.invoke_select_identity(id.into());
         view.set_name(id.into());
         view.set_status("stopped".into());
-        view.set_is_proxy(false);
-        view.set_mods_available(false);
-        view.set_uses_plugins(false);
-        view.set_active_tab("console".into());
-        sync_header(&app);
+        view.set_core("".into());
+        view.set_core_label("".into());
+        view.set_version("".into());
+        view.set_loader("".into());
+        view.set_type_resolved(identity.is_some());
+        set_core_identity(
+            app,
+            identity.as_ref().map_or("", |i| i.core.as_str()),
+            identity.as_ref().is_some_and(|i| i.proxy),
+        );
+        view.invoke_show_tab("console".into());
+        sync_header(app);
         if let Ok(mut d) = self.data.lock() {
             d.selection += 1;
             d.input_revision += 1;
@@ -396,11 +570,18 @@ impl ServerBridge {
                 clear: false,
             });
         }
-        input(&app, "".into(), false);
+        input(app, "".into(), false);
+        app.global::<ConsoleModel>().invoke_reset_output();
         let c = app.global::<ConsoleModel>();
         c.set_query("".into());
         c.set_following(true);
         let l = app.global::<LogsModel>();
+        l.invoke_reset_output();
+        l.set_source_file("".into());
+        l.set_source_checkpoint("".into());
+        l.set_source_server(id.into());
+        l.set_source_lines(ModelRc::default());
+        l.set_source_row_ids(ModelRc::default());
         l.set_lines(ModelRc::default());
         l.set_total_lines("0".into());
         l.set_path("".into());
@@ -408,7 +589,329 @@ impl ServerBridge {
         l.set_loading(false);
         l.set_truncated(false);
         l.set_following(true);
-        self.flush(&app);
+        self.flush(app);
+        if let Some(identity) = identity {
+            view.invoke_select_tab(if identity.proxy { "velocity" } else { "config" }.into());
+        }
+    }
+
+    fn close_selected(&self, app: &AppWindow, deleted: bool, leave_dashboard: bool) {
+        app.global::<Nav>().invoke_scope_invalidated();
+        let deleted_id = app.global::<ServerView>().get_server_id().to_string();
+        self.cancel_action(app);
+        if let Ok(mut d) = self.data.lock() {
+            d.selection += 1;
+            d.open_request += 1;
+            d.input_revision += 1;
+            d.console.back();
+            d.logs_pending = false;
+            d.dirty = true;
+        }
+        // Explicit Delete confirmation covers unsaved drafts ONLY on successful
+        // deletion of the still-selected ticket. Ordinary Back/tab guards stay.
+        if deleted {
+            if let Ok(mut d) = self.data.lock() {
+                let generation = d.console.generation;
+                d.console = ConsoleState::default();
+                d.console.generation = generation;
+                d.histories.remove(&deleted_id);
+                d.sending.retain(|(id, _)| id != &deleted_id);
+            }
+            app.global::<crate::ConfigModel>().set_dirty(false);
+            app.global::<crate::VelocityModel>().set_dirty(false);
+            app.global::<crate::EditorModel>().set_dirty(false);
+        }
+        if leave_dashboard {
+            app.global::<Nav>().invoke_show_screen("servers".into());
+        }
+        app.global::<Nav>().set_server_id("".into());
+        let v = app.global::<ServerView>();
+        v.invoke_select_identity("".into());
+        v.set_name("".into());
+        v.set_core("".into());
+        v.set_core_label("".into());
+        v.set_version("".into());
+        v.set_loader("".into());
+        v.set_status("stopped".into());
+        v.set_is_proxy(false);
+        v.set_type_resolved(false);
+        v.set_mods_available(false);
+        v.set_uses_plugins(false);
+        v.invoke_show_tab("console".into());
+        let c = app.global::<ConsoleModel>();
+        c.set_loading(false);
+        c.set_command("".into());
+        c.set_command_bytes(0);
+        c.set_hints_visible(false);
+        c.invoke_reset_output();
+        let l = app.global::<LogsModel>();
+        l.invoke_reset_output();
+        l.set_source_file("".into());
+        l.set_source_checkpoint("".into());
+        l.set_source_server("".into());
+        l.set_source_lines(ModelRc::default());
+        l.set_source_row_ids(ModelRc::default());
+        l.set_loading(false);
+        l.set_lines(ModelRc::default());
+        l.set_error("".into());
+        l.set_path("".into());
+        l.set_total_lines("0".into());
+        l.set_truncated(false);
+        app.global::<crate::LaunchModel>().invoke_close();
+        app.global::<crate::FilesModel>().invoke_close();
+        app.global::<crate::WorldsModel>().invoke_close();
+        app.global::<crate::ServerBackupsModel>().invoke_close();
+        app.global::<crate::ModsModel>().invoke_close();
+        app.global::<crate::PlayersModel>().invoke_close();
+        app.global::<crate::ConfigModel>().invoke_close();
+        app.global::<crate::VelocityModel>().invoke_close();
+        app.global::<crate::ConfigModel>().set_server_id("".into());
+        app.global::<crate::VelocityModel>()
+            .set_server_id("".into());
+        app.global::<crate::ConfigModel>().set_ready(false);
+        app.global::<crate::VelocityModel>().set_ready(false);
+        self.flush(app);
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn backup_restored(&self, app: &AppWindow, id: &str) {
+        if app.global::<ServerView>().get_server_id() == id {
+            self.close_selected(
+                app,
+                true,
+                app.global::<Nav>().get_current_screen() == "server",
+            );
+        }
+    }
+    fn cancel_action(&self, app: &AppWindow) {
+        if let Ok(mut d) = self.data.lock() {
+            d.pending_action = None;
+            d.approved_action = None;
+        }
+        let v = app.global::<ServerView>();
+        v.set_action_open(false);
+        v.set_action_kind("".into());
+        v.set_action_name("".into());
+    }
+    fn capture_action(
+        &self,
+        app: &AppWindow,
+        kind: &str,
+        id: &str,
+        header: bool,
+    ) -> Option<ActionTicket> {
+        let settings = self.core.settings.try_lock().ok()?.clone();
+        Some(ActionTicket {
+            kind: kind.into(),
+            id: id.into(),
+            name: app.global::<ServerView>().get_name().to_string(),
+            settings,
+            epoch: self
+                .core
+                .directory_epoch
+                .load(std::sync::atomic::Ordering::Acquire),
+            selection: self.data.lock().ok()?.selection,
+            header,
+        })
+    }
+    fn current_ticket(&self, app: &AppWindow, ticket: &ActionTicket) -> bool {
+        self.core
+            .directory_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+            == ticket.epoch
+            && self
+                .data
+                .lock()
+                .is_ok_and(|d| d.selection == ticket.selection)
+            && app.global::<Nav>().get_current_screen() == "server"
+            && app.global::<ServerView>().get_server_id() == ticket.id
+    }
+    fn request_action(&self, kind: &str) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        let v = app.global::<ServerView>();
+        let id = v.get_server_id();
+        if !matches!(kind, "restart" | "kill" | "delete")
+            || crate::provision_view::busy(&app)
+            || crate::backups_view::blocks_server_action(&app, &id)
+            || self
+                .core
+                .quitting
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
+        if id.is_empty() || app.global::<Nav>().get_current_screen() != "server" {
+            return;
+        }
+        self.cancel_action(&app);
+        let Some(ticket) = self.capture_action(&app, kind, &id, true) else {
+            error(&app, "Settings are busy; retry");
+            return;
+        };
+        v.set_action_kind(kind.into());
+        v.set_action_name(ticket.name.clone().into());
+        v.set_action_open(true);
+        let mut data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        data.open_request += 1;
+        data.pending_action = Some(ticket);
+    }
+    fn confirm_action(&self) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        if crate::backups_view::blocks_server_action(
+            &app,
+            &app.global::<ServerView>().get_server_id(),
+        ) {
+            return;
+        }
+        let ticket = self
+            .data
+            .lock()
+            .ok()
+            .and_then(|mut d| d.pending_action.take());
+        app.global::<ServerView>().set_action_open(false);
+        app.global::<ServerView>().set_action_kind("".into());
+        let Some(ticket) = ticket else { return };
+        if !self.current_ticket(&app, &ticket) {
+            error(&app, "Server selection or directory changed; retry");
+            return;
+        }
+        let id = ticket.id.clone();
+        let kind = ticket.kind.clone();
+        if kind != "restart" {
+            self.data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .approved_action = Some(ticket);
+        }
+        match kind.as_str() {
+            "kill" => app.global::<ServersModel>().invoke_kill(id.into()),
+            "delete" => app.global::<ServersModel>().invoke_delete(id.into()),
+            "restart" => app.global::<ServersModel>().invoke_restart(id.into()),
+            _ => {}
+        }
+    }
+    fn take_ticket(&self, app: &AppWindow, kind: &str, id: &str) -> Option<ActionTicket> {
+        if crate::backups_view::blocks_server_action(app, id) {
+            return None;
+        }
+        let approved = self.data.lock().ok().and_then(|mut d| {
+            if d.approved_action
+                .as_ref()
+                .is_some_and(|t| t.kind == kind && t.id == id)
+            {
+                d.approved_action.take()
+            } else {
+                None
+            }
+        });
+        let ticket = approved.or_else(|| self.capture_action(app, kind, id, false));
+        // Main-card callers have no approved header ticket. A contended
+        // Settings snapshot must be an explicit retryable rejection, not a
+        // command silently lost after its confirmation dialog has closed.
+        if ticket.is_none() {
+            error(app, "Settings are busy; retry");
+        }
+        ticket
+    }
+    pub(crate) fn kill(&self, id: &str, sink: crate::services::events::SharedSink) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        let Some(ticket) = self.take_ticket(&app, "kill", id) else {
+            return;
+        };
+        let b = self.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let _lease =
+                    runtime::reserve(&b.core.process, &ticket.settings, &ticket.id, false).await?;
+                if b.core
+                    .directory_epoch
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != ticket.epoch
+                {
+                    return Err("Server directory changed; retry".into());
+                }
+                process::kill(sink.as_ref(), &b.core.process, &ticket.id).await
+            }
+            .await;
+            if let Err(e) = result {
+                let weak = b.weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak.upgrade() {
+                        error(&app, &e);
+                    }
+                });
+            }
+        });
+    }
+    /// For a live window, snapshot rejection reports an error and completes
+    /// false synchronously; admitted work completes on the UI thread. If the
+    /// window is already gone (or disappears before delivery), UI completion is
+    /// intentionally dropped, just like the asynchronous result notification.
+    pub(crate) fn delete(
+        &self,
+        id: &str,
+        sink: crate::services::events::SharedSink,
+        completed: impl FnOnce(bool) + Send + 'static,
+    ) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        let Some(ticket) = self.take_ticket(&app, "delete", id) else {
+            completed(false);
+            return;
+        };
+        let b = self.clone();
+        tokio::spawn(async move {
+            let result = if ticket.header {
+                manager::delete_server_guarded(
+                    sink.as_ref(),
+                    &b.core.process,
+                    &ticket.settings,
+                    &ticket.id,
+                    &b.core.directory_epoch,
+                    ticket.epoch,
+                )
+                .await
+            } else if b
+                .core
+                .directory_epoch
+                .load(std::sync::atomic::Ordering::Acquire)
+                != ticket.epoch
+            {
+                Err("Server directory changed; retry".into())
+            } else {
+                manager::delete_server(sink.as_ref(), &b.core.process, &ticket.settings, &ticket.id)
+                    .await
+            };
+            let success = result.is_ok();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(app) = b.weak.upgrade() else { return };
+                b.deleted_result(&app, &ticket, result);
+                completed(success);
+            });
+        });
+    }
+    fn deleted_result(&self, app: &AppWindow, ticket: &ActionTicket, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                if self.current_ticket(app, ticket) {
+                    self.close_selected(app, true, true);
+                }
+                app.global::<ToastsModel>().invoke_push(
+                    crate::settings_view::translate(app, "Server deleted").into(),
+                    "success".into(),
+                );
+            }
+            Err(e) => error(app, &e),
+        }
     }
 
     pub fn event(&self, app: &AppWindow, event: &SinkEvent) {
@@ -455,6 +958,25 @@ impl ServerBridge {
         }
         d.dirty = false;
         let model = app.global::<ConsoleModel>();
+        model.set_source_server(d.console.server.as_str().into());
+        let query = d.console.query.to_lowercase();
+        model.set_source_row_ids(ModelRc::new(VecModel::from(
+            d.console
+                .lines
+                .iter()
+                .zip(&d.console.row_ids)
+                .filter(|(line, _)| line.to_lowercase().contains(&query))
+                .map(|(_, id)| SharedString::from(id.to_string()))
+                .collect::<Vec<_>>(),
+        )));
+        model.set_source_lines(ModelRc::new(VecModel::from(
+            d.console
+                .lines
+                .iter()
+                .filter(|_| !d.console.server.is_empty())
+                .map(|s| SharedString::from(s.as_str()))
+                .collect::<Vec<_>>(),
+        )));
         sync_lines(
             model.get_lines(),
             d.console
@@ -472,6 +994,7 @@ impl ServerBridge {
         model.set_line_count(d.console.lines.len() as i32);
         model.set_loading(d.console.loading);
         model.set_booted(d.console.booted);
+        model.invoke_present();
     }
 
     fn send(&self) {
@@ -551,6 +1074,10 @@ impl ServerBridge {
         if app.global::<Nav>().get_current_screen() != "server" {
             return;
         }
+        let epoch = self
+            .core
+            .directory_epoch
+            .load(std::sync::atomic::Ordering::SeqCst);
         let (id, selection) = {
             let Ok(mut d) = self.data.lock() else {
                 return;
@@ -569,19 +1096,45 @@ impl ServerBridge {
         };
         app.global::<LogsModel>().set_loading(true);
         let b = self.clone();
+        let source_id = id.clone();
+        #[cfg(test)]
+        let gate = self
+            .data
+            .lock()
+            .ok()
+            .and_then(|mut data| data.logs_read_gate.take());
+        let previous = app.global::<LogsModel>();
+        let checkpoint = if previous.get_source_checkpoint().is_empty() {
+            None
+        } else {
+            previous
+                .get_total_lines()
+                .parse::<u64>()
+                .ok()
+                .map(|n| (n, previous.get_source_checkpoint().to_string()))
+        };
         tokio::spawn(async move {
             let settings = b.core.settings.lock().await.clone();
             let result = tokio::task::spawn_blocking(move || {
-                logs::read(&settings.server_folder(&id), logs::UI_MAX_LINES)
+                logs::read_with_checkpoint(
+                    &settings.server_folder(&id),
+                    logs::UI_MAX_LINES,
+                    checkpoint,
+                )
             })
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r);
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.ready.send(());
+                let _ = gate.release.await;
+            }
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(app) = b.weak.upgrade() else {
                     return;
                 };
-                let (current, pending) = if let Ok(mut d) = b.data.lock() {
+                let (same_selection, pending) = if let Ok(mut d) = b.data.lock() {
                     d.logs_inflight = false;
                     (
                         d.selection == selection,
@@ -590,11 +1143,49 @@ impl ServerBridge {
                 } else {
                     return;
                 };
+                let current = same_selection
+                    && b.core
+                        .directory_epoch
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                        == epoch;
+                if same_selection && !current {
+                    let model = app.global::<LogsModel>();
+                    model.invoke_reset_output();
+                    model.set_loading(false);
+                    model.set_source_server("".into());
+                    model.set_source_file("".into());
+                    model.set_source_checkpoint("".into());
+                    model.set_lines(ModelRc::default());
+                    model.set_source_lines(ModelRc::default());
+                    model.set_source_row_ids(ModelRc::default());
+                    model.set_path("".into());
+                    model.set_error("".into());
+                    model.set_total_lines("0".into());
+                    model.set_truncated(false);
+                }
                 if current {
                     let model = app.global::<LogsModel>();
                     model.set_loading(false);
                     match result {
                         Ok(view) => {
+                            if view.path.is_empty()
+                                || model.get_source_file() != view.file_identity
+                                || !view.continued
+                            {
+                                model.invoke_reset_output();
+                            }
+                            model.set_source_file(view.file_identity.into());
+                            model.set_source_checkpoint(view.checkpoint.into());
+                            model.set_source_server(source_id.into());
+                            model.set_source_row_ids(ModelRc::new(VecModel::from(
+                                view.row_ids.into_iter().map(Into::into).collect::<Vec<_>>(),
+                            )));
+                            model.set_source_lines(ModelRc::new(VecModel::from(
+                                view.lines
+                                    .iter()
+                                    .map(|s| s.as_str().into())
+                                    .collect::<Vec<SharedString>>(),
+                            )));
                             sync_lines(
                                 model.get_lines(),
                                 view.lines.into_iter().map(Into::into).collect(),
@@ -604,8 +1195,14 @@ impl ServerBridge {
                             model.set_total_lines(view.total_lines.to_string().into());
                             model.set_truncated(view.truncated);
                             model.set_error("".into());
+                            model.invoke_present();
                         }
                         Err(e) => {
+                            model.invoke_reset_output();
+                            model.set_source_file("".into());
+                            model.set_source_checkpoint("".into());
+                            model.set_source_lines(ModelRc::default());
+                            model.set_source_row_ids(ModelRc::default());
                             model.set_error(e.into());
                             model.set_lines(ModelRc::default());
                             model.set_path("".into());
@@ -647,11 +1244,29 @@ pub(crate) fn sync_header(app: &AppWindow) {
     {
         view.set_name(item.name);
         view.set_status(item.status);
-        view.set_is_proxy(item.is_proxy);
-        let capability = crate::services::server::mods::capability(item.core.as_str());
-        view.set_mods_available(capability.visible);
-        view.set_uses_plugins(capability.project_type == "plugin");
+        if !view.get_type_resolved() {
+            set_core_identity(app, &item.core, item.is_proxy);
+        }
+        view.set_version(item.mc_version);
+        view.set_loader(item.loader_version);
+    } else {
+        if !view.get_type_resolved() {
+            set_core_identity(app, "", false);
+        }
+        view.set_version("".into());
+        view.set_loader("".into());
     }
+    app.global::<crate::ConsoleStats>().invoke_refresh();
+}
+
+fn set_core_identity(app: &AppWindow, core: &str, proxy: bool) {
+    let view = app.global::<ServerView>();
+    view.set_is_proxy(proxy);
+    view.set_core_label(core.to_uppercase().into());
+    view.set_core(core.into());
+    let capability = crate::services::server::mods::capability(core);
+    view.set_mods_available(capability.visible);
+    view.set_uses_plugins(capability.project_type == "plugin");
 }
 
 fn input(app: &AppWindow, text: SharedString, show: bool) {
@@ -667,6 +1282,7 @@ fn input(app: &AppWindow, text: SharedString, show: bool) {
     c.set_suggestion_index(0);
     c.set_suggestions(ModelRc::new(VecModel::from(list)));
     c.set_command(text);
+    c.set_command_bytes(c.get_command().len().min(i32::MAX as usize) as i32);
 }
 fn error(app: &AppWindow, message: &str) {
     app.global::<ToastsModel>().invoke_push(

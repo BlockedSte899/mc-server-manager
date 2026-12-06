@@ -34,6 +34,15 @@ fn launch_bundled_russian_probes_and_danger_confirmation() {
     assert_eq!(label(&app, "AppWindow::probe-launch-confirm-open"), "true");
     assert_eq!(label(&app, "LaunchTab::confirm-apply"), "Сменить версию");
     m.set_confirm_open(false);
+    assert!(
+        ElementHandle::find_by_element_id(&app, "LaunchTab::version-input")
+            .next()
+            .is_none()
+    );
+    ElementHandle::find_by_element_id(&app, "LaunchTab::custom-version-toggle")
+        .next()
+        .unwrap()
+        .invoke_accessible_default_action();
     assert_eq!(label(&app, "LaunchTab::version-input"), "Версия Minecraft");
     assert_eq!(label(&app, "LaunchTab::loader-input"), "Версия загрузчика");
     // At the minimum supported size catalog/error content scrolls, but the

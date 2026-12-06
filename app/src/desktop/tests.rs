@@ -49,6 +49,15 @@ async fn settle(mut condition: impl FnMut() -> bool) {
     }
 }
 
+pub(crate) async fn connect_ready(app: &AppWindow, core: Arc<CoreState>) -> Desktop {
+    let backend = Rc::new(FakeBackend::default());
+    let desktop = connect_with_backend(app, core, Arc::new(StderrSink), backend.clone());
+    app.global::<DesktopModel>().invoke_preferences_changed();
+    backend.callbacks.borrow()[0](Event::Ready(true));
+    settle(|| app.get_desktop_tray_ready()).await;
+    desktop
+}
+
 /// Last link of the existing single-backend production chain. The caller
 /// retains the returned component/controller until the real quit callback
 /// terminates run_event_loop_until_quit, then checks shutdown_phase == 3.
@@ -65,7 +74,7 @@ pub(crate) async fn checks() -> (AppWindow, Desktop, Arc<CoreState>) {
     struct Capture(Arc<std::sync::atomic::AtomicUsize>);
     impl notify::Backend for Capture {
         fn deliver(&self, m: notify::Message) -> Result<(), String> {
-            assert_eq!(m.body, "MC Server Manager");
+            assert_eq!(m.body, "BrassMC");
             assert!(m.title == "Проверка уведомлений" || m.title == "Test notification");
             self.0.fetch_add(1, Ordering::AcqRel);
             Ok(())

@@ -7,6 +7,10 @@ export global WizardModel {
     in-out property <string> loader-version;
     in-out property <string> java-major: "21";
     in-out property <bool> java-touched;
+    // Presentation only: never a second version/Java draft.
+    in-out property <bool> custom-version-open;
+    in-out property <bool> custom-loader-open;
+    in-out property <bool> manual-java-open;
     in-out property <[string]> javas;
     in-out property <[string]> versions;
     in-out property <[string]> loaders;
@@ -14,6 +18,7 @@ export global WizardModel {
     in-out property <bool> loading-versions;
     in-out property <bool> loading-loaders;
     in-out property <bool> loading-java;
+    in-out property <bool> import-picking;
     in-out property <string> min-ram;
     in-out property <string> max-ram;
     in-out property <bool> accept-eula;
@@ -27,6 +32,10 @@ export global WizardModel {
     in-out property <bool> indeterminate;
     callback open(string);
     callback back();
+    callback pick-import();
+    // Desktop successful hide retires only this picker, not the draft/job.
+    callback suspend-import-picker();
+    callback suspend-catalogs();
     callback core-edited(string);
     callback version-edited(string);
     callback loader-edited(string);
@@ -38,6 +47,7 @@ export global WizardModel {
     callback cancel-job();
 }
 export global ImportModel {
+    in-out property <bool> from-wizard;
     in-out property <bool> ready;
     in-out property <string> path;
     in-out property <string> name;

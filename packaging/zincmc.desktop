@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BrassMC
+Comment=Manage Minecraft servers
+Exec=brassmc
+Icon=brassmc
+Terminal=false
+Categories=Game;
+Keywords=minecraft;server;manager;brassmc;
+NoDisplay=true
+StartupWMClass=dev.mcsm.manager

@@ -1,11 +1,11 @@
 import { tool } from "@opencode-ai/plugin"
+import { saveScreenshot, screenshotMessage, screenshotName } from "../lib/screenshots"
 
-// Скриншот через grim (работает на niri и любом Wayland-композиторе с
-// поддержкой протоколов скриншота). Имя файла = имя тула: wayland_shot
+// grim выводит PNG в stdout; запись в файл — только после проверки и без перезаписи.
 export default tool({
   description:
-    "Сделать скриншот Wayland-сессии (niri) через grim и вернуть путь к PNG. " +
-    "Без region — весь экран; с region — область.",
+    "Сделать скриншот Wayland-сессии через grim при поддержке захвата композитором и вернуть путь к PNG. " +
+    "Без region — весь экран; с region — область. Путь не означает просмотр изображения моделью.",
   args: {
     region: tool.schema
       .string()
@@ -14,22 +14,19 @@ export default tool({
     name: tool.schema
       .string()
       .optional()
-      .describe("Имя файла внутри .opencode/tmp (по умолчанию shot-<timestamp>.png)"),
+      .describe("Уникальное имя .png внутри .opencode/tmp: буквы, цифры, _ и -, без путей"),
   },
   async execute(args, context) {
-    const dir = `${context.directory}/.opencode/tmp`
-    const file = args.name ? `${dir}/${args.name}` : `${dir}/shot-${Date.now()}.png`
-    await Bun.$`mkdir -p ${dir}`.quiet()
     try {
-      if (args.region) {
-        await Bun.$`grim -g ${args.region} ${file}`
-      } else {
-        await Bun.$`grim ${file}`
-      }
-      return `Скриншот сохранён: ${file}`
+      const name = screenshotName(args.name, "shot")
+      const command = args.region
+        ? Bun.$`grim -g ${args.region} -`
+        : Bun.$`grim -`
+      const result = await command.quiet()
+      return screenshotMessage(await saveScreenshot(context.directory, result.stdout, name))
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
-      return `Ошибка grim: ${msg}. Проверь, что grim установлен и сессия — Wayland.`
+      return `Ошибка wayland_shot: ${msg}. Проверь grim, поддержку захвата композитором, разрешения и уникальное безопасное имя PNG.`
     }
   },
 })

@@ -1,0 +1,48 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ExampleTheme as T } from "theme.slint";
+import { ExampleIcons as Icons } from "icons.slint";
+import { CompactAction, ModelSwitch, Section, StatusNote } from "controls.slint";
+
+export component LaunchExample inherits Window {
+    title: "Compact launch form"; min-width: 440px; min-height: 300px;
+    preferred-width: 640px; preferred-height: 440px;
+    background: T.surface;
+    in-out property <string> min-ram: "1024";
+    in-out property <string> max-ram: "2048";
+    in-out property <bool> restart-on-crash;
+    in-out property <int> rule-count;
+    callback add-rule-requested();
+    add-rule-requested => { root.rule-count += 1; }
+    VerticalLayout {
+        padding: T.gutter; spacing: 10px;
+        Text { text: "Launch"; color: T.fg; font-size: 20px; font-weight: 600; vertical-stretch: 0; }
+        ScrollView {
+            vertical-stretch: 1; content-width: self.width;
+            VerticalLayout {
+                spacing: 13px; padding-right: 18px; alignment: start;
+                Section {
+                    title: "Memory";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout { spacing: 3px; StatusNote { text: "Min RAM (MB)"; } LineEdit { accessible-label: "Min RAM (MB)"; text <=> root.min-ram; } }
+                        VerticalLayout { spacing: 3px; StatusNote { text: "Max RAM (MB)"; } LineEdit { accessible-label: "Max RAM (MB)"; text <=> root.max-ram; } }
+                    }
+                }
+                Section {
+                    title: "Automation";
+                    ModelSwitch { label: "Restart on crash"; checked: root.restart-on-crash; requested(value) => { root.restart-on-crash = value; } }
+                    ModelSwitch { label: "Managed startup policy (locked)"; checked: false; enabled: false; }
+                }
+                Section {
+                    title: "Schedule";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        StatusNote { text: root.rule-count == 0 ? "No rules yet" : "Rules in draft: " + root.rule-count; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        CompactAction { label: "Add rule"; icon: Icons.add; invoked => { root.add-rule-requested(); } }
+                    }
+                }
+            }
+        }
+    }
+}

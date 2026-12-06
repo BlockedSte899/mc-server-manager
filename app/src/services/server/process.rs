@@ -217,10 +217,15 @@ impl ProcessManager {
     }
 }
 
+#[derive(Clone)]
 pub struct RunningServer {
     pub pid: u32,
-    pub child: Child,
-    pub stdin: Option<ChildStdin>,
+    /// Short try_wait/start_kill access only. Never hold this guard while
+    /// waiting for exit, the map, an EventSink, or stdin IO.
+    pub child: Arc<tokio::sync::Mutex<Child>>,
+    pub stdin: Arc<tokio::sync::Mutex<Option<ChildStdin>>>,
+    /// Sticky explicit Stop/Kill intent, distinct from a failed console write.
+    pub stop_requested: Arc<AtomicBool>,
     pub console: Arc<std::sync::Mutex<RingBuffer>>,
     pub started_at: Instant,
 }
@@ -340,7 +345,7 @@ where
 }
 
 /// Watches a server process and emits its exit. When the process dies on its
-/// own (not via [`stop`]/[`kill`], which remove it from the map first) the
+/// own (not via [`stop`]/[`kill`], which mark this session expected) the
 /// exit counts as a crash: the UI is told, and — if the server opted in — the
 /// process is brought back up after a short delay.
 fn spawn_monitor(
@@ -366,12 +371,11 @@ fn spawn_monitor(
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             interval.tick().await;
-            let mut guard = pm.running.lock().await;
-            let Some(srv) = guard.get_mut(&id) else { break };
-            if srv.started_at != session {
+            let Some(srv) = instance(&pm, &id, Some(session)).await else {
                 break;
-            }
-            match srv.child.try_wait() {
+            };
+            let result = srv.child.lock().await.try_wait();
+            match result {
                 Ok(Some(status)) => {
                     let code = status.code().or_else(|| {
                         #[cfg(unix)]
@@ -384,16 +388,9 @@ fn spawn_monitor(
                             None
                         }
                     });
-                    pm.retire_players(&id, session).await;
-                    let payload = pm.detach_lifecycle(&id, session);
-                    let expected = pm
-                        .expected_stops
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&(id.clone(), session))
-                        || pm.quitting.load(Ordering::Acquire);
-                    guard.remove(&id);
-                    drop(guard);
+                    let Some((payload, expected)) = retire_instance(&pm, &id, &srv).await else {
+                        break;
+                    };
                     sink.status(&id, "stopped", code);
                     pm.notify_retired(
                         payload,
@@ -626,6 +623,7 @@ async fn start_admitted(
         return Err("Server metadata ID does not match requested server".into());
     }
     let meta = &fresh;
+    super::core_change::check_start(settings, requested_id, meta)?;
     if restart.is_some() && !meta.auto_restart_on_crash {
         return Err("Watchdog was disabled".into());
     }
@@ -669,8 +667,9 @@ async fn start_admitted(
         );
     let running = RunningServer {
         pid,
-        child,
-        stdin: Some(stdin),
+        child: Arc::new(tokio::sync::Mutex::new(child)),
+        stdin: Arc::new(tokio::sync::Mutex::new(Some(stdin))),
+        stop_requested: Arc::new(AtomicBool::new(false)),
         console: console.clone(),
         started_at: session,
     };
@@ -733,71 +732,126 @@ async fn start_admitted(
 }
 
 pub async fn stop(sink: &dyn EventSink, pm: &ProcessManager, id: &str) -> Result<(), String> {
-    stop_instance(sink, pm, id, None, None, true).await
+    stop_instance(sink, pm, id).await
 }
-async fn stop_instance(
-    sink: &dyn EventSink,
-    pm: &ProcessManager,
-    id: &str,
-    expected: Option<Instant>,
-    deadline: Option<Instant>,
-    send_command: bool,
-) -> Result<(), String> {
-    let mut guard = pm.running.lock().await;
-    let Some(srv) = guard.get_mut(id) else {
+async fn stop_instance(sink: &dyn EventSink, pm: &ProcessManager, id: &str) -> Result<(), String> {
+    let Some(srv) = request_stop(pm, id, None).await else {
         return Ok(());
     };
-    let session = srv.started_at;
-    if expected.is_some_and(|s| s != session) {
-        return Ok(());
-    }
-    pm.expected_stops
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert((id.into(), session));
     sink.status(id, "stopping", None);
-    // graceful: write "stop" then wait with timeout, then hard kill
-    if send_command {
-        write_stop(srv).await;
+    // Owned IO survives caller cancellation; the original monitor still owns
+    // eventual retirement/publication if this caller goes away. Map membership
+    // remains until reap, so admission and directory guards continue to work.
+    let work = srv.clone();
+    let exited = tokio::spawn(async move {
+        write_stop(&work).await;
+        terminate(&work, std::time::Duration::from_secs(30), false).await
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if let Some((payload, _)) = retire_instance(pm, id, &srv).await {
+        sink.status(id, "stopped", exited.code());
+        pm.notify_retired(payload, crate::services::notify::Event::Stop);
     }
-
-    let budget = deadline.map_or(std::time::Duration::from_secs(30), |d| {
-        d.saturating_duration_since(Instant::now())
-    });
-    let graceful = tokio::time::timeout(budget, srv.child.wait())
-        .await
-        .ok()
-        .and_then(|r| r.ok());
-    let exited = match graceful {
-        Some(status) => Some(status),
-        None => {
-            let _ = srv.child.start_kill();
-            tokio::time::timeout(std::time::Duration::from_secs(10), srv.child.wait())
-                .await
-                .ok()
-                .and_then(Result::ok)
-        }
-    };
-    let Some(exited) = exited else {
-        return Err("Server has not exited after termination request".into());
-    };
-    let code = exited.code();
-    pm.retire_players(id, session).await;
-    let payload = pm.detach_lifecycle(id, session);
-    pm.expected_stops
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&(id.into(), session));
-    guard.remove(id);
-    drop(guard);
-    sink.status(id, "stopped", code);
-    pm.notify_retired(payload, crate::services::notify::Event::Stop);
     Ok(())
 }
 
-async fn write_stop(srv: &mut RunningServer) {
+async fn instance(
+    pm: &ProcessManager,
+    id: &str,
+    expected: Option<Instant>,
+) -> Option<RunningServer> {
+    pm.running
+        .lock()
+        .await
+        .get(id)
+        .filter(|s| expected.is_none_or(|e| e == s.started_at))
+        .cloned()
+}
+
+/// All global locks are brief metadata boundaries. No map -> IO lock order.
+async fn request_stop(
+    pm: &ProcessManager,
+    id: &str,
+    expected: Option<Instant>,
+) -> Option<RunningServer> {
+    let running = pm.running.lock().await;
+    let srv = running
+        .get(id)
+        .filter(|s| expected.is_none_or(|e| e == s.started_at))?
+        .clone();
+    srv.stop_requested.store(true, Ordering::Release);
+    pm.expected_stops
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((id.into(), srv.started_at));
+    Some(srv)
+}
+
+/// Exactly one of Stop/Kill/monitor detaches the payload/removes this session.
+/// Retiring player publications is session-checked and done BEFORE taking the
+/// map, never while holding it across pipe-reader/sink work. ABA replacements
+/// retain their metadata, players, expected-stop intent and lifecycle payload.
+async fn retire_instance(
+    pm: &ProcessManager,
+    id: &str,
+    srv: &RunningServer,
+) -> Option<(Option<LifecycleEntry>, bool)> {
+    pm.retire_players(id, srv.started_at).await;
+    let mut running = pm.running.lock().await;
+    if !running
+        .get(id)
+        .is_some_and(|s| s.started_at == srv.started_at && Arc::ptr_eq(&s.child, &srv.child))
+    {
+        return None;
+    }
+    let payload = pm.detach_lifecycle(id, srv.started_at);
+    let expected = pm
+        .expected_stops
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&(id.into(), srv.started_at))
+        || pm.quitting.load(Ordering::Acquire);
+    running.remove(id);
+    Some((payload, expected))
+}
+
+async fn wait_exit(
+    srv: &RunningServer,
+    budget: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    tokio::time::timeout(budget, async {
+        loop {
+            if let Some(status) = srv.child.lock().await.try_wait().ok()? {
+                return Some(status);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn terminate(
+    srv: &RunningServer,
+    budget: std::time::Duration,
+    force: bool,
+) -> Result<std::process::ExitStatus, String> {
+    if !force {
+        if let Some(status) = wait_exit(srv, budget).await {
+            return Ok(status);
+        }
+    }
+    let _ = srv.child.lock().await.start_kill();
+    wait_exit(srv, std::time::Duration::from_secs(10))
+        .await
+        .ok_or_else(|| "Server has not exited after termination request".into())
+}
+
+async fn write_stop(srv: &RunningServer) {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        if let Some(stdin) = srv.stdin.as_mut() {
+        if let Some(stdin) = srv.stdin.lock().await.as_mut() {
             let _ = stdin.write_all(b"stop\n").await;
             let _ = stdin.flush().await;
         }
@@ -808,75 +862,80 @@ async fn write_stop(srv: &mut RunningServer) {
 /// Gracefully stops every running server: sends `stop` to all of them, waits a
 /// generous budget for a clean shutdown, then hard-kills any that linger.
 pub async fn stop_all(sink: &dyn EventSink, pm: &ProcessManager) {
-    let ids: Vec<(String, Instant)> = {
+    let targets: Vec<(String, RunningServer)> = {
         let guard = pm.running.lock().await;
         let mut expected = pm
             .expected_stops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let ids = guard
+        let targets = guard
             .iter()
-            .map(|(id, s)| (id.clone(), s.started_at))
+            .map(|(id, s)| {
+                s.stop_requested.store(true, Ordering::Release);
+                (id.clone(), s.clone())
+            })
             .collect::<Vec<_>>();
-        expected.extend(ids.iter().cloned());
-        ids
+        expected.extend(targets.iter().map(|(id, s)| (id.clone(), s.started_at)));
+        targets
     };
     // Mark every observed instance expected BEFORE sending any command. Give
     // all children their stop request before awaiting the first one; a shared
     // grace deadline avoids N × 30s shutdowns. An ABA instance is never touched.
+    for (id, _) in &targets {
+        sink.status(id, "stopping", None);
+    }
     let deadline = Instant::now() + std::time::Duration::from_secs(30);
-    for (id, session) in &ids {
-        let mut running = pm.running.lock().await;
-        if let Some(srv) = running.get_mut(id).filter(|s| s.started_at == *session) {
-            write_stop(srv).await;
+    let work = targets.clone();
+    // One owned shutdown batch: cancellation cannot strand a child between the
+    // request phase and bounded wait/kill escalation. Readers/monitor remain
+    // independent and may win retirement while this task finishes reaping.
+    let task = tokio::spawn(async move {
+        futures_util::future::join_all(work.iter().map(|(_, srv)| write_stop(srv))).await;
+        futures_util::future::join_all(work.iter().map(|(_, srv)| {
+            terminate(
+                srv,
+                deadline.saturating_duration_since(Instant::now()),
+                false,
+            )
+        }))
+        .await
+    });
+    if let Ok(results) = task.await {
+        for ((id, srv), result) in targets.iter().zip(results) {
+            if let Ok(exited) = result {
+                if let Some((payload, _)) = retire_instance(pm, id, srv).await {
+                    sink.status(id, "stopped", exited.code());
+                    pm.notify_retired(payload, crate::services::notify::Event::Stop);
+                }
+            }
         }
     }
-    futures_util::future::join_all(
-        ids.iter().map(|(id, session)| {
-            stop_instance(sink, pm, id, Some(*session), Some(deadline), false)
-        }),
-    )
-    .await;
 }
 
 pub async fn kill(sink: &dyn EventSink, pm: &ProcessManager, id: &str) -> Result<(), String> {
-    let mut guard = pm.running.lock().await;
-    let Some(srv) = guard.get_mut(id) else {
+    let Some(srv) = request_stop(pm, id, None).await else {
         return Ok(());
     };
-    let session = srv.started_at;
-    pm.expected_stops
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert((id.into(), session));
     sink.status(id, "stopping", None);
-    let _ = srv.child.start_kill();
-    let exited = tokio::time::timeout(std::time::Duration::from_secs(10), srv.child.wait())
-        .await
-        .ok()
-        .and_then(|r| r.ok());
-    let Some(exited) = exited else {
-        return Err("Server has not exited after termination request".into());
-    };
-    let code = exited.code();
-    pm.retire_players(id, session).await;
-    let payload = pm.detach_lifecycle(id, session);
-    pm.expected_stops
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&(id.into(), session));
-    guard.remove(id);
-    drop(guard);
-    sink.status(id, "stopped", code);
-    pm.notify_retired(payload, crate::services::notify::Event::Stop);
+    let work = srv.clone();
+    let exited =
+        tokio::spawn(async move { terminate(&work, std::time::Duration::ZERO, true).await })
+            .await
+            .map_err(|e| e.to_string())??;
+    if let Some((payload, _)) = retire_instance(pm, id, &srv).await {
+        sink.status(id, "stopped", exited.code());
+        pm.notify_retired(payload, crate::services::notify::Event::Stop);
+    }
     Ok(())
 }
 
 pub async fn send_input(pm: &ProcessManager, id: &str, line: &str) -> Result<(), String> {
     send_input_session(pm, id, line, None).await
 }
+
 /// Admit input only to the instance observed by the caller. The comparison
-/// and write share the running-map lock, so stop/start cannot create an ABA.
+/// and write use the same instance-owned stdin; revalidate after its short map
+/// lookup. No running/configuration lock is held during pipe IO.
 pub async fn send_input_session(
     pm: &ProcessManager,
     id: &str,
@@ -892,45 +951,91 @@ pub async fn send_input_session(
     if line.is_empty() {
         return Ok(());
     }
-    let mut guard = pm.running.lock().await;
-    let srv = guard.get_mut(id).ok_or("server is not running")?;
+    let srv = instance(pm, id, None)
+        .await
+        .ok_or("server is not running")?;
     if session.is_some_and(|s| s != srv.started_at) {
         return Err("Server instance changed; refresh Players".into());
     }
-    let mut stdin = srv.stdin.take().ok_or("stdin unavailable")?;
     let expected_stop = matches!(line, "stop" | "end");
     let session = srv.started_at;
-    if expected_stop {
-        pm.expected_stops
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert((id.into(), session));
-    }
-    let res = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        stdin
-            .write_all(format!("{line}\n").as_bytes())
+    let pm = pm.clone();
+    let id = id.to_string();
+    let line = line.to_string();
+    // Keep the bounded pipe write/expected-stop rollback owned if a UI command
+    // task is cancelled. Child/stdin ownership stays with the tracked instance.
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let budget = std::time::Duration::from_secs(2);
+        // No acquisition/admission failure owns an intent to roll back. Keep
+        // this per-instance guard through write AND rollback: a later successful
+        // console writer cannot race cleanup after the failed write times out.
+        let mut pipe = tokio::time::timeout(budget, srv.stdin.lock())
             .await
-            .map_err(|e| e.to_string())?;
-        stdin.flush().await.map_err(|e| e.to_string())
+            .map_err(|_| "write timed out".to_string())?;
+        let stdin = pipe.as_mut().ok_or("stdin unavailable")?;
+        let owned_intent = tokio::time::timeout(budget.saturating_sub(started.elapsed()), async {
+            let running = pm.running.lock().await;
+            if !running
+                .get(&id)
+                .is_some_and(|s| s.started_at == session && Arc::ptr_eq(&s.child, &srv.child))
+            {
+                return Err("Server instance changed; refresh Players".into());
+            }
+            Ok::<_, String>(
+                expected_stop && {
+                    pm.expected_stops
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert((id.clone(), session))
+                },
+            )
+        })
+        .await
+        .map_err(|_| "write timed out".to_string())??;
+        let res = tokio::time::timeout(budget.saturating_sub(started.elapsed()), async {
+            stdin
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            stdin.flush().await.map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|_| "write timed out".to_string())
+        .and_then(|r| r);
+        if owned_intent && res.is_err() {
+            let mut expected = pm
+                .expected_stops
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !srv.stop_requested.load(Ordering::Acquire) {
+                expected.remove(&(id, session));
+            }
+        }
+        // Explicit drop documents serialization of console intent ownership;
+        // global running/expected locks are never held across the actual IO.
+        drop(pipe);
+        res
     })
     .await
-    .map_err(|_| "write timed out".to_string())
-    .and_then(|r| r);
-    srv.stdin = Some(stdin);
-    if expected_stop && res.is_err() {
-        pm.expected_stops
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&(id.into(), session));
-    }
-    res
+    .map_err(|e| e.to_string())?
 }
 
 pub async fn status(pm: &ProcessManager, id: &str) -> StatusInfo {
     let guard = pm.running.lock().await;
     match guard.get(id) {
         Some(srv) => StatusInfo {
-            state: "running".into(),
+            state: if pm
+                .expected_stops
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&(id.into(), srv.started_at))
+            {
+                "stopping"
+            } else {
+                "running"
+            }
+            .into(),
             pid: Some(srv.pid),
             uptime_secs: Some(srv.started_at.elapsed().as_secs()),
         },
@@ -1003,8 +1108,9 @@ mod tests {
             "closed".into(),
             RunningServer {
                 pid: 0,
-                child,
-                stdin,
+                child: Arc::new(tokio::sync::Mutex::new(child)),
+                stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
+                stop_requested: Arc::new(AtomicBool::new(false)),
                 console: Arc::new(std::sync::Mutex::new(RingBuffer::new(8))),
                 started_at: Instant::now(),
             },
@@ -1017,6 +1123,8 @@ mod tests {
             .get("closed")
             .unwrap()
             .stdin
+            .lock()
+            .await
             .is_some());
     }
     #[test]

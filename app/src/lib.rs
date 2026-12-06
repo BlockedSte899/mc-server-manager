@@ -4,17 +4,31 @@
 // event delivery goes through the `EventSink` boundary, so nothing here
 // depends on a specific GUI runtime beyond this entry point.
 pub mod app_core;
+mod backups_view;
 mod bridge;
+pub mod console_presentation;
+mod console_stats;
+pub mod core_change_view;
 mod desktop;
 mod details_view;
+mod display_name_view;
+pub mod editor_analysis;
+pub mod file_presentation;
 mod files_view;
+pub mod font_view;
+mod icon_import;
 mod launch_view;
 mod mods_view;
+mod native_events;
+mod paged_presentation;
+pub mod players_presentation;
 mod players_view;
 mod provision_view;
+mod server_card;
 mod server_view;
 pub mod services;
 mod settings_view;
+pub mod shortcuts;
 mod startup;
 mod translations;
 mod tray_backend;
@@ -22,6 +36,7 @@ mod tray_backend;
 mod tray_ksni;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod tray_native;
+mod ui_worker;
 mod worlds_view;
 
 slint::include_modules!();
@@ -34,6 +49,7 @@ use std::time::Duration;
 /// every running server is shut down gracefully.
 pub fn run() {
     let settings = services::settings::Settings::load();
+    let font_choices = (settings.ui_font.clone(), settings.code_font.clone());
 
     // Startup-only environment defaults, before spawning threads/creating a window.
     startup::apply(settings.ui_scale);
@@ -53,6 +69,7 @@ pub fn run() {
     std::fs::create_dir_all(servers_dir).ok();
 
     let window = AppWindow::new().expect("failed to create AppWindow");
+    font_view::apply_startup(&window, &font_choices.0, &font_choices.1);
     // Keep the approved application identity after deleting tauri.conf.json.
     // Set on Slint's initialized platform before the first native show.
     if let Err(error) = slint::set_xdg_app_id("dev.mcsm.manager") {
@@ -64,6 +81,7 @@ pub fn run() {
     // timer stops firing), hence `_bridge` lives until the end of run().
     let (sink, _bridge) = bridge::connect(&window, state.clone());
     let _desktop = desktop::connect(&window, state.clone(), sink.clone());
+    let _core_change = core_change_view::connect(&window, state.clone());
 
     // Background services keep running on the tokio runtime while the Slint
     // event loop drives the UI.

@@ -56,11 +56,7 @@ impl Identity {
     pub fn load(settings: &Settings, id: &str) -> Result<Self, String> {
         runtime::valid_id(id)?;
         let candidate = settings.server_folder(id);
-        if fs::symlink_metadata(&candidate)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
+        if link_like(&fs::symlink_metadata(&candidate).map_err(|e| e.to_string())?) {
             return Err("Symlink server directories are not supported in Mods".into());
         }
         let root = candidate.canonicalize().map_err(|e| e.to_string())?;
@@ -137,11 +133,17 @@ pub fn cancelled(flag: &AtomicBool) -> Result<(), String> {
 }
 fn dir(id: &Identity, create: bool) -> Result<PathBuf, String> {
     let p = files::resolve(&id.root, id.folder())?;
-    if create && !p.exists() {
-        fs::create_dir(&p).map_err(|e| e.to_string())?;
-    }
-    if p.exists() && !p.is_dir() {
-        return Err("Mods destination is not a directory".into());
+    match fs::symlink_metadata(&p) {
+        Ok(md) if !md.is_dir() || link_like(&md) => {
+            return Err("Mods destination is not a directory".into());
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if create {
+                fs::create_dir(&p).map_err(|e| e.to_string())?;
+            }
+        }
+        Err(e) => return Err(e.to_string()),
     }
     Ok(p)
 }
@@ -166,10 +168,25 @@ pub fn path(id: &Identity, name: &str) -> Result<PathBuf, String> {
 }
 fn regular(path: &Path) -> Result<fs::Metadata, String> {
     let md = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !md.is_file() || md.file_type().is_symlink() {
+    check_regular(&md)?;
+    Ok(md)
+}
+fn link_like(md: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    md.file_type().is_symlink()
+}
+fn check_regular(md: &fs::Metadata) -> Result<(), String> {
+    if !md.is_file() || link_like(md) {
         return Err("Mods require regular files, not symlinks or special files".into());
     }
-    Ok(md)
+    Ok(())
 }
 fn exists(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
@@ -178,12 +195,177 @@ fn exists(path: &Path) -> Result<bool, String> {
         Err(e) => Err(e.to_string()),
     }
 }
+#[cfg(unix)]
+type FileId = (u64, u64, i64, i64);
+#[cfg(windows)]
+mod windows_file_id {
+    use std::{
+        ffi::c_void,
+        fs,
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+        path::Path,
+    };
+
+    // FILE_ID_INFO / FILE_ID_128 are fixed-layout Windows SDK records.
+    #[repr(C)]
+    #[derive(Debug, PartialEq, Eq, Clone)]
+    pub(super) struct FileId {
+        volume: u64,
+        id: [u8; 16],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileType(file: *mut c_void) -> u32;
+        fn GetFileInformationByHandleEx(
+            file: *mut c_void,
+            class: i32,
+            info: *mut c_void,
+            size: u32,
+        ) -> i32;
+        fn GetVolumeInformationByHandleW(
+            file: *mut c_void,
+            volume_name: *mut u16,
+            volume_name_len: u32,
+            serial: *mut u32,
+            max_component_len: *mut u32,
+            flags: *mut u32,
+            filesystem: *mut u16,
+            filesystem_len: u32,
+        ) -> i32;
+    }
+
+    pub(super) fn read(
+        path: &Path,
+        fallback: fs::Metadata,
+    ) -> Result<(fs::Metadata, Option<FileId>), String> {
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_TYPE_DISK: u32 = 1;
+        const FILE_ID_INFO_CLASS: i32 = 18;
+        let Ok(file) = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+        else {
+            // Display only: a failed open never provides a mutation identity.
+            return Ok((fallback, None));
+        };
+        let handle = file.as_raw_handle();
+        // SAFETY: handle is borrowed from the live owned File for both calls.
+        if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+            return Err("Mods require regular files, not symlinks or special files".into());
+        }
+        let md = file.metadata().map_err(|e| e.to_string())?;
+        super::check_regular(&md)?;
+        // FAT-style location-based IDs can be recycled across a rename. Only
+        // admit the known Windows filesystems with stable object IDs.
+        let mut filesystem = [0u16; 16];
+        // SAFETY: this live handle and writable UTF-16 buffer have the SDK
+        // types and length; all unused optional outputs are null.
+        let volume_ok = unsafe {
+            GetVolumeInformationByHandleW(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                filesystem.as_mut_ptr(),
+                filesystem.len() as u32,
+            )
+        };
+        let fs_name_len = filesystem
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(filesystem.len());
+        let name = filesystem[..fs_name_len].iter().copied();
+        if volume_ok == 0
+            || !(name.clone().eq("NTFS".encode_utf16()) || name.eq("ReFS".encode_utf16()))
+        {
+            return Ok((md, None));
+        }
+        let mut info = FileId {
+            volume: 0,
+            id: [0; 16],
+        };
+        // SAFETY: writable repr(C) FILE_ID_INFO buffer of the requested size;
+        // read values only after a successful query, and reject missing IDs.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FILE_ID_INFO_CLASS,
+                (&mut info as *mut FileId).cast(),
+                std::mem::size_of::<FileId>() as u32,
+            )
+        };
+        let id = (ok != 0 && info.id != [0; 16]).then_some(info);
+        Ok((md, id))
+    }
+}
+#[cfg(windows)]
+use windows_file_id::FileId;
+#[cfg(not(any(unix, windows)))]
+type FileId = ();
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
     pub name: String,
     pub enabled: bool,
     pub size: u64,
     pub modified: String,
+    file_id: Option<FileId>,
+}
+impl Installed {
+    fn read(id: &Identity, name: &str) -> Result<Self, String> {
+        Self::read_path(name, &path(id, name)?)
+    }
+    fn read_path(name: &str, path: &Path) -> Result<Self, String> {
+        let md = regular(path)?;
+        #[cfg(windows)]
+        let (md, file_id) = windows_file_id::read(path, md)?;
+        #[cfg(unix)]
+        let file_id = {
+            use std::os::unix::fs::MetadataExt;
+            Some((md.dev(), md.ino(), md.ctime(), md.ctime_nsec()))
+        };
+        #[cfg(not(any(unix, windows)))]
+        let file_id = None;
+        Ok(Self {
+            enabled: !name.ends_with(".disabled"),
+            name: name.into(),
+            size: md.len(),
+            modified: md
+                .modified()
+                .ok()
+                .map(|t| {
+                    chrono::DateTime::<chrono::Utc>::from(t)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+                })
+                .unwrap_or_default(),
+            file_id,
+        })
+    }
+    pub fn require_identity(&self) -> Result<(), String> {
+        self.file_id
+            .as_ref()
+            .map(|_| ())
+            .ok_or_else(|| "Cannot verify installed file identity; refresh and retry".into())
+    }
+    pub fn matches_verified(&self, other: &Self) -> bool {
+        self.file_id.is_some() && self == other
+    }
+    fn checked_path(&self, id: &Identity) -> Result<PathBuf, String> {
+        self.require_identity()?;
+        let path = path(id, &self.name)?;
+        let fresh = Self::read_path(&self.name, &path)?;
+        fresh.require_identity()?;
+        if !self.matches_verified(&fresh) {
+            return Err("Installed artifact changed during update; refresh and retry".into());
+        }
+        Ok(path)
+    }
 }
 pub fn list(id: &Identity) -> Result<Vec<Installed>, String> {
     let folder = dir(id, false)?;
@@ -201,20 +383,7 @@ pub fn list(id: &Identity) -> Result<Vec<Installed>, String> {
         if artifact_name(&name).is_err() {
             continue;
         }
-        let md = regular(&path(id, &name)?)?;
-        rows.push(Installed {
-            enabled: !name.ends_with(".disabled"),
-            name,
-            size: md.len(),
-            modified: md
-                .modified()
-                .ok()
-                .map(|t| {
-                    chrono::DateTime::<chrono::Utc>::from(t)
-                        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
-                })
-                .unwrap_or_default(),
-        });
+        rows.push(Installed::read(id, &name)?);
         if rows.len() > 10_000 {
             return Err("Too many installed mods".into());
         }
@@ -222,12 +391,12 @@ pub fn list(id: &Identity) -> Result<Vec<Installed>, String> {
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rows)
 }
-pub fn delete(id: &Identity, name: &str) -> Result<(), String> {
-    let p = path(id, name)?;
-    regular(&p)?;
+pub fn delete(id: &Identity, target: &Installed) -> Result<(), String> {
+    let p = target.checked_path(id)?;
     fs::remove_file(p).map_err(|e| e.to_string())
 }
-pub fn toggle(id: &Identity, name: &str, enabled: bool) -> Result<String, String> {
+pub fn toggle(id: &Identity, source: &Installed, enabled: bool) -> Result<String, String> {
+    let name = &source.name;
     let target = if enabled {
         name.strip_suffix(".disabled")
             .ok_or("Mod is already enabled")?
@@ -238,9 +407,8 @@ pub fn toggle(id: &Identity, name: &str, enabled: bool) -> Result<String, String
         }
         format!("{name}.disabled")
     };
-    let src = path(id, name)?;
     let dst = path(id, &target)?;
-    regular(&src)?;
+    let src = source.checked_path(id)?;
     // Atomic no-clobber creation, including dangling symlink collisions. Unlike
     // rename(), hard_link never overwrites. Both files are on the same filesystem.
     fs::hard_link(&src, &dst)
@@ -427,11 +595,7 @@ pub fn install_local(op: &Prepared, source: &Path, cancel: &AtomicBool) -> Resul
     op.check()?;
     cancelled(cancel)?;
     for ancestor in source.ancestors().filter(|p| !p.as_os_str().is_empty()) {
-        if fs::symlink_metadata(ancestor)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
+        if link_like(&fs::symlink_metadata(ancestor).map_err(|e| e.to_string())?) {
             return Err("Local artifact sources cannot be symlinks".into());
         }
     }
@@ -451,14 +615,19 @@ pub fn install_local(op: &Prepared, source: &Path, cancel: &AtomicBool) -> Resul
 }
 #[derive(Clone, Debug)]
 pub struct Original {
-    pub name: String,
     pub hash: String,
+    target: Installed,
 }
-pub fn original(id: &Identity, name: &str) -> Result<Original, String> {
+pub fn original(id: &Identity, target: &Installed) -> Result<Original, String> {
     Ok(Original {
-        name: name.into(),
-        hash: sha1(&path(id, name)?)?,
+        hash: sha1(&target.checked_path(id)?)?,
+        target: target.clone(),
     })
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Publication {
+    Changed(String),
+    Current(String),
 }
 pub fn publish(
     op: &Prepared,
@@ -477,6 +646,56 @@ fn publish_with_remove(
     cancel: &AtomicBool,
     remove_old: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<String, String> {
+    publish_guarded(op, downloaded, file, old, cancel, || Ok(()), remove_old).map(|outcome| {
+        match outcome {
+            Publication::Changed(name) | Publication::Current(name) => name,
+        }
+    })
+}
+pub fn publish_checked(
+    op: &Prepared,
+    downloaded: &Path,
+    file: &VersionFile,
+    old: Option<&Original>,
+    cancel: &AtomicBool,
+    precommit: impl FnOnce() -> Result<(), String>,
+) -> Result<Publication, String> {
+    publish_guarded(op, downloaded, file, old, cancel, precommit, |p| {
+        fs::remove_file(p)
+    })
+}
+fn same_contents(a: &Path, b: &Path, cancel: &AtomicBool) -> Result<bool, String> {
+    use std::io::{BufRead, BufReader};
+    let open = |p: &Path| -> Result<_, String> {
+        Ok(BufReader::new(
+            fs::File::open(p).map_err(|e| e.to_string())?,
+        ))
+    };
+    let (mut a, mut b) = (open(a)?, open(b)?);
+    loop {
+        cancelled(cancel)?;
+        let x = a.fill_buf().map_err(|e| e.to_string())?;
+        let y = b.fill_buf().map_err(|e| e.to_string())?;
+        let len = x.len().min(y.len());
+        if len == 0 {
+            return Ok(x.is_empty() && y.is_empty());
+        }
+        if x[..len] != y[..len] {
+            return Ok(false);
+        }
+        a.consume(len);
+        b.consume(len);
+    }
+}
+fn publish_guarded(
+    op: &Prepared,
+    downloaded: &Path,
+    file: &VersionFile,
+    old: Option<&Original>,
+    cancel: &AtomicBool,
+    precommit: impl FnOnce() -> Result<(), String>,
+    remove_old: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<Publication, String> {
     op.check()?;
     cancelled(cancel)?;
     artifact_name(&file.filename)?;
@@ -501,7 +720,7 @@ fn publish_with_remove(
     let name = format!(
         "{}{}",
         file.filename,
-        if old.is_some_and(|o| o.name.ends_with(".disabled")) {
+        if old.is_some_and(|o| !o.target.enabled) {
             ".disabled"
         } else {
             ""
@@ -511,13 +730,25 @@ fn publish_with_remove(
     op.check()?;
     cancelled(cancel)?;
     if let Some(old) = old {
-        let src = path(&op.identity, &old.name)?;
+        let src = path(&op.identity, &old.target.name)?;
         if sha1(&src)? != old.hash {
             return Err("Installed artifact changed during update; refresh and retry".into());
         }
         if newhash == old.hash {
-            return Ok(old.name.clone());
+            if !same_contents(&src, temp.path(), cancel)? {
+                return Err(
+                    "Matching SHA1 but different artifact contents; old file was not changed"
+                        .into(),
+                );
+            }
+            precommit()?;
+            old.target.checked_path(&op.identity)?;
+            cancelled(cancel)?;
+            return Ok(Publication::Current(old.target.name.clone()));
         }
+        precommit()?;
+        old.target.checked_path(&op.identity)?;
+        cancelled(cancel)?;
         if src == dest {
             // Same original path only: atomic replace leaves the old file intact
             // on failed rename. No fallible old-file unlink follows this commit.
@@ -538,10 +769,12 @@ fn publish_with_remove(
             }
         }
     } else {
+        precommit()?;
+        cancelled(cancel)?;
         temp.persist_noclobber(dest)
             .map_err(|e| format!("Artifact already installed or destination collision: {e}"))?;
     }
-    Ok(name)
+    Ok(Publication::Changed(name))
 }
 /// Cancellation-aware async download; disk writes use tokio's blocking pool.
 pub async fn fetch(url: &str, cap: u64) -> Result<tempfile::NamedTempFile, String> {

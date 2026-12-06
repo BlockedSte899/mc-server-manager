@@ -21,6 +21,14 @@ ${StrLoc}
 
 !define MANUFACTURER "{{manufacturer}}"
 !define PRODUCTNAME "{{product_name}}"
+; Display branding changes; these keys remain the installed product's identity.
+!define LEGACYPRODUCTNAME "MC Server Manager"
+!define PREVIOUSPRODUCTNAME "ZincMC"
+; Legacy .lnk names are NOT ownership proof. This pinned toolchain has no
+; verified shortcut-target/reparse-point validator. Preserve legacy links,
+; including foreign/ambiguous links, rather than deleting them by filename.
+; The installed mc-server-manager.exe compatibility launcher keeps legitimate
+; legacy links functional. Cleanup is a separately gated native Windows task.
 !define VERSION "{{version}}"
 !define VERSIONWITHBUILD "{{version_with_build}}"
 !define SHORTDESCRIPTION "{{short_description}}"
@@ -38,8 +46,8 @@ ${StrLoc}
 !define PLUGINSPATH "{{additional_plugins_path}}"
 !define ALLOWDOWNGRADES "{{allow_downgrades}}"
 !define DISPLAYLANGUAGESELECTOR "{{display_language_selector}}"
-!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
-!define MANUPRODUCTKEY "Software\${MANUFACTURER}\${PRODUCTNAME}"
+!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${LEGACYPRODUCTNAME}"
+!define MANUPRODUCTKEY "Software\${MANUFACTURER}\${LEGACYPRODUCTNAME}"
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 
@@ -190,7 +198,10 @@ Function ResolvePreviousNsisUninstaller
   StrCpy $PreviousInstallDir ""
   ; Only our exact uninstall registration, never search other applications.
   ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayName"
-  StrCmp $0 "${PRODUCTNAME}" 0 mcsm_resolve_done
+  StrCmp $0 "${PRODUCTNAME}" mcsm_display_owned
+  StrCmp $0 "${PREVIOUSPRODUCTNAME}" mcsm_display_owned
+  StrCmp $0 "${LEGACYPRODUCTNAME}" 0 mcsm_resolve_done
+  mcsm_display_owned:
   ReadRegStr $0 SHCTX "${UNINSTKEY}" "UninstallString"
   Push $0
   Call McsmNormalizePath
@@ -279,7 +290,11 @@ Function PageReinstall
     IntOp $0 $0 + 1
     ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
     ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "Publisher"
-    StrCmp "$R0$R1" "${PRODUCTNAME}${MANUFACTURER}" 0 wix_loop
+    StrCmp $R1 "${MANUFACTURER}" 0 wix_loop
+    StrCmp $R0 "${PRODUCTNAME}" wix_owned
+    StrCmp $R0 "${PREVIOUSPRODUCTNAME}" wix_owned
+    StrCmp $R0 "${LEGACYPRODUCTNAME}" 0 wix_loop
+    wix_owned:
     ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "UninstallString"
     ${StrCase} $R1 $R0 "L"
     ${StrLoc} $R0 $R1 "msiexec" ">"
@@ -590,6 +605,18 @@ SectionEnd
 {{/if}}
 
 !macro CheckIfAppIsRunning
+  ; The canonical application can be launched without the compatibility entry
+  ; point. Refuse maintenance rather than killing an unverified named process.
+  nsis_tauri_utils::FindProcess "brassmc.exe"
+  Pop $R0
+  ${If} $R0 = 0
+    Abort "$(appRunning)"
+  ${EndIf}
+  nsis_tauri_utils::FindProcess "zincmc.exe"
+  Pop $R0
+  ${If} $R0 = 0
+    Abort "$(appRunning)"
+  ${EndIf}
   nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
   Pop $R0
   ${If} $R0 = 0
@@ -672,7 +699,7 @@ Section Install
 
   ; Registry information for add/remove programs
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\icon.ico$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
@@ -805,12 +832,12 @@ Function SkipIfPassive
 FunctionEnd
 
 Function CreateDesktopShortcut
-  CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+  CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\icon.ico"
   ApplicationID::Set "$DESKTOP\${PRODUCTNAME}.lnk" "${IDENTIFIER}"
 FunctionEnd
 
 Function CreateStartMenuShortcut
   CreateDirectory "$SMPROGRAMS\$AppStartMenuFolder"
-  CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+  CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\icon.ico"
   ApplicationID::Set "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "${IDENTIFIER}"
 FunctionEnd

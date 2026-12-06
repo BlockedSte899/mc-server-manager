@@ -1,0 +1,8 @@
+import { Typography } from "typography.slint";
+// Scoped code/log typography, never the application's default font.
+export global CodeFont {
+    out property <string> family: Typography.code-family;
+    out property <float> leading: Typography.code-leading;
+    out property <length> size: 13px;
+    out property <length> row-height: 20px;
+}

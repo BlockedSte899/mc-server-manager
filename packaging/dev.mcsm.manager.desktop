@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BrassMC
+Exec=brassmc
+Icon=brassmc
+NoDisplay=true
+Terminal=false
+Categories=Game;
+StartupWMClass=dev.mcsm.manager

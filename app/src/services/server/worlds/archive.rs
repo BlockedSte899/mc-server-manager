@@ -6,6 +6,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 use zip::write::SimpleFileOptions;
+mod identity;
+pub(crate) use identity::{directory_id, link_like, DirectoryId};
 pub const MAX_WORLD_ENTRIES: usize = 100_000;
 pub const MAX_WORLD_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 pub const MAX_WORLD_DIRECTORY: u64 = 64 * 1024 * 1024;
@@ -31,6 +33,43 @@ fn backup_path(root: &Path, name: &str) -> Result<PathBuf, String> {
         return Err("Backup name must end in .zip".into());
     }
     files::resolve(root, &format!("backups/{name}"))
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArchiveIdentity {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    native: (u64, u64, i64, i64),
+    #[cfg(not(unix))]
+    created: SystemTime,
+}
+pub(crate) fn archive_identity(root: &Path, name: &str) -> Result<ArchiveIdentity, String> {
+    let path = backup_path(root, name)?;
+    let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if identity::link_like(&m) || !m.is_file() {
+        return Err("Backup is not a regular file".into());
+    }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(ArchiveIdentity {
+        len: m.len(),
+        modified: m.modified().map_err(|e| e.to_string())?,
+        #[cfg(unix)]
+        native: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+        #[cfg(not(unix))]
+        created: m.created().map_err(|e| e.to_string())?,
+    })
+}
+pub(crate) fn backup_inventory(
+    root: &Path,
+) -> Result<std::collections::BTreeMap<String, ArchiveIdentity>, String> {
+    list_backups_checked(root)?
+        .into_iter()
+        .map(|name| {
+            let id = archive_identity(root, &name)?;
+            Ok((name, id))
+        })
+        .collect()
 }
 pub fn list_backups_checked(root: &Path) -> Result<Vec<String>, String> {
     let p = backups_path(root)?;
@@ -223,11 +262,18 @@ pub fn newest_backup(root: &Path) -> Option<(String, SystemTime)> {
         .max_by_key(|(_, t)| *t)
 }
 pub fn delete_old_backups(root: &Path, days: i64) -> Result<usize, String> {
+    delete_old_backups_at(root, days, SystemTime::now())
+}
+pub(super) fn delete_old_backups_at(
+    root: &Path,
+    days: i64,
+    now: SystemTime,
+) -> Result<usize, String> {
     let secs = day_seconds(days)?;
     if secs == 0 {
         return Ok(0);
     }
-    let cutoff = SystemTime::now()
+    let cutoff = now
         .checked_sub(Duration::from_secs(secs))
         .ok_or("Invalid retention period")?;
     let mut count = 0;
@@ -243,6 +289,62 @@ pub fn delete_old_backups(root: &Path, days: i64) -> Result<usize, String> {
         }
     }
     Ok(count)
+}
+
+/// Filename spelling (including an apparent legacy timestamp) is not proof
+/// of origin after Rename. Only accepted layout metadata of managed ZIPs
+/// drives the opt-in per-world due clock; legacy archives still restore normally.
+pub(super) fn attributed_backup(
+    root: &Path,
+    name: &str,
+    groups: &std::collections::BTreeMap<&str, BTreeSet<&str>>,
+) -> Option<(String, SystemTime)> {
+    let file = File::open(backup_path(root, name).ok()?).ok()?;
+    let modified = file.metadata().ok()?.modified().ok()?;
+    let mut archive = files::safe_archive(file, MAX_WORLD_ENTRIES, MAX_WORLD_DIRECTORY).ok()?;
+    let comment = archive.comment().strip_prefix(LAYOUT_COMMENT.as_bytes())?;
+    let layout: BackupLayout = serde_json::from_slice(comment).ok()?;
+    let required_dimensions = groups.get(layout.source.as_str())?;
+    let members: Vec<_> = archive_members(&mut archive, MAX_WORLD_BYTES)
+        .ok()?
+        .into_iter()
+        .map(|(name, dir, size)| Member { name, dir, size })
+        .collect();
+    let validated = classify_layout(&members, archive.comment()).ok()?;
+    if members.is_empty()
+        || !required_dimensions.iter().all(|&name| {
+            validated.dimensions.contains(name)
+                && archived_sibling_is_world(&mut archive, &members, name)
+        })
+    {
+        return None;
+    }
+    Some((layout.source, modified))
+}
+
+fn archived_sibling_is_world(
+    archive: &mut zip::ZipArchive<files::MetadataBudget>,
+    members: &[Member],
+    sibling: &str,
+) -> bool {
+    // Managed backups include explicit directory members. An empty real marker
+    // directory counts, exactly as in discovery. The sibling root alone, a
+    // document, a wrong-type marker or a synthetic prefix does not establish
+    // that the archived sibling was a world. No decompression or restore changes.
+    members.iter().enumerate().any(|(index, m)| {
+        let Some((parent, marker)) = m.name.rsplit_once('/') else {
+            return false;
+        };
+        parent == sibling
+            && WORLD_MARKERS.contains(&(marker, m.dir))
+            && archive.by_index_raw(index).is_ok_and(|entry| {
+                let expected = if m.dir { 0o040000 } else { 0o100000 };
+                entry.unix_mode().is_none_or(|mode| {
+                    let kind = mode & 0o170000;
+                    kind == 0 || kind == expected
+                })
+            })
+    })
 }
 #[derive(Clone)]
 struct Member {
@@ -426,15 +528,35 @@ pub fn restore(root: &Path, name: &str) -> Result<(), String> {
     restore_to(root, name, &candidates[0].name)
 }
 pub fn restore_to(root: &Path, name: &str, target: &str) -> Result<(), String> {
-    restore_with_limit(root, name, target, MAX_WORLD_BYTES, &|_, _, _| Ok(()))
+    restore_guarded(root, name, target, |_| Ok(()))
 }
+pub(crate) fn restore_guarded(
+    root: &Path,
+    name: &str,
+    target: &str,
+    guard: impl Fn(&WorldTargets) -> Result<(), String>,
+) -> Result<(), String> {
+    restore_with_limit(
+        root,
+        name,
+        target,
+        MAX_WORLD_BYTES,
+        &|_, _, _| Ok(()),
+        guard,
+    )
+}
+
 fn restore_with_limit(
     root: &Path,
     name: &str,
     target: &str,
     cap: u64,
     before_publish: &dyn Fn(usize, &Path, &Path) -> Result<(), String>,
+    guard: impl Fn(&WorldTargets) -> Result<(), String>,
 ) -> Result<(), String> {
+    let targets = WorldTargets::resolve(root, target)?;
+    guard(&targets)?;
+    let root = targets.root.as_path();
     valid_world(root, target)?;
     let mut archive = files::safe_archive(
         File::open(backup_path(root, name)?).map_err(|e| e.to_string())?,
@@ -484,7 +606,8 @@ fn restore_with_limit(
         mapped.push(rel);
     }
     // Every destination is preflighted, including unused separated dimensions.
-    let targets = world_targets(root, target)?;
+    targets.check_trees()?;
+    guard(&targets)?;
     let stage = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
     fs::create_dir(stage.path().join(target)).map_err(|e| e.to_string())?;
     let mut observed = 0u64;
@@ -526,47 +649,160 @@ fn restore_with_limit(
         }
         out.sync_all().map_err(|e| e.to_string())?;
     }
-    replace_worlds(stage, targets, before_publish)
+    replace_worlds(stage, &targets, before_publish, || guard(&targets))
 }
-fn world_targets(root: &Path, world: &str) -> Result<Vec<PathBuf>, String> {
-    let mut out = Vec::new();
-    for suffix in ["", "_nether", "_the_end"] {
-        let p = files::resolve(root, &format!("{world}{suffix}"))?;
-        if exists(&p)? {
-            if !p.is_dir() {
-                return Err("World target is not a directory".into());
-            }
-            tree(&p)?;
-        }
-        out.push(p);
+// Restore can remove an existing sibling even when the ZIP has no matching
+// dimension, or create a missing one. Always include all three destinations.
+fn world_target_names(world: &str) -> [String; 3] {
+    ["", "_nether", "_the_end"].map(|suffix| format!("{world}{suffix}"))
+}
+
+pub(crate) struct WorldTargets {
+    original_root: PathBuf,
+    root: PathBuf,
+    paths: [PathBuf; 3],
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct WorldPathSnapshot {
+    root: DirectoryId,
+    main: DirectoryId,
+    siblings: [Option<DirectoryId>; 2],
+    pub(crate) selected: Option<DirectoryId>,
+}
+
+impl WorldPathSnapshot {
+    pub(crate) fn affects_selected(&self) -> bool {
+        self.selected.as_ref().is_some_and(|selected| {
+            selected == &self.main || self.siblings.iter().flatten().any(|id| id == selected)
+        })
     }
-    Ok(out)
+}
+
+fn checked_root(root: &Path) -> Result<PathBuf, String> {
+    if identity::link_like(&fs::symlink_metadata(root).map_err(|e| e.to_string())?) {
+        return Err("Symlink server directories are not supported in Worlds".into());
+    }
+    canonical_root(root)
+}
+
+pub(crate) fn selected_directory(root: &Path, selected: &str) -> Result<DirectoryId, String> {
+    let targets = WorldTargets::resolve(root, selected)?;
+    targets.selected_id(selected, &directory_id)
+}
+
+impl WorldTargets {
+    pub(crate) fn resolve(root: &Path, world: &str) -> Result<Self, String> {
+        files::validate_name(world)?;
+        let original_root = root.to_owned();
+        let root = checked_root(root)?;
+        let paths = world_target_names(world).map(|name| root.join(name));
+        Ok(Self {
+            original_root,
+            root,
+            paths,
+        })
+    }
+
+    fn metadata(&self, path: &Path) -> Result<Option<fs::Metadata>, String> {
+        let md = match fs::symlink_metadata(path) {
+            Ok(md) => md,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        if identity::link_like(&md) || !md.is_dir() {
+            return Err("World target must be a directory, not a symlink or reparse point".into());
+        }
+        if path.canonicalize().map_err(|e| e.to_string())?.parent() != Some(self.root.as_path()) {
+            return Err("Path escapes server folder".into());
+        }
+        Ok(Some(md))
+    }
+
+    pub(crate) fn snapshot(
+        &self,
+        selected: &str,
+        probe: impl Fn(&Path, &fs::Metadata) -> Result<DirectoryId, String>,
+    ) -> Result<WorldPathSnapshot, String> {
+        if checked_root(&self.original_root)? != self.root {
+            return Err("Server directory moved".into());
+        }
+        let root_md = fs::symlink_metadata(&self.root).map_err(|e| e.to_string())?;
+        if identity::link_like(&root_md) || !root_md.is_dir() {
+            return Err("Server directory moved".into());
+        }
+        let lookup = |path: &Path| -> Result<_, String> {
+            self.metadata(path)?.map(|md| probe(path, &md)).transpose()
+        };
+        let [main, nether, end] = &self.paths;
+        Ok(WorldPathSnapshot {
+            root: directory_id(&self.root, &root_md)?,
+            main: lookup(main)?.ok_or("Target world no longer exists")?,
+            siblings: [lookup(nether)?, lookup(end)?],
+            selected: (!selected.is_empty())
+                .then(|| self.selected_id(selected, &probe))
+                .transpose()?,
+        })
+    }
+
+    fn selected_id(
+        &self,
+        selected: &str,
+        probe: &impl Fn(&Path, &fs::Metadata) -> Result<DirectoryId, String>,
+    ) -> Result<DirectoryId, String> {
+        files::validate_name(selected)?;
+        let path = self.root.join(selected);
+        let metadata = self
+            .metadata(&path)?
+            .ok_or("Selected world no longer exists")?;
+        probe(&path, &metadata)
+    }
+
+    fn check_trees(&self) -> Result<(), String> {
+        for path in &self.paths {
+            if self.metadata(path)?.is_some() {
+                tree(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn present_leaves(&self) -> Result<[bool; 3], String> {
+        let [main, nether, end] = &self.paths;
+        self.metadata(main)?
+            .ok_or("Target world no longer exists")?;
+        Ok([
+            true,
+            self.metadata(nether)?.is_some(),
+            self.metadata(end)?.is_some(),
+        ])
+    }
 }
 /// Rename old directories into an owned rollback container, then publish all
 /// staged directories. I/O failure reverses BOTH phases. Rollback failures keep
 /// the owned old container and return its recovery path instead of deleting it.
 fn replace_worlds(
     stage: tempfile::TempDir,
-    targets: Vec<PathBuf>,
+    targets: &WorldTargets,
     hook: &dyn Fn(usize, &Path, &Path) -> Result<(), String>,
+    admit: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let parent = targets
-        .first()
-        .and_then(|p| p.parent())
-        .ok_or("Missing world parent")?;
-    let old = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let old = tempfile::tempdir_in(&targets.root).map_err(|e| e.to_string())?;
+    let present = targets.present_leaves();
+    admit()?;
+    let present = present?;
     let mut saved = Vec::new();
     let mut published = Vec::new();
     let result = (|| {
-        for dest in &targets {
+        for (dest, present) in targets.paths.iter().zip(present) {
             let name = dest.file_name().ok_or("Missing world name")?;
-            if exists(dest)? {
+            if present {
                 let backup = old.path().join(name);
                 fs::rename(dest, &backup).map_err(|e| e.to_string())?;
                 saved.push((backup, dest.clone()));
             }
         }
-        for (i, dest) in targets.iter().enumerate() {
+        for (i, dest) in targets.paths.iter().enumerate() {
             let src = stage
                 .path()
                 .join(dest.file_name().ok_or("Missing world name")?);
@@ -604,20 +840,39 @@ fn replace_worlds(
     Ok(())
 }
 pub fn delete(root: &Path, world: &str) -> Result<(), String> {
+    delete_guarded(root, world, |_| Ok(()))
+}
+
+pub(crate) fn delete_guarded(
+    root: &Path,
+    world: &str,
+    guard: impl Fn(&WorldTargets) -> Result<(), String>,
+) -> Result<(), String> {
+    let targets = WorldTargets::resolve(root, world)?;
+    guard(&targets)?;
+    let root = targets.root.as_path();
     valid_world(root, world)?;
-    let targets = world_targets(root, world)?;
-    let mut paths: Vec<_> = targets.into_iter().filter(|p| p.exists()).collect();
+    targets.check_trees()?;
+    let mut backups = Vec::new();
     for n in list_backups_checked(root)? {
         if ["", "_nether", "_the_end"]
             .iter()
             .any(|s| backup_matches(&n, &format!("{world}{s}")))
         {
-            paths.push(backup_path(root, &n)?);
+            backups.push(backup_path(root, &n)?);
         }
     }
     let trash = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
+    let present = targets.present_leaves();
+    guard(&targets)?;
+    let present = present?;
+    let worlds = targets
+        .paths
+        .into_iter()
+        .zip(present)
+        .filter_map(|(p, exists)| exists.then_some(p));
     let mut moved = Vec::new();
-    for (i, p) in paths.into_iter().enumerate() {
+    for (i, p) in worlds.chain(backups).enumerate() {
         let dest = trash.path().join(i.to_string());
         if let Err(e) = fs::rename(&p, &dest) {
             for (src, old) in moved.into_iter().rev() {
@@ -643,11 +898,206 @@ pub(crate) fn restore_test_limit(
     cap: u64,
     fail: bool,
 ) -> Result<(), String> {
-    restore_with_limit(root, name, target, cap, &|i, _, _| {
-        if fail && i == 1 {
-            Err("Injected publish failure".into())
-        } else {
-            Ok(())
+    restore_with_limit(
+        root,
+        name,
+        target,
+        cap,
+        &|i, _, _| {
+            if fail && i == 1 {
+                Err("Injected publish failure".into())
+            } else {
+                Ok(())
+            }
+        },
+        |_| Ok(()),
+    )
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn archive_overlap_uses_native_identity_or_distinct_names_on_temp_volume() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["world", "world_nether"] {
+            fs::create_dir(root.join(name)).unwrap();
         }
-    })
+        let targets = WorldTargets::resolve(root, "world").unwrap();
+        let affects = |selected| {
+            targets
+                .snapshot(selected, directory_id)
+                .unwrap()
+                .affects_selected()
+        };
+        assert!(affects("world"));
+        assert!(affects("world_nether"));
+        assert!(!affects(""));
+        assert!(targets.snapshot("world_the_end", directory_id).is_err());
+        if root.join("world_NETHER").try_exists().unwrap() {
+            assert!(affects("world_NETHER"));
+            assert!(affects("WORLD"));
+        } else {
+            fs::create_dir(root.join("world_NETHER")).unwrap();
+            assert!(!affects("world_NETHER"));
+        }
+        assert!(targets.snapshot("not-present", directory_id).is_err());
+        assert!(targets
+            .snapshot("world_NETHER", |_, _| Err("unavailable identity".into()))
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_overlap_rejects_both_selected_and_destination_links_before_probing_them() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["world", "other"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        symlink(root.join("world"), root.join("alias")).unwrap();
+        symlink(root.join("other"), root.join("world_nether")).unwrap();
+        let targets = WorldTargets::resolve(root, "world").unwrap();
+        for selected in ["alias", "other"] {
+            assert!(targets
+                .snapshot(selected, |path, metadata| {
+                    assert!(!identity::link_like(metadata), "probed {path:?}");
+                    directory_id(path, metadata)
+                })
+                .err()
+                .unwrap()
+                .contains("symlink"));
+        }
+    }
+
+    #[test]
+    fn archive_confirmation_accepts_unchanged_snapshot_and_cleans_owned_containers() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (name, bytes) in [("world", b"original"), ("other", b"selected")] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("level.dat"), bytes).unwrap();
+        }
+        let zip = backup(root, "world").unwrap();
+        let targets = WorldTargets::resolve(root, "world").unwrap();
+        let before = || targets.snapshot("other", directory_id).unwrap();
+        let guard = |confirmed: WorldPathSnapshot| {
+            move |live: &WorldTargets| {
+                assert!(live.snapshot("other", directory_id)? == confirmed);
+                Ok(())
+            }
+        };
+        fs::write(root.join("world/level.dat"), b"changed content").unwrap();
+        restore_guarded(root, &zip, "world", guard(before())).unwrap();
+        assert_eq!(fs::read(root.join("world/level.dat")).unwrap(), b"original");
+        delete_guarded(root, "world", guard(before())).unwrap();
+        assert!(!root.join("world").exists());
+        assert_eq!(fs::read(root.join("other/level.dat")).unwrap(), b"selected");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 2); // other and backups, no trash/stage
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_confirmation_rejects_real_changes_at_each_service_write_admission() {
+        use std::cell::Cell;
+        for (restore, last_check) in [(true, 3), (false, 2)] {
+            for change in [
+                "swap",
+                "missing-main",
+                "new-sibling",
+                "replaced-sibling",
+                "selected-only",
+            ] {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path();
+                let put = |name: &str, tag: &str| {
+                    fs::create_dir(root.join(name)).unwrap();
+                    fs::write(root.join(name).join("level.dat"), tag).unwrap();
+                };
+                let mv = |from, to| fs::rename(root.join(from), root.join(to)).unwrap();
+                put("A", "confirmed target");
+                put("B", "original selected");
+                put("A_nether", "original sibling");
+                let zip = backup(root, "A").unwrap();
+                let targets = WorldTargets::resolve(root, "A").unwrap();
+                let confirmed = targets.snapshot("B", directory_id).unwrap();
+                assert!(!confirmed.affects_selected());
+                let calls = Cell::new(0);
+                let guard = |live: &WorldTargets| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == last_check {
+                        match change {
+                            "swap" => {
+                                mv("A", "A-old");
+                                mv("B", "A");
+                                put("B", "replacement selected");
+                            }
+                            "missing-main" => mv("A", "A-old"),
+                            "new-sibling" => put("A_the_end", "new sibling"),
+                            "replaced-sibling" => {
+                                mv("A_nether", "sibling-old");
+                                put("A_nether", "new sibling");
+                            }
+                            "selected-only" => {
+                                mv("B", "B-old");
+                                put("B", "replacement selected");
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    let snapshot = live.snapshot("B", directory_id)?;
+                    assert!(!snapshot.affects_selected(), "overlap never changed");
+                    (snapshot == confirmed)
+                        .then_some(())
+                        .ok_or("identity or presence changed".into())
+                };
+                let result = if restore {
+                    restore_guarded(root, &zip, "A", guard)
+                } else {
+                    delete_guarded(root, "A", guard)
+                };
+                assert_eq!(calls.get(), last_check);
+                assert_eq!(
+                    result.unwrap_err(),
+                    if change == "missing-main" {
+                        "Target world no longer exists"
+                    } else {
+                        "identity or presence changed"
+                    }
+                );
+                let get =
+                    |name: &str| fs::read_to_string(root.join(name).join("level.dat")).unwrap();
+                assert!(root.join("backups").join(&zip).is_file());
+                match change {
+                    "swap" => {
+                        assert_eq!(get("A-old"), "confirmed target");
+                        assert_eq!(get("A"), "original selected");
+                        assert_eq!(get("B"), "replacement selected");
+                    }
+                    "missing-main" => {
+                        assert!(!root.join("A").exists());
+                        assert_eq!(get("A-old"), "confirmed target");
+                    }
+                    "new-sibling" => assert_eq!(get("A_the_end"), "new sibling"),
+                    "replaced-sibling" => {
+                        assert_eq!(get("sibling-old"), "original sibling");
+                        assert_eq!(get("A_nether"), "new sibling");
+                    }
+                    "selected-only" => {
+                        assert_eq!(get("B-old"), "original selected");
+                        assert_eq!(get("B"), "replacement selected");
+                    }
+                    _ => unreachable!(),
+                }
+                assert!(fs::read_dir(root).unwrap().all(|e| !e
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with('.')));
+            }
+        }
+    }
 }

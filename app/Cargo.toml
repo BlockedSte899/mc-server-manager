@@ -4,7 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Rust + Slint desktop manager for Minecraft servers"
+description = "BrassMC — Rust + Slint desktop manager for Minecraft servers"
+default-run = "brassmc"
+autobins = false
+
+[[bin]]
+name = "brassmc"
+path = "src/main.rs"
+
+[[bin]]
+name = "zincmc"
+path = "src/zinc_main.rs"
+
+[[bin]]
+name = "mc-server-manager"
+path = "src/legacy_main.rs"
 
 [lib]
 name = "mc_server_manager_lib"

@@ -1,21 +1,38 @@
 import { Theme } from "theme.slint";
-import { LogsModel, ActionButton } from "widgets.slint";
-import { LogView } from "log-view.slint";
+import { LogsModel } from "widgets.slint";
+import { SelectableConsole } from "selectable-console.slint";
+import { ConsoleAction, LogActionHint } from "log-controls.slint";
+import { Icons, IconHint } from "icons.slint";
+import { Notice } from "desktop.slint";
 
 export component LogsTab inherits Rectangle {
+    in property <bool> enabled: true;
     VerticalLayout {
-        spacing: 10px;
-        HorizontalLayout {
-            spacing: 10px;
+        spacing: 8px;
+        header := HorizontalLayout {
+            spacing: 8px; min-height: 34px; max-height: 34px; vertical-stretch: 0;
             Text { text: LogsModel.loading ? @tr("Loading logs…") : @tr("Server Logs · {0} lines total", LogsModel.total-lines); color: Theme.fg; vertical-alignment: center; }
             Rectangle { horizontal-stretch: 1; }
-            follow := ActionButton { label: LogsModel.following ? @tr("Following logs") : @tr("Follow logs"); accent: LogsModel.following; clicked => { LogsModel.following = !LogsModel.following; } }
-            copy := ActionButton { label: @tr("Copy logs"); enabled: LogsModel.lines.length > 0; clicked => { LogsModel.copy(); } }
-            refresh := ActionButton { label: @tr("Refresh logs"); enabled: !LogsModel.loading; clicked => { LogsModel.refresh(); } }
+            follow := ConsoleAction { label: LogsModel.following ? @tr("Following logs") : @tr("Follow logs"); hint: @tr("Follow scrolls to new records. Selection remains in its page; new records keep arriving."); icon: Icons.down; checkable: true; selected: LogsModel.following; enabled: root.enabled; clicked => { LogsModel.following = !LogsModel.following; } }
+            copy := ConsoleAction { label: @tr("Copy logs"); hint: @tr("Copy loaded logs (last 600 source lines)"); icon: Icons.copy; enabled: root.enabled && LogsModel.lines.length > 0; clicked => { LogsModel.copy(); } }
+            refresh := ConsoleAction { label: @tr("Refresh logs"); icon: Icons.refresh; enabled: root.enabled && !LogsModel.loading; clicked => { LogsModel.refresh(); } }
         }
-        Text { text: LogsModel.path == "" ? @tr("No log file found yet — start the server first") : LogsModel.path; color: Theme.fg-dim; overflow: elide; font-size: 12px; }
-        if LogsModel.error != "" : Text { text: LogsModel.error; color: #f38ba8; wrap: word-wrap; }
-        if LogsModel.truncated : Text { text: @tr("Showing the last 600 source lines"); color: #f9e2af; font-size: 12px; }
-        output := LogView { lines: LogsModel.lines; following <=> LogsModel.following; label: @tr("Log output"); vertical-stretch: 1; }
+        path := Text { text: LogsModel.path == "" ? @tr("No log file found yet — start the server first") : LogsModel.path; color: Theme.fg-dim; overflow: elide; font-size: 12px; vertical-stretch: 0; accessible-label: self.text; Tooltip { IconHint { text: LogsModel.path; } } }
+        if LogsModel.error != "" : Notice { text: LogsModel.error; }
+        output := SelectableConsole {
+            label: @tr("Log output");
+            enabled: root.enabled; vertical-stretch: 1;
+            pages: LogsModel.pages; tones: LogsModel.display-tones; source-lines: LogsModel.source-lines;
+            display-count: LogsModel.display-count; visual-rows: LogsModel.visual-rows; revision: LogsModel.display-revision;
+            presentation-available: LogsModel.presentation-available; publication-y: LogsModel.publication-y; removed-visual-rows: LogsModel.removed-visual-rows;
+            viewport-y <=> LogsModel.viewport-y; following <=> LogsModel.following; selection-held <=> LogsModel.selection-held; pinned <=> LogsModel.pinned-page;
+        }
+    }
+    private property <int> hint-action: follow.hint-active && follow.hint-hovered ? 1 : copy.hint-active && copy.hint-hovered ? 2 : refresh.hint-active && refresh.hint-hovered ? 3 : follow.hint-active ? 1 : copy.hint-active ? 2 : refresh.hint-active ? 3 : 0;
+    if root.enabled && root.hint-action!=0 : action-hint := LogActionHint {
+        available-width: root.width; available-height: root.height;
+        anchor-x: header.x+(root.hint-action==1 ? follow.x : root.hint-action==2 ? copy.x : refresh.x);
+        anchor-y: header.y+header.height;
+        text: root.hint-action==1 ? follow.hint-text : root.hint-action==2 ? copy.hint-text : refresh.hint-text;
     }
 }

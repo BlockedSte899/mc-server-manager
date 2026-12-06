@@ -263,6 +263,8 @@ struct MrIndex {
     overrides: Option<HashMap<String, String>>,
     #[serde(default)]
     mcsm: Option<Extension>,
+    #[serde(default)]
+    mcsm_full_server_backup: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct Extension {
@@ -490,6 +492,9 @@ pub fn prepare_cancellable(
         let mut e = zip.by_index(i).map_err(|_| "Invalid ZIP entry")?;
         let name = e.name().to_string();
         let rel = name.strip_suffix('/').unwrap_or(&name);
+        if rel.split('/').next() == Some("mcsm-server-v1") {
+            return Err("Full server backups must be restored from Backups → Server".into());
+        }
         relative(rel)?;
         if !names.insert(rel.to_lowercase()) {
             return Err("Duplicate or case-colliding ZIP entry".into());
@@ -566,6 +571,9 @@ pub fn prepare_cancellable(
             }
             let index: MrIndex =
                 serde_json::from_slice(bytes).map_err(|_| "Invalid Modrinth pack manifest")?;
+            if index.mcsm_full_server_backup.is_some() {
+                return Err("Full server backups must be restored from Backups → Server".into());
+            }
             if index.format != 1 || index.game.as_deref().is_some_and(|v| v != "minecraft") {
                 return Err("Unsupported Modrinth pack format/game".into());
             }

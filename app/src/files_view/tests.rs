@@ -12,6 +12,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[path = "preview_tests.rs"]
+mod preview_tests;
 
 fn element(app: &AppWindow, id: &str) -> ElementHandle {
     ElementHandle::find_by_element_id(app, id)
@@ -97,11 +99,20 @@ async fn open(app: &AppWindow, id: &str) {
     settled(app).await;
     assert_eq!(app.get_files_server(), id);
 }
-fn select(app: &AppWindow, name: &str) {
-    click_element(app, label(app, &format!("Toggle {name}")));
+async fn select(app: &AppWindow, name: &str) {
+    after(Duration::from_millis(600)).await; // deliberate single selection, not double-open
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    click_element(app, label(app, &format!("Select {name}")));
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
 }
 async fn open_entry(app: &AppWindow, name: &str) {
-    click_element(app, label(app, &format!("Open {name}")));
+    after(Duration::from_millis(600)).await;
+    click_element(app, label(app, &format!("Select {name}")));
+    key(app, Key::Return);
     until("document loaded", || {
         !app.get_editor_loading() && !app.get_image_loading()
     })
@@ -146,6 +157,8 @@ async fn cancelled_mutation_keeps_reservation_and_old_root() {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let sender = Arc::new(Mutex::new(Some(entered_tx)));
     let controller = FilesController {
+        thumbnails: None,
+        _analysis: None,
         weak: Weak::default(),
         core: core.clone(),
         data: Arc::default(),
@@ -219,6 +232,7 @@ fn metadata(root: &std::path::Path, id: &str) {
 }
 
 pub(crate) async fn checks() {
+    preview_tests::checks().await;
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("servers");
     fs::create_dir(&root).unwrap();
@@ -236,6 +250,7 @@ pub(crate) async fn checks() {
     let gates = Arc::new(Mutex::new(None::<Arc<Gate>>));
     let opened = Arc::new(Mutex::new(Vec::new()));
     let deps = FilesDependencies {
+        before_thumbnail: Arc::new(|| {}),
         pick_files: Arc::new(move || {
             let (tx, rx) = tokio::sync::oneshot::channel();
             picker_tx.send(tx).unwrap();
@@ -286,10 +301,36 @@ pub(crate) async fn checks() {
             .as_deref(),
         Some("6")
     );
-    click(&app, "FilesTab::sort-size");
+    click(&app, "FilesTab::sort");
+    key(&app, Key::DownArrow);
+    key(&app, Key::Escape);
     click(&app, "FilesTab::sort-direction");
     assert_eq!(app.get_files_sort_key(), "size");
     assert!(app.get_files_sort_desc());
+    let first = app
+        .global::<FilesModel>()
+        .get_entries()
+        .row_data(0)
+        .unwrap();
+    let (en, ru) = crate::file_presentation::modified_labels(&first.modified);
+    assert_eq!(first.modified_text, en);
+    assert_eq!(first.modified_text_ru, ru);
+    assert!(
+        !first.modified_text.contains('T'),
+        "raw RFC3339 stays separate from human projection"
+    );
+    let displayed = ElementHandle::find_by_element_id(&app, "FileRow::modified")
+        .next()
+        .unwrap();
+    let expected_en = displayed.accessible_label().unwrap();
+    app.global::<crate::SettingsModel>().set_lang("ru".into());
+    assert_ne!(
+        displayed.accessible_label().unwrap(),
+        expected_en,
+        "same production rows update displayed locale without reload"
+    );
+    app.global::<crate::SettingsModel>().set_lang("en".into());
+    assert_eq!(displayed.accessible_label().unwrap(), expected_en);
     assert!(
         app.global::<FilesModel>()
             .get_entries()
@@ -344,8 +385,8 @@ pub(crate) async fn checks() {
     assert_eq!(app.get_files_selected(), app.get_files_count());
     click(&app, "FilesTab::select-all");
     assert_eq!(app.get_files_selected(), 0);
-    // Actual checkbox + Ctrl-click additive and single-click deselection.
-    select(&app, "a.txt");
+    // Actual row Ctrl-click additive and single-click deselection.
+    select(&app, "a.txt").await;
     assert_eq!(app.get_files_selected(), 1);
     app.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Control.into(),
@@ -366,7 +407,7 @@ pub(crate) async fn checks() {
     click_element(&app, label(&app, "Select b.txt"));
     assert_eq!(app.get_files_selected(), 1);
     assert_eq!(FilesController::selected(&app), vec!["a.txt"]);
-    select(&app, "b.txt");
+    select(&app, "b.txt").await;
     assert_eq!(app.get_files_selected(), 2);
     click(&app, "FilesTab::copy");
     assert_eq!(app.get_files_clipboard_count(), 2);
@@ -386,7 +427,7 @@ pub(crate) async fn checks() {
     click(&app, "FilesTab::paste");
     settled(&app).await;
     assert!(root.join("alpha/nested/a (1).txt").exists());
-    select(&app, "b.txt");
+    select(&app, "b.txt").await;
     click(&app, "FilesTab::cut");
     click(&app, "FilesTab::root-path");
     settled(&app).await;
@@ -416,14 +457,14 @@ pub(crate) async fn checks() {
     click(&app, "FilesTab::up");
     settled(&app).await;
     assert_eq!(app.get_files_path(), "");
-    select(&app, "created.txt");
+    select(&app, "created.txt").await;
     click(&app, "FilesTab::rename");
     edit(&app, "FileOperationDialog::dialog-name", "renamed.txt");
     click(&app, "FileOperationDialog::confirm");
     settled(&app).await;
     assert!(!root.join("alpha/created.txt").exists());
     assert!(root.join("alpha/renamed.txt").exists());
-    select(&app, "renamed.txt");
+    select(&app, "renamed.txt").await;
     click(&app, "FilesTab::delete");
     click(&app, "FileOperationDialog::cancel");
     assert!(root.join("alpha/renamed.txt").exists());
@@ -453,6 +494,12 @@ pub(crate) async fn checks() {
     open_entry(&app, "a.txt").await;
     edit(&app, "EditorDialog::content", "edited text\nsecond");
     assert!(app.get_editor_dirty());
+    turn().await;
+    until("edited line analysis", || {
+        !app.global::<EditorModel>().get_analysis_pending()
+    })
+    .await;
+    assert!(app.global::<EditorModel>().get_changed_count() > 0);
     control(&app, "s");
     until("editor saved", || !app.get_editor_saving()).await;
     assert!(!app.get_editor_dirty());
@@ -460,9 +507,60 @@ pub(crate) async fn checks() {
         fs::read(root.join("alpha/a.txt")).unwrap(),
         b"edited text\nsecond"
     );
+    turn().await;
+    until("saved baseline analysis", || {
+        !app.global::<EditorModel>().get_analysis_pending()
+    })
+    .await;
+    assert_eq!(app.global::<EditorModel>().get_changed_count(), 0);
+    control(&app, "z");
+    turn().await;
+    until("native undo diff", || {
+        !app.global::<EditorModel>().get_analysis_pending()
+    })
+    .await;
+    assert!(app.get_editor_dirty());
+    assert_ne!(
+        app.global::<EditorModel>().get_content(),
+        "edited text\nsecond"
+    );
+    assert!(app.global::<EditorModel>().get_changed_count() > 0);
+    assert_eq!(
+        fs::read(root.join("alpha/a.txt")).unwrap(),
+        b"edited text\nsecond"
+    );
+    control(&app, "y");
+    turn().await;
+    until("native redo saved diff", || {
+        !app.global::<EditorModel>().get_analysis_pending()
+    })
+    .await;
+    assert!(!app.get_editor_dirty());
+    assert_eq!(app.global::<EditorModel>().get_changed_count(), 0);
+    app.global::<EditorModel>().invoke_request_close();
+    app.global::<FilesModel>().invoke_open_entry("a.txt".into());
+    until("same document reload", || {
+        app.global::<EditorModel>().get_ready() && !app.get_editor_loading()
+    })
+    .await;
+    click(&app, "EditorDialog::content");
+    control(&app, "z");
+    assert_eq!(
+        app.global::<EditorModel>().get_content(),
+        "edited text\nsecond",
+        "native history cannot carry through immediate close/reload of identical text"
+    );
     edit(&app, "EditorDialog::content", "unsaved");
     key(&app, Key::Escape);
     assert!(app.get_editor_discard_open());
+    app.global::<EditorModel>().invoke_save();
+    control(&app, "s");
+    assert!(!app.get_editor_saving());
+    assert_eq!(
+        fs::read(root.join("alpha/a.txt")).unwrap(),
+        b"edited text\nsecond",
+        "discard blocks direct controller Save and shortcut"
+    );
     click(&app, "EditorDialog::cancel-discard");
     assert!(app.get_editor_open() && app.get_editor_dirty());
     assert_eq!(app.global::<EditorModel>().get_content(), "unsaved");
@@ -485,10 +583,15 @@ pub(crate) async fn checks() {
     // Save conflict preserves newer disk bytes, content and dialog.
     open_entry(&app, "a.txt").await;
     edit(&app, "EditorDialog::content", "my changes");
+    let conflict_baseline = app.global::<EditorModel>().get_saved_content();
     fs::write(root.join("alpha/a.txt"), "external change").unwrap();
     click(&app, "EditorDialog::save");
     until("conflict", || !app.get_editor_saving()).await;
     assert!(app.get_editor_error().contains("changed on disk"));
+    assert_eq!(
+        app.global::<EditorModel>().get_saved_content(),
+        conflict_baseline
+    );
     assert_eq!(app.global::<EditorModel>().get_content(), "my changes");
     assert_eq!(
         fs::read(root.join("alpha/a.txt")).unwrap(),
@@ -504,10 +607,30 @@ pub(crate) async fn checks() {
     click(&app, "EditorDialog::save");
     until("save admitted", || gate.entered.load(Ordering::SeqCst)).await;
     assert!(core.process.busy("alpha"));
+    control(&app, "z");
+    assert_eq!(
+        app.global::<EditorModel>().get_content(),
+        "old snapshot saved",
+        "history is disabled while save is pending, typing still works"
+    );
     edit(&app, "EditorDialog::content", "newer edits survive");
     gate.release();
     until("late save complete", || !app.get_editor_saving()).await;
     assert!(app.get_editor_dirty());
+    turn().await;
+    until("late save rebased line diff", || {
+        !app.global::<EditorModel>().get_analysis_pending()
+    })
+    .await;
+    assert_eq!(
+        app.global::<EditorModel>().get_saved_content(),
+        "old snapshot saved"
+    );
+    assert_eq!(
+        app.global::<EditorModel>().get_changed_count(),
+        1,
+        "newer current revision compared against successful saved revision"
+    );
     assert_eq!(
         app.global::<EditorModel>().get_content(),
         "newer edits survive"
@@ -568,38 +691,43 @@ pub(crate) async fn checks() {
     assert!(!root.join("alpha/uploaded.txt").exists());
     // Exact same native DroppedFile handler: batch multi events, wrong tab and
     // late next-turn drop cancellation. No OS/portal success is claimed here.
+    let native = crate::native_events::Router::new(
+        bridge.files_view().clone(),
+        bridge.details_view().clone(),
+    );
+    let drop_event = slint::winit_030::winit::event::WindowEvent::DroppedFile(source.clone());
     app.global::<ServerView>()
         .invoke_select_tab("console".into());
-    bridge.files_view().dropped_file(source.clone());
+    native.event(&app, &drop_event);
     turn().await;
     assert!(!root.join("alpha/uploaded.txt").exists());
     app.global::<ServerView>().invoke_select_tab("files".into());
-    bridge.files_view().dropped_file(source.clone());
-    bridge.files_view().dropped_file(source.clone());
+    native.event(&app, &drop_event);
+    native.event(&app, &drop_event);
     turn().await;
     settled(&app).await;
     assert!(root.join("alpha/uploaded.txt").exists());
     assert!(root.join("alpha/uploaded (1).txt").exists());
-    bridge.files_view().dropped_file(source.clone());
+    native.event(&app, &drop_event);
     app.global::<ServerView>().invoke_back();
     turn().await;
     assert!(!root.join("alpha/uploaded (2).txt").exists());
     open(&app, "alpha").await;
     // ZIP all-selected/folder sources, no writes until confirmed; unzip uses
     // explicit no-overwrite conflict policy from the production service.
-    select(&app, "nested");
+    select(&app, "nested").await;
     click(&app, "FilesTab::zip");
     edit(&app, "FileOperationDialog::dialog-name", "fixture");
     click(&app, "FileOperationDialog::confirm");
     settled(&app).await;
     assert!(root.join("alpha/fixture.zip").exists());
-    select(&app, "fixture.zip");
+    select(&app, "fixture.zip").await;
     click(&app, "FilesTab::copy");
     open_entry(&app, "nested").await;
     settled(&app).await;
     click(&app, "FilesTab::paste");
     settled(&app).await;
-    select(&app, "fixture.zip");
+    select(&app, "fixture.zip").await;
     click(&app, "FilesTab::unzip");
     settled(&app).await;
     assert!(root.join("alpha/nested/nested/empty").is_dir());
@@ -611,7 +739,8 @@ pub(crate) async fn checks() {
     settled(&app).await;
     let gate = Arc::new(Gate::default());
     *gates.lock().unwrap() = Some(gate.clone());
-    click_element(&app, label(&app, "Open a.txt"));
+    click_element(&app, label(&app, "Select a.txt"));
+    key(&app, Key::Return);
     until("read pending", || gate.entered.load(Ordering::SeqCst)).await;
     open(&app, "beta").await;
     open(&app, "alpha").await;
@@ -669,7 +798,7 @@ pub(crate) async fn checks() {
     settled(&app).await;
     // A changed configured root invalidates clipboard and cannot redirect a
     // pending picker/write to an identically-named server in the new root.
-    select(&app, "a.txt");
+    select(&app, "a.txt").await;
     click(&app, "FilesTab::copy");
     click(&app, "FilesTab::upload");
     let reply = picker_rx.recv().await.unwrap();

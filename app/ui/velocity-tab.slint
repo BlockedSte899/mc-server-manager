@@ -1,32 +1,35 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { VelocityModel, VelocityBackend } from "velocity-model.slint";
-import { ThemedLineEdit, ThemedCheckBox, ThemedComboBox } from "themed-widgets.slint";
+import { ThemedLineEdit, ThemedComboBox } from "themed-widgets.slint";
+import { ConfigSwitch } from "config-controls.slint";
 import { ActionButton } from "widgets.slint";
+import { Notice, Divider, SectionTitle, ModalFrame } from "desktop.slint";
 component VelocityBackendRow inherits Rectangle {
     in property <VelocityBackend> backend;
-    height: 76px;
+    height: 64px; vertical-stretch: 0;
     VerticalLayout { spacing: 4px;
         name := Text { text: root.backend.key; font-size: 14px; color: Theme.fg; overflow: elide; accessible-label: root.backend.key; }
-        HorizontalLayout { spacing: 8px;
+        HorizontalLayout { spacing: 8px; vertical-stretch: 0;
             address := ThemedLineEdit { text: root.backend.address; accessible-label: root.backend.key + " address"; placeholder-text: root.backend.key; edited(v) => { VelocityModel.address(root.backend.key,v); } }
-            enabled := ThemedCheckBox { text: @tr("Enabled"); checked: root.backend.enabled; enabled: !VelocityModel.native-format; toggled => { VelocityModel.enable(root.backend.key,self.checked); } }
+            enabled := ConfigSwitch { width: 112px; text: @tr("Enabled"); accessible-label: self.text + " · " + root.backend.key; checked: root.backend.enabled; enabled: !VelocityModel.native-format && !VelocityModel.saving && !VelocityModel.discard-open; toggled(value) => { VelocityModel.enable(root.backend.key,value); } }
             remove := ActionButton { label: @tr("Remove") + " · " + root.backend.key; display-label: @tr("Remove"); clicked => { VelocityModel.remove(root.backend.key); } }
         }
     }
 }
 export component VelocityTab inherits Rectangle {
     VerticalLayout { spacing: 10px;
-        HorizontalLayout { spacing: 8px;
+        HorizontalLayout { spacing: 8px; vertical-stretch: 0;
             save := ActionButton { label: VelocityModel.saving ? @tr("Saving…") : @tr("Save"); accent: true; enabled: VelocityModel.ready && !VelocityModel.saving && !VelocityModel.discard-open; clicked => { VelocityModel.save(); } }
             reload := ActionButton { label: @tr("Reload"); enabled: !VelocityModel.loading && !VelocityModel.saving; clicked => { VelocityModel.reload(); } }
             add := ActionButton { label: @tr("Add backend"); enabled: VelocityModel.ready && !VelocityModel.saving; clicked => { VelocityModel.open-add(); } }
             Text { text: VelocityModel.dirty ? @tr("Unsaved changes") : @tr("Saved"); color: Theme.fg-dim; vertical-alignment: center; overflow: elide; }
         }
-        if VelocityModel.error != "" : Text { text: VelocityModel.error; color: #f38ba8; wrap: word-wrap; max-height: 70px; overflow: elide; }
+        if VelocityModel.error != "" : Notice { text: VelocityModel.error; }
         if VelocityModel.loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
         if VelocityModel.ready : body := ScrollView { vertical-stretch: 1; content-width: self.width;
-            VerticalLayout { spacing: 10px; padding-right: 16px;
+            VerticalLayout { spacing: 12px; alignment: start; padding-left: max(0px,(body.width - 960px)/2); padding-right: max(0px,(body.width - 960px)/2) + 18px; padding-bottom: 12px;
+                SectionTitle { text: "Velocity"; }
                 Text { text: @tr("Changes apply after restart. Backend settings are not changed automatically."); color: Theme.fg-dim; wrap: word-wrap; }
                 HorizontalLayout { spacing: 12px;
                     Text { text: @tr("Bind host:port"); width: 220px; color: Theme.fg; vertical-alignment: center; }
@@ -40,17 +43,19 @@ export component VelocityTab inherits Rectangle {
                     Text { text: @tr("Displayed maximum players"); width: 220px; color: Theme.fg; vertical-alignment: center; wrap: word-wrap; }
                     max-players := ThemedLineEdit { text: VelocityModel.show-max-players; placeholder-text: @tr("Displayed maximum players"); edited(v) => { VelocityModel.edit("show-max-players",v); } }
                 }
-                online-mode := ThemedCheckBox { text: @tr("Online mode"); checked: VelocityModel.online-mode; toggled => { VelocityModel.edit("online-mode",self.checked ? "true" : "false"); } }
-                key-auth := ThemedCheckBox { text: @tr("Force key authentication"); checked: VelocityModel.force-key-authentication; toggled => { VelocityModel.edit("force-key-authentication",self.checked ? "true" : "false"); } }
-                prevent := ThemedCheckBox { text: @tr("Prevent client proxy connections"); checked: VelocityModel.prevent-client-proxy-connections; toggled => { VelocityModel.edit("prevent-client-proxy-connections",self.checked ? "true" : "false"); } }
+                online-mode := ConfigSwitch { text: @tr("Online mode"); checked: VelocityModel.online-mode; enabled: !VelocityModel.saving && !VelocityModel.discard-open; toggled(value) => { VelocityModel.edit("online-mode",value ? "true" : "false"); } }
+                key-auth := ConfigSwitch { text: @tr("Force key authentication"); checked: VelocityModel.force-key-authentication; enabled: !VelocityModel.saving && !VelocityModel.discard-open; toggled(value) => { VelocityModel.edit("force-key-authentication",value ? "true" : "false"); } }
+                prevent := ConfigSwitch { text: @tr("Prevent client proxy connections"); checked: VelocityModel.prevent-client-proxy-connections; enabled: !VelocityModel.saving && !VelocityModel.discard-open; toggled(value) => { VelocityModel.edit("prevent-client-proxy-connections",value ? "true" : "false"); } }
                 mode := ThemedComboBox { model: ["none","legacy","bungeeguard","modern"]; current-value: VelocityModel.forwarding-mode; selected(v) => { VelocityModel.edit("forwarding-mode",v); } }
                 HorizontalLayout { spacing: 12px;
-                    Text { text: @tr("Forwarding secret"); width: 220px; color: Theme.fg; vertical-alignment: center; }
+                    Text { text: @tr("Forwarding secret"); width: 220px; color: Theme.fg; vertical-alignment: center; wrap: word-wrap; }
                     secret := ThemedLineEdit { text: VelocityModel.secret; input-type: InputType.password; placeholder-text: @tr("Forwarding secret"); edited(v) => { VelocityModel.edit("secret",v); } }
                 }
                 generate := ActionButton { label: @tr("Generate secret (draft)"); clicked => { VelocityModel.generate-secret(); } }
-                if VelocityModel.forwarding-mode == "modern" && !VelocityModel.has-secret : Text { text: @tr("Modern forwarding needs a secret. Save explicitly to rotate it."); color: #fab387; wrap: word-wrap; }
+                if VelocityModel.forwarding-mode == "modern" && !VelocityModel.has-secret : Text { text: @tr("Modern forwarding needs a secret. Save explicitly to rotate it."); color: Theme.fg; wrap: word-wrap; }
                 if VelocityModel.native-format : Text { text: @tr("Native Velocity has no enabled flag. Toggle unavailable; referenced backends cannot be removed."); color: Theme.fg-dim; wrap: word-wrap; }
+                Divider { }
+                SectionTitle { text: @tr("Backends"); }
                 for row in VelocityModel.servers : VelocityBackendRow { backend: row; }
             }
         }
@@ -58,13 +63,14 @@ export component VelocityTab inherits Rectangle {
 }
 export component VelocityAddDialog inherits Rectangle {
     background: #0009; TouchArea { }
-    Rectangle { x: 30px; y: 40px; width: parent.width - 60px; height: parent.height - 80px; background: Theme.surface1;
+    ModalFrame { x: (parent.width - self.width)/2; y: 24px; width: min(parent.width - 48px, 760px); height: parent.height - 48px;
+        focus-first => { close.focus(); } focus-last => { close.focus(); }
         VerticalLayout { padding: 20px; spacing: 12px;
             Text { text: @tr("Add backend"); color: Theme.fg; font-size: 20px; }
             close := ActionButton { label: @tr("Close"); clicked => { VelocityModel.close-add(); } }
             if VelocityModel.candidates-loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
-            ScrollView { content-width: self.width; VerticalLayout { spacing: 8px;
-                for row in VelocityModel.candidates : candidate := ActionButton { label: row.name + " · " + row.address; clicked => { VelocityModel.add(row.id); } }
+            ScrollView { vertical-stretch: 1; content-width: self.width; VerticalLayout { spacing: 8px; padding-right: 18px; alignment: start;
+                for row in VelocityModel.candidates : candidate := ActionButton { label: row.name + " · " + row.address; min-width: 0px; max-width: 960px; horizontal-stretch: 1; clicked => { VelocityModel.add(row.id); } }
             } }
         }
     }

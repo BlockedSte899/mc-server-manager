@@ -1,87 +1,92 @@
 import { Theme } from "theme.slint";
-import { ConsoleModel, ActionButton } from "widgets.slint";
-import { LogView } from "log-view.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ConsoleModel,TestProbe } from "widgets.slint";
+import { SelectableConsole } from "selectable-console.slint";
+import { ConsoleOverview } from "console-stats.slint";
 import { ThemedLineEdit as LineEdit } from "themed-widgets.slint";
+import { ConsoleAction, LogActionHint } from "log-controls.slint";
+import { Icons } from "icons.slint";
+import { CodeFont } from "code-font.slint";
+import { Shortcut } from "shortcuts.slint";
 
 export component Console inherits Rectangle {
-    VerticalLayout {
-        spacing: 10px;
-        HorizontalLayout {
-            spacing: 10px;
-            Text { text: ConsoleModel.loading ? @tr("Loading console…") : @tr("Server Console · {0} lines", ConsoleModel.line-count); color: Theme.fg-dim; vertical-alignment: center; }
-            search := LineEdit { placeholder-text: @tr("Search console"); accessible-label: @tr("Search console"); text <=> ConsoleModel.query; edited(text) => { ConsoleModel.search(text); } }
-            follow := ActionButton { label: ConsoleModel.following ? @tr("Following console") : @tr("Follow console"); accent: ConsoleModel.following; clicked => { ConsoleModel.following = !ConsoleModel.following; } }
-            clear := ActionButton { label: @tr("Clear console"); clicked => { ConsoleModel.clear(); } }
+    in property <bool> enabled: true;
+    changed enabled => { if !self.enabled {ConsoleModel.dismiss-hints();} }
+    function accept-option(index:int) { if root.enabled {ConsoleModel.accept-suggestion(index);command.focus();command.set-selection-offsets(ConsoleModel.command-bytes,ConsoleModel.command-bytes);} }
+    VerticalLayout { spacing: 8px;
+        overview := ConsoleOverview { }
+        header := HorizontalLayout { spacing: 8px; min-height: 34px; max-height: 34px; vertical-stretch: 0;
+            search := LineEdit { enabled: root.enabled; min-height: 34px; max-height: 34px; horizontal-stretch: 1; placeholder-text: @tr("Search console"); accessible-label: @tr("Search console"); text <=> ConsoleModel.query; changed has-focus => {if self.has-focus {ConsoleModel.selection-held=false;}} edited(text) => {ConsoleModel.search(text);} }
+            follow := ConsoleAction { label: ConsoleModel.following ? @tr("Following console") : @tr("Follow console"); hint: @tr("Follow scrolls to new records. Selection remains in its page; new records keep arriving."); icon: Icons.down; checkable: true; selected: ConsoleModel.following; enabled: root.enabled; clicked => {ConsoleModel.following=!ConsoleModel.following;} }
+            clear := ConsoleAction { label: @tr("Clear console"); icon: Icons.trash; enabled: root.enabled; clicked => {ConsoleModel.clear();} }
+            copy-all := ConsoleAction { label: @tr("Copy entire console buffer"); hint: @tr("Copy entire console buffer (unfiltered; latest records)"); icon: Icons.copy; enabled: root.enabled; clicked => {ConsoleModel.copy-all();} }
         }
-        output := LogView { lines: ConsoleModel.lines; following <=> ConsoleModel.following; label: @tr("Console output"); vertical-stretch: 1; }
-        if ConsoleModel.hints-visible : Rectangle {
-            height: ConsoleModel.suggestions.length * 28px;
-            background: Theme.surface1;
-            VerticalLayout {
-                for suggestion[index] in ConsoleModel.suggestions : Rectangle {
-                    height: 28px;
-                    background: index == ConsoleModel.suggestion-index ? Theme.surface2 : transparent;
-                    accessible-role: button;
-                    accessible-label: @tr("Suggest {0}", suggestion.name);
-                    HorizontalLayout {
-                        padding-left: 12px; spacing: 16px;
-                        Text { text: suggestion.name; color: Theme.accent; width: 150px; accessible-role: none; }
-                        Text { text: suggestion.hint; color: Theme.fg-dim; overflow: elide; accessible-role: none; }
-                    }
-                    TouchArea {
-                        clicked => {
-                            ConsoleModel.accept-suggestion(index);
-                            command.focus();
-                            // The callback replaces the text through the model,
-                            // which does not move the caret — place it at the
-                            // end so the next keystroke appends, not inserts.
-                            command.set-selection-offsets(command.text.character-count, command.text.character-count);
-                        }
-                    }
-                }
-            }
+        output := SelectableConsole {
+            enabled: root.enabled; vertical-stretch: 1;
+            pages: ConsoleModel.pages; tones: ConsoleModel.display-tones; source-lines: ConsoleModel.source-lines;
+            display-count: ConsoleModel.display-count; visual-rows: ConsoleModel.visual-rows; revision: ConsoleModel.display-revision;
+            presentation-available: ConsoleModel.presentation-available; publication-y: ConsoleModel.publication-y; removed-visual-rows: ConsoleModel.removed-visual-rows;
+            viewport-y <=> ConsoleModel.viewport-y; following <=> ConsoleModel.following; selection-held <=> ConsoleModel.selection-held; pinned <=> ConsoleModel.pinned-page;
         }
-        HorizontalLayout {
-            spacing: 10px;
-            Rectangle {
-                height: 38px;
-                horizontal-stretch: 1;
-                background: Theme.surface1;
-                border-radius: 6px;
-                border-width: 1px;
-                border-color: command.has-focus ? Theme.accent : Theme.edge;
-                command := TextInput {
-                    x: 12px; y: 5px; width: parent.width - 24px; height: parent.height - 10px;
-                    single-line: true;
-                    color: Theme.fg;
-                    font-family: "monospace";
-                    font-size: 14px;
-                    accessible-label: @tr("Server command");
-                    text <=> ConsoleModel.command;
-                    edited => { ConsoleModel.input-edited(self.text); }
-                    accepted => { ConsoleModel.send(); }
+        command-row := HorizontalLayout { spacing: 8px; min-height: 34px; max-height: 34px; vertical-stretch: 0;
+            Rectangle { height: 34px; horizontal-stretch: 1; background: Theme.surface1; border-radius: 6px; border-width: 1px; border-color: command.has-focus ? Theme.accent : Theme.control-border;
+                command := TextInput { x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; vertical-alignment: center;
+                    init => { if ConsoleModel.hints-visible { self.focus(); } }
+                    enabled: root.enabled; single-line: true; color: Theme.fg; font-family: CodeFont.family; font-size: CodeFont.size;
+                    accessible-label: @tr("Server command"); text <=> ConsoleModel.command;
+                    changed has-focus => {if self.has-focus {ConsoleModel.selection-held=false;}else{ConsoleModel.dismiss-hints();} }
+                    edited => {ConsoleModel.input-edited(self.text);} accepted => {ConsoleModel.send();}
                     key-pressed(event) => {
-                        if event.text == Key.Tab && ConsoleModel.hints-visible {
-                            ConsoleModel.accept-suggestion(ConsoleModel.suggestion-index);
-                            // Same caret realignment as the suggestion click:
-                            // the model-side text swap leaves the caret behind.
-                            command.set-selection-offsets(command.text.character-count, command.text.character-count);
-                            return accept;
-                        }
-                        if event.text == Key.Escape { ConsoleModel.dismiss-hints(); return accept; }
-                        if event.text == Key.UpArrow {
-                            if event.modifiers.control { ConsoleModel.suggest-previous(); } else { ConsoleModel.history-up(); }
-                            return accept;
-                        }
-                        if event.text == Key.DownArrow {
-                            if event.modifiers.control { ConsoleModel.suggest-next(); } else { ConsoleModel.history-down(); }
-                            return accept;
-                        }
+                        let kind=Shortcut.kind(event);
+                        if kind == "all" { self.select-all();return accept; }
+                        if kind == "copy" { self.copy();return accept; }
+                        if kind == "cut" { self.cut();return accept; }
+                        if kind == "paste" { self.paste();return accept; }
+                        if event.text == Key.Tab && !event.modifiers.shift && ConsoleModel.hints-visible {root.accept-option(ConsoleModel.suggestion-index);return accept;}
+                        if event.text == Key.Escape {ConsoleModel.dismiss-hints();return accept;}
+                        if event.text == Key.UpArrow {if event.modifiers.control {ConsoleModel.suggest-previous();}else{ConsoleModel.history-up();self.set-selection-offsets(ConsoleModel.command-bytes,ConsoleModel.command-bytes);}return accept;}
+                        if event.text == Key.DownArrow {if event.modifiers.control {ConsoleModel.suggest-next();}else{ConsoleModel.history-down();self.set-selection-offsets(ConsoleModel.command-bytes,ConsoleModel.command-bytes);}return accept;}
                         reject
                     }
                 }
             }
-            send := ActionButton { label: @tr("Send"); clicked => { ConsoleModel.send(); command.focus(); } }
+            send := ConsoleAction { label: @tr("Send"); icon: Icons.send; primary: true; enabled: root.enabled; focused => {ConsoleModel.selection-held=false;} clicked => {ConsoleModel.send();command.focus();} }
         }
     }
+    // Paint last OUTSIDE the layout: opening hints never changes output/input
+    // bounds. No focus scope or popup window steals the command's native focus.
+    if root.enabled && ConsoleModel.hints-visible && command.has-focus : suggestions := Rectangle {
+        x: command-row.x; width: min(560px,command-row.width - send.width - 8px); height: min(188px,ConsoleModel.suggestions.length*30px+8px,max(0px,command-row.y - 6px));
+        y: command-row.y - self.height - 6px; background: Theme.surface1; border-radius: 10px; border-width: 1px; border-color: Theme.edge; clip: true;
+        private property <float> fade: 0; opacity: self.fade; init => { self.fade=1; } animate fade { duration: 140ms; }
+        TouchArea { }
+        hints := ScrollView { x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px; content-width: self.visible-width;
+            private property <int> selected: ConsoleModel.suggestion-index;
+            changed selected => {let top=self.selected*30px;if top+self.content-y<0px {self.content-y=-top;}else if top+30px+self.content-y>self.visible-height{self.content-y=self.visible-height - top - 30px;} }
+            VerticalLayout { spacing: 0px; alignment: start;
+                for suggestion[index] in ConsoleModel.suggestions : option := Rectangle {
+                    min-height: 30px; max-height: 30px; background: index == ConsoleModel.suggestion-index ? Theme.surface3 : area.has-hover ? Theme.surface2 : transparent; border-radius: 6px;
+                    accessible-role: button; accessible-label: @tr("Suggest {0}",suggestion.name); accessible-description: suggestion.hint; accessible-action-default => {root.accept-option(index);}
+                    HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 12px;
+                        Text { text: suggestion.name; color: Theme.accent; font-family: CodeFont.family; font-size: 13px; min-width: 110px; max-width: 160px; horizontal-stretch: 0; vertical-alignment: center; }
+                        Text { text: suggestion.hint; color: Theme.fg-dim; font-size: 12px; overflow: elide; min-width: 0px; vertical-alignment: center; }
+                    }
+                    area := TouchArea { mouse-cursor: pointer; clicked => {root.accept-option(index);} }
+                }
+            }
+        }
+    }
+    // Tooltip's geometry is not public in pinned Slint 1.18.1. Paint a passive
+    // overlay in Console coordinates instead, above Send and below the toolbar.
+    // Hover wins over retained keyboard focus; no input surface intercepts clicks.
+    private property <int> hint-action: follow.hint-active && follow.hint-hovered ? 1 : clear.hint-active && clear.hint-hovered ? 2 : copy-all.hint-active && copy-all.hint-hovered ? 3 : send.hint-active && send.hint-hovered ? 4 : follow.hint-active ? 1 : clear.hint-active ? 2 : copy-all.hint-active ? 3 : send.hint-active ? 4 : 0;
+    if root.enabled && root.hint-action != 0 : action-hint := LogActionHint {
+        private property <bool> bottom: root.hint-action == 4;
+        anchor-x: self.bottom ? command-row.x + send.x : header.x + (root.hint-action == 1 ? follow.x : root.hint-action == 2 ? clear.x : copy-all.x);
+        anchor-y: self.bottom ? command-row.y : header.y+header.height;
+        above: self.bottom; available-width: root.width; available-height: root.height;
+        text: root.hint-action == 1 ? follow.hint-text : root.hint-action == 2 ? clear.hint-text : root.hint-action == 3 ? copy-all.hint-text : send.hint-text;
+    }
+    probe := TestProbe { value: ConsoleModel.following ? "live" : "browsing"; }
+    state-probe := TestProbe { value: "\{ConsoleModel.line-count};\{ConsoleModel.display-count};"+(ConsoleModel.loading ? "loading" : "ready")+";"+(ConsoleModel.selection-held ? "held" : "live"); }
 }

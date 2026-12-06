@@ -7,6 +7,8 @@ export global SettingsModel {
     in-out property <bool> scanning;
     in-out property <bool> picking;
     in-out property <bool> dirty;
+    in-out property <bool> exit-open;
+    in-out property <int> exit-request;
     in-out property <string> error;
     in-out property <string> query;
     in-out property <string> category: "all";
@@ -14,6 +16,7 @@ export global SettingsModel {
     in-out property <bool> show-servers: true;
     in-out property <bool> show-java: true;
     in-out property <bool> show-interface: true;
+    in-out property <bool> show-fonts;
     in-out property <bool> show-notifications: true;
     in-out property <string> servers-dir;
     in-out property <string> min-ram: "2048";
@@ -22,8 +25,15 @@ export global SettingsModel {
     in-out property <string> api-key;
     in-out property <string> ui-scale: "100";
     in-out property <string> lang: "en";
-    in-out property <string> theme: "dark";
+    in-out property <string> theme: "kanagawa-paper";
+    in-out property <string> ui-font: "system";
+    in-out property <string> code-font: "dejavu";
+    in-out property <string> mods-page-size: "20";
+    in-out property <string> font-licenses;
     in-out property <bool> tray-enabled: true;
+    in-out property <bool> require-64px-server-icons: true;
+    in-out property <bool> committed-require-64px-server-icons: true;
+    callback server-icon-policy-changed();
     in-out property <bool> autostart;
     in-out property <bool> autostart-known;
     in-out property <bool> notify-desktop: true;
@@ -47,6 +57,9 @@ export global SettingsModel {
     in-out property <string> override-path;
     callback open();
     callback back();
+    callback stay();
+    callback discard-and-leave();
+    callback save-and-leave();
     callback save();
     callback rescan();
     callback pick-directory();
@@ -54,6 +67,7 @@ export global SettingsModel {
     callback remove-override(string);
     callback reset-custom();
     callback select-theme(string);
+    callback select-font(string, string);
     callback select-language(string);
     callback set-autostart(bool);
     callback open-curseforge();

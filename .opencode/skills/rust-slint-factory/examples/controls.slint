@@ -1,0 +1,78 @@
+import { ExampleTheme as T } from "theme.slint";
+
+export component CompactAction inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> icon-only;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback invoked();
+    min-height: T.control; max-height: T.control; vertical-stretch: 0;
+    min-width: root.icon-only ? T.control : caption.preferred-width + 40px;
+    max-width: self.min-width; horizontal-stretch: 0;
+    border-radius: 5px; border-width: keys.has-focus && root.enabled ? 2px : 1px;
+    border-color: keys.has-focus && root.enabled ? (root.primary && !(pointer.has-hover || pointer.pressed) ? T.on-accent : T.accent) : T.border;
+    background: root.enabled && pointer.pressed ? T.pressed : root.enabled && pointer.has-hover ? T.hover : root.primary ? T.accent : T.raised;
+    private property <color> ink: root.primary && !(root.enabled && (pointer.has-hover || pointer.pressed)) ? T.on-accent : T.fg;
+    opacity: root.enabled ? 1 : 0.55;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { root.activate(); }
+    forward-focus: keys;
+    function activate() { if root.enabled { keys.focus(); root.invoked(); } }
+    Image { source: root.icon; width: 16px; height: 16px; x: root.icon-only ? (parent.width - self.width) / 2 : 9px; colorize: root.ink; accessible-role: none; }
+    caption := Text { text: root.label; visible: !root.icon-only; x: 31px; width: max(0px, parent.width - self.x - 9px); height: parent.height; vertical-alignment: center; color: root.ink; font-size: 13px; accessible-role: none; }
+    pointer := TouchArea { enabled: root.enabled; mouse-cursor: MouseCursor.pointer; clicked => { root.activate(); } }
+    keys := FocusScope { focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => { if root.enabled && (event.text == Key.Return || event.text == " ") { root.activate(); return accept; } reject }
+    }
+    if root.icon-only && root.enabled : Tooltip {
+        Rectangle {
+            width: min(240px, tip.preferred-width + 16px); height: tip.preferred-height + 12px;
+            background: T.raised; border-color: T.border; border-width: 1px; border-radius: 5px;
+            tip := Text { width: parent.width - 16px; text: root.label; color: T.fg; font-size: 12px; wrap: word-wrap; }
+        }
+    }
+}
+
+// The host owns `checked`; no local assignment in pointer, keyboard or a11y.
+export component ModelSwitch inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback requested(bool);
+    min-height: T.control; vertical-stretch: 0;
+    accessible-role: switch; accessible-label: root.label; accessible-checkable: true;
+    accessible-checked: root.checked; accessible-enabled: root.enabled;
+    accessible-action-default => { root.toggle(); }
+    opacity: root.enabled ? 1 : 0.55;
+    background: pointer.has-hover && root.enabled ? T.hover : transparent;
+    border-radius: 5px; border-width: keys.has-focus && root.enabled ? 2px : 0px; border-color: T.accent;
+    forward-focus: keys;
+    function toggle() { if root.enabled { keys.focus(); root.requested(!root.checked); } }
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; spacing: 10px;
+        rail := Rectangle {
+            width: 34px; height: 18px; border-radius: 9px; border-width: 1px; border-color: T.border;
+            background: root.checked ? T.accent : T.raised;
+            Rectangle { x: root.checked ? 17px : 3px; width: 14px; height: 14px; border-radius: 7px; background: root.checked ? T.on-accent : T.muted; }
+        }
+        Text { text: root.label; color: T.fg; font-size: 13px; wrap: word-wrap; vertical-alignment: center; accessible-role: none; }
+    }
+    pointer := TouchArea { enabled: root.enabled; mouse-cursor: MouseCursor.pointer; clicked => { root.toggle(); } }
+    keys := FocusScope { focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => { if root.enabled && (event.text == Key.Return || event.text == " ") { root.toggle(); return accept; } reject }
+    }
+}
+
+export component Section inherits VerticalLayout {
+    in property <string> title;
+    spacing: 6px; vertical-stretch: 0;
+    Rectangle { height: 1px; background: T.border; }
+    Text { text: root.title; color: T.fg; font-size: 16px; font-weight: 600; vertical-stretch: 0; }
+    @children
+}
+
+export component StatusNote inherits Text {
+    color: T.muted; font-size: 13px; wrap: word-wrap; vertical-stretch: 0;
+    accessible-role: text; accessible-label: self.text;
+}

@@ -1,5 +1,5 @@
 {
-  description = "MC Server Manager — Slint desktop app for managing Minecraft servers";
+  description = "BrassMC — Slint desktop app for managing Minecraft servers";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -62,7 +62,7 @@
         mcsmFor =
           java:
           pkgs.rustPlatform.buildRustPackage {
-            pname = "mc-server-manager";
+            pname = "brassmc";
             inherit version;
 
             src = source;
@@ -88,28 +88,33 @@
                 # run time, so they never appear in NEEDED — the linker cannot
                 # put them on the RPATH for us. Add the whole dep set (this
                 # replaces the LD_LIBRARY_PATH wrapper of the webview era).
-                patchelf --add-rpath "${lib.makeLibraryPath slintDeps}" $out/bin/mc-server-manager
+                patchelf --add-rpath "${lib.makeLibraryPath slintDeps}" $out/bin/brassmc
 
                 # XDG desktop entry + icons so the app shows up in Wayland
                 # launchers (niri + noctalia-shell, GNOME, KDE, …). The launcher
                 # discovers it through XDG_DATA_DIRS ($out/share/applications is
                 # picked up when the package is installed into a profile).
-                mkdir -p $out/share/applications $out/share/icons/hicolor/{32x32,128x128,256x256,512x512}/apps
-                for size in 32 64 128 256 512 1024; do
-                  install -Dm644 ${./app/icons}/''${size}x''${size}.png $out/share/icons/hicolor/''${size}x''${size}/apps/mc-server-manager.png
+                mkdir -p $out/share/applications
+                for size in 16 24 32 48 64 128 256 512 1024; do
+                  install -Dm644 ${./app/icons}/''${size}x''${size}.png $out/share/icons/hicolor/''${size}x''${size}/apps/brassmc.png
+                  ln -s brassmc.png $out/share/icons/hicolor/''${size}x''${size}/apps/zincmc.png
+                  ln -s brassmc.png $out/share/icons/hicolor/''${size}x''${size}/apps/mc-server-manager.png
                 done
+                install -Dm644 ${./packaging/zincmc.desktop} $out/share/applications/zincmc.desktop
+                install -Dm644 ${./packaging/brassmc.desktop} $out/share/applications/brassmc.desktop
+                install -Dm644 ${./packaging/dev.mcsm.manager.desktop} $out/share/applications/dev.mcsm.manager.desktop
                 install -Dm644 ${./packaging/mc-server-manager.desktop} $out/share/applications/mc-server-manager.desktop
                 install -Dm644 ${./LICENSE} $out/share/licenses/mc-server-manager/LICENSE
                 install -Dm644 ${./README.md} $out/share/doc/mc-server-manager/README.md
               ''
               + lib.optionalString (java != null) ''
-                wrapProgram $out/bin/mc-server-manager \
+                wrapProgram $out/bin/brassmc \
                   --prefix PATH : "${java}/bin" \
                   --set JAVA_HOME "${java}"
               '';
 
             meta = {
-              description = "MC Server Manager — Slint desktop app for managing Minecraft servers";
+              description = "BrassMC — Slint desktop app for managing Minecraft servers";
               longDescription = ''
                 Desktop application for managing Minecraft servers: start, stop and
                 watch servers, pick Java runtimes, schedule restarts and backups,
@@ -118,7 +123,7 @@
               '';
               homepage = "https://github.com/BlockedSte899/mc-server-manager";
               license = lib.licenses.gpl3Only;
-              mainProgram = "mc-server-manager";
+              mainProgram = "brassmc";
               platforms = lib.platforms.linux;
             };
           };
@@ -132,17 +137,19 @@
       {
         packages = {
           default = mcsm;
+          zincmc = mcsm;
+          brassmc = mcsm;
           mc-server-manager = mcsm;
           withJava = mcsmWithJava;
         };
 
         apps.default = {
           type = "app";
-          program = "${mcsm}/bin/mc-server-manager";
+          program = "${mcsm}/bin/brassmc";
         };
 
         devShells.default = pkgs.mkShell {
-          name = "mc-server-manager-dev";
+          name = "brassmc-dev";
 
           buildInputs = slintDeps;
 
@@ -167,7 +174,7 @@
             export LD_LIBRARY_PATH="${lib.makeLibraryPath slintDeps}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             # Source of the standard library for rust-analyzer.
             export RUST_SRC_PATH="${pkgs.rustPlatform.rustLibSrc}"
-            echo "mc-server-manager devShell ready (cargo + slint)"
+            echo "BrassMC devShell ready (cargo + slint)"
           '';
         };
 

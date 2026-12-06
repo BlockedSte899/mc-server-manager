@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: mc-server-manager 1.1.7\n"
+"Project-Id-Version: BrassMC 2.0.0\n"
 "Language: ru\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
@@ -19,7 +19,7 @@ msgid "Banned IP addresses"
 msgstr "Заблокированные IP"
 
 msgid "Banned players"
-msgstr "Заблокированные игроки"
+msgstr "Заблокированные"
 
 msgid "Bind host:port"
 msgstr "Адрес и порт прокси"
@@ -29,6 +29,66 @@ msgstr "Изменения вступят в силу после перезап�
 
 msgid "Changes apply after restart. PNG icon: exactly 64×64. Export arrives later."
 msgstr "Изменения — после перезапуска. Иконка PNG: строго 64×64. Экспорт появится позже."
+
+msgid "Changes apply after restart. PNG icon: exactly 64×64."
+msgstr "Изменения — после перезапуска. Иконка PNG: строго 64×64."
+
+msgid "Drop one 64×64 PNG here"
+msgstr "Перетащите сюда один PNG 64×64"
+
+msgid "Drag & drop unavailable on Wayland"
+msgstr "Перетаскивание недоступно в Wayland"
+
+msgid "Cancel icon selection"
+msgstr "Отменить выбор иконки"
+
+msgid "Use dropped icon?"
+msgstr "Использовать перетащенную иконку?"
+
+msgid "Use dropped icon"
+msgstr "Использовать иконку"
+
+msgid "Enter icon path…"
+msgstr "Указать путь…"
+
+msgid "Path to a 64×64 PNG"
+msgstr "Путь к PNG 64×64"
+
+msgid "Icon file path"
+msgstr "Путь к файлу иконки"
+
+msgid "Import icon"
+msgstr "Импортировать иконку"
+
+msgid "Importing icon…"
+msgstr "Импорт иконки…"
+
+msgid "Choose a PNG in the file dialog. If it does not open, cancel and use Enter icon path…"
+msgstr "Выберите PNG в диалоге. Если диалог не открывается, отмените выбор и укажите путь к иконке."
+
+msgid "Icon chooser timed out; retry or use Enter icon path…"
+msgstr "Время выбора иконки истекло; повторите попытку или укажите путь к иконке."
+
+msgid "No file selected. If the dialog did not open, retry or use Enter icon path…"
+msgstr "Файл не выбран. Если диалог не открылся, повторите попытку или укажите путь к иконке."
+
+msgid "Icon import failed; retry or use Enter icon path…"
+msgstr "Не удалось импортировать иконку; повторите попытку или укажите путь к иконке."
+
+msgid "Icon selection expired; choose it again"
+msgstr "Выбор иконки устарел; выберите её снова"
+
+msgid "Drop exactly one PNG icon"
+msgstr "Перетащите ровно одну PNG-иконку"
+
+msgid "Choose a bounded regular PNG file"
+msgstr "Выберите обычный PNG-файл допустимого размера"
+
+msgid "Hard-linked icon sources are not supported"
+msgstr "Иконки с жёсткими ссылками не поддерживаются"
+
+msgid "Icon source changed; choose it again"
+msgstr "Файл иконки изменился; выберите его снова"
 
 msgid "Choose PNG icon"
 msgstr "Выбрать PNG"
@@ -50,6 +110,90 @@ msgstr "В нативном формате Velocity нет флага enabled. �
 
 msgid "Online: {0} / {1}"
 msgstr "В сети: {0} / {1}"
+
+msgid "Online"
+msgstr "Онлайн"
+
+msgid "Banned IPs"
+msgstr "IP-блокировки"
+
+msgid "Refresh players"
+msgstr "Обновить игроков"
+
+msgid "Refreshing players"
+msgstr "Обновление игроков"
+
+msgid "Player name"
+msgstr "Имя игрока"
+
+msgid "Owner unknown — address only"
+msgstr "Владелец неизвестен — только адрес"
+
+msgid "Remove operator"
+msgstr "Снять права оператора"
+
+msgid "Remove from whitelist"
+msgstr "Убрать из белого списка"
+
+msgid "Unban"
+msgstr "Разблокировать"
+
+msgid "IPv4 or IPv6 address"
+msgstr "Адрес IPv4 или IPv6"
+
+msgid "Ban IP of online player"
+msgstr "Заблокировать IP игрока онлайн"
+
+msgid "Choose from players"
+msgstr "Выбрать из игроков"
+
+msgid "Search online players"
+msgstr "Поиск среди игроков онлайн"
+
+msgid "Search known players"
+msgstr "Поиск известных игроков"
+
+msgid "Close player picker"
+msgstr "Закрыть выбор игрока"
+
+msgid "Choose"
+msgstr "Выбрать"
+
+msgid "No matching players"
+msgstr "Совпадений нет"
+
+msgid "Page {0} / {1}"
+msgstr "Страница {0} / {1}"
+
+msgid "Previous players"
+msgstr "Предыдущие игроки"
+
+msgid "Next players"
+msgstr "Следующие игроки"
+
+msgid "Previous page"
+msgstr "Предыдущая страница"
+
+msgid "Next page"
+msgstr "Следующая страница"
+
+msgid "Waiting for the first snapshot"
+msgstr "Ожидание первого списка"
+
+msgid "Refresh to retry"
+msgstr "Обновите список для повтора"
+
+msgid "No players online"
+msgstr "Нет игроков онлайн"
+
+msgid "This list is empty"
+msgstr "Список пуст"
+
+msgid "Apply this action to {0}?"
+msgstr "Применить это действие к {0}?"
+
+msgid "IPv6 acceptance depends on server support. Check Console for command results."
+msgstr "Поддержка IPv6 зависит от сервера. Результат команды — в консоли."
 
 msgid "Operator player"
 msgstr "Имя оператора"
@@ -105,8 +249,26 @@ msgstr "Предпросмотр недоступен"
 msgid "No search results"
 msgstr "Ничего не найдено"
 
-msgid "Changes take effect after the next restart. No automatic reload. ZIP artifacts are copied, not extracted, and may not be loadable by the server."
-msgstr "Изменения вступят в силу после перезапуска. Автоперезагрузки нет. ZIP копируется без распаковки и может не поддерживаться сервером."
+msgid "Popular"
+msgstr "Популярное"
+
+msgid "Browse"
+msgstr "Обзор"
+
+msgid "Loading popular projects…"
+msgstr "Загрузка популярных проектов…"
+
+msgid "No popular projects for these filters"
+msgstr "Нет популярных проектов с этими фильтрами"
+
+msgid "Browse popular projects"
+msgstr "Обзор популярных проектов"
+
+msgid "Search not completed"
+msgstr "Поиск не завершён"
+
+msgid "ZIP files are copied as-is and may not load on the server."
+msgstr "ZIP-файлы копируются без распаковки и могут не загрузиться на сервере."
 
 msgid "CurseForge catalog and previews only. Install server mods/plugins via Modrinth or Local file."
 msgstr "CurseForge: только каталог и предпросмотр. Устанавливайте моды и плагины через Modrinth или из локального файла."
@@ -114,8 +276,17 @@ msgstr "CurseForge: только каталог и предпросмотр. У�
 msgid "Delete artifact permanently?"
 msgstr "Удалить файл навсегда?"
 
-msgid "Only this exact installed file will be removed. Configurations and directories are preserved."
-msgstr "Будет удалён только указанный файл. Настройки и папки сохранятся."
+msgid "Delete installed files permanently?"
+msgstr "Удалить установленные файлы навсегда?"
+
+msgid "Warning: update installed files?"
+msgstr "Внимание: обновить установленные файлы?"
+
+msgid "The installed files may be replaced. Changes apply at the next restart; no automatic reload."
+msgstr "Установленные файлы могут быть заменены. Изменения вступят в силу при следующем запуске. Автоперезагрузки нет."
+
+msgid "Selected files will be permanently removed. Changes apply at the next restart; no automatic reload."
+msgstr "Выбранные файлы будут удалены безвозвратно. Изменения вступят в силу при следующем запуске. Автоперезагрузки нет."
 
 msgid "A CurseForge API key is required. Add it in Settings."
 msgstr "Требуется API-ключ CurseForge. Добавьте его в настройках."
@@ -123,11 +294,74 @@ msgstr "Требуется API-ключ CurseForge. Добавьте его в �
 msgid "Some preview images could not be loaded"
 msgstr "Не удалось загрузить часть изображений"
 
+msgid "Screenshots could not be loaded"
+msgstr "Не удалось загрузить скриншоты"
+
+msgid "Screenshot {0}"
+msgstr "Скриншот {0}"
+
 msgid "Preparing artifact…"
 msgstr "Подготовка файла…"
 
-msgid "Completed:"
-msgstr "Готово:"
+msgid "Installed"
+msgstr "Установлено"
+
+msgid "{0} installed"
+msgstr "Установлено файлов: {0}"
+
+msgid "Selected: {0}"
+msgstr "Выбрано: {0}"
+
+msgid "Select multiple files"
+msgstr "Выбрать несколько файлов"
+
+msgid "Update selected"
+msgstr "Обновить выбранные файлы"
+
+msgid "Delete selected"
+msgstr "Удалить выбранные файлы"
+
+msgid "Installed {0}"
+msgstr "Установлен файл {0}"
+
+msgid "Enabled {0}"
+msgstr "Включён файл {0}"
+
+msgid "Disabled {0}"
+msgstr "Отключён файл {0}"
+
+msgid "Updating files…"
+msgstr "Обновление файлов…"
+
+msgid "Deleting files…"
+msgstr "Удаление файлов…"
+
+msgid "Updated {0}"
+msgstr "Обновлён файл {0}"
+
+msgid "Deleted {0}"
+msgstr "Удалён файл {0}"
+
+msgid "Artifact operation failed"
+msgstr "Не удалось выполнить операцию с файлами"
+
+msgid "Already up to date: {0}"
+msgstr "Уже актуален: {0}"
+
+msgid "Updated: {0} · Up to date: {1} · Failed: {2}"
+msgstr "Обновлено: {0} · Уже актуальны: {1} · Ошибки: {2}"
+
+msgid "Deleted: {0} · Failed: {2}"
+msgstr "Удалено: {0} · Ошибки: {2}"
+
+msgid "Cancelled: {0}"
+msgstr "Отменено: {0}"
+
+msgid "Installed selection changed; refresh and retry"
+msgstr "Выбранные файлы изменились; обновите список и повторите"
+
+msgid "Matching SHA1 but different artifact contents; old file was not changed"
+msgstr "SHA1 совпадает, но содержимое файлов различается; исходный файл не изменён"
 
 msgid "Server directory changed; reopen Mods"
 msgstr "Папка серверов изменилась; откройте вкладку модов заново"
@@ -155,6 +389,9 @@ msgstr "Размер загруженного файла не совпадает
 
 msgid "Installed artifact changed during update; refresh and retry"
 msgstr "Файл изменился во время обновления; обновите список и повторите"
+
+msgid "Cannot verify installed file identity; refresh and retry"
+msgstr "Не удалось проверить идентичность файла; обновите список и повторите"
 
 msgid "Select {0}"
 msgstr "Выбрать {0}"
@@ -257,6 +494,18 @@ msgstr "Запуск…"
 
 msgid "Stopping…"
 msgstr "Остановка…"
+
+msgid "Force kill {0}? Unsaved world data may be lost. Use Stop for a clean shutdown."
+msgstr "Завершить процесс «{0}»? Несохранённые данные мира могут быть потеряны. Для корректной остановки используйте «Остановить»."
+
+msgid "Delete {0} and all its files? Unsaved dashboard changes will be discarded only after deletion succeeds."
+msgstr "Удалить «{0}» и все его файлы? Несохранённые изменения панели будут сброшены только после успешного удаления."
+
+msgid "Server selection or directory changed; retry"
+msgstr "Выбранный сервер или каталог изменился. Повторите попытку."
+
+msgid "Server directory changed; retry"
+msgstr "Каталог серверов изменился. Повторите попытку."
 
 msgid "Stopped"
 msgstr "Остановлен"
@@ -465,11 +714,65 @@ msgstr "Сканирование…"
 msgid "Re-scan"
 msgstr "Пересканировать"
 
+msgid "Detect"
+msgstr "Поиск"
+
+msgid "Detect Java"
+msgstr "Поиск Java"
+
+msgid "Start scan"
+msgstr "Начать поиск"
+
+msgid "Scan again"
+msgstr "Повторить поиск"
+
+msgid "Choose a runtime for the next start."
+msgstr "Выберите Java для следующего запуска."
+
+msgid "No Java runtimes found."
+msgstr "Установленные версии Java не найдены."
+
+msgid "Java {0}"
+msgstr "Java {0}"
+
+msgid "Selected"
+msgstr "Выбрано"
+
+msgid "Detected runtimes ({0})"
+msgstr "Найденные версии ({0})"
+
+msgid "Leave Settings?"
+msgstr "Выйти из настроек?"
+
+msgid "You have unsaved changes. Save them before leaving?"
+msgstr "Сохранить изменения перед выходом?"
+
+msgid "Stay"
+msgstr "Остаться"
+
+msgid "Leave without saving"
+msgstr "Выйти без сохранения"
+
+msgid "Save and leave"
+msgstr "Сохранить и выйти"
+
+msgid "Current: {0}"
+msgstr "Сейчас: {0}"
+
 msgid "Run a scan to detect installed Java runtimes."
 msgstr "Запустите сканирование, чтобы обнаружить установленные Java."
 
 msgid "Java {0} · {1} · {2}\n{3}"
 msgstr "Java {0} · {1} · {2}\n{3}"
+
+msgid "Java {0} · {1} · {2}"
+msgstr "Java {0} · {1} · {2}"
+
+msgid "Zinc"
+msgstr "Zinc"
+
+msgid "Your saved Midnight palette is preserved. Choose another palette to replace it."
+msgstr "Сохранённая палитра Midnight оставлена без изменений. Выберите другую палитру, чтобы заменить её."
 
 msgid "Java {0}: {1}"
 msgstr "Java {0}: {1}"
@@ -1053,6 +1356,15 @@ msgstr "Режим игры по умолчанию"
 msgid "Defaults"
 msgstr "По умолчанию"
 
+msgid "View full command"
+msgstr "Показать полную команду"
+
+msgid "Save all launch settings"
+msgstr "Сохранить все настройки запуска"
+
+msgid "No rules yet"
+msgstr "Правил пока нет"
+
 msgid "Delete \"{name}\" and ALL of its files (worlds, configs, mods)?\nThis cannot be undone."
 msgstr "Удалить «{name}» и ВСЕ его файлы (миры, конфиги, моды)?\nЭто действие необратимо."
 
@@ -1249,13 +1561,13 @@ msgid "Force key authentication"
 msgstr "Принудительная key-аутентификация"
 
 msgid "Force kill"
-msgstr "Принудительно убить"
+msgstr "Завершить"
 
 msgid "Force kill server?"
-msgstr "Принудительно убить сервер?"
+msgstr "Завершить процесс сервера?"
 
 msgid "Force-kill the process (no clean shutdown)"
-msgstr "Принудительно убить процесс (без штатного завершения)"
+msgstr "Принудительно завершить процесс без корректной остановки"
 
 msgid "Forwarding secret"
 msgstr "Секрет передачи данных игрока"
@@ -1310,6 +1622,48 @@ msgstr "Сложная"
 
 msgid "Hardcore"
 msgstr "Хардкор"
+
+msgid "Copy seed"
+msgstr "Копировать сид"
+
+msgid "Allow commands"
+msgstr "Разрешить команды"
+
+msgid "Unsupported"
+msgstr "Не поддерживается"
+
+msgid "{0} (modified)"
+msgstr "{0} (изменено)"
+
+msgid "Stop the server to edit or save world settings."
+msgstr "Остановите сервер, чтобы изменить или сохранить настройки мира."
+
+msgid "Writes level.dat only. Server startup may override values; Allow commands does not grant OP."
+msgstr "Изменяется только level.dat. При запуске сервер может переопределить значения; разрешение команд не выдаёт права OP."
+
+msgid "Save or discard the draft in Worlds first"
+msgstr "Сначала сохраните или сбросьте изменения на вкладке «Миры»"
+
+msgid "World settings saved to level.dat"
+msgstr "Настройки мира сохранены в level.dat"
+
+msgid "Server state is busy; retry"
+msgstr "Состояние сервера обновляется; попробуйте ещё раз"
+
+msgid "Unsupported NBT difficulty field"
+msgstr "Поле сложности в NBT не поддерживается"
+
+msgid "Unsupported NBT world flag"
+msgstr "Флаг мира в NBT не поддерживается"
+
+msgid "Game rule requires a 32-bit integer"
+msgstr "Правилу нужно целое 32-битное число"
+
+msgid "Unsupported game rule value"
+msgstr "Значение правила не поддерживается"
+
+msgid "level.dat changed; discard or reopen the settings before retrying"
+msgstr "level.dat изменился. Сбросьте изменения или откройте настройки заново."
 
 msgid "Heap allocated to the server process"
 msgstr "Память, выделяемая процессу сервера"
@@ -1449,8 +1803,8 @@ msgstr "Загрузка…"
 msgid "Local file"
 msgstr "Локальный файл"
 
-msgid "MC Server Manager logo"
-msgstr "Логотип MC Server Manager"
+msgid "BrassMC logo"
+msgstr "Логотип BrassMC"
 
 msgid "MC version"
 msgstr "Версия MC"
@@ -1641,8 +1995,8 @@ msgstr "Игроки онлайн опрашиваются из {code} авто�
 msgid "Op"
 msgstr "Выдать OP"
 
-msgid "Open MC Server Manager when you log in, then start the servers marked for auto-start."
-msgstr "Открывать приложение при входе в систему, затем поднимать серверы с автозапуском."
+msgid "Open BrassMC when you log in, then start the servers marked for auto-start."
+msgstr "Открывать BrassMC при входе в систему, затем поднимать серверы с автозапуском."
 
 msgid "Open as text"
 msgstr "Открыть как текст"
@@ -1865,6 +2219,36 @@ msgstr "Консоль сервера"
 
 msgid "Server Icon & MOTD"
 msgstr "Иконка сервера и MOTD"
+
+msgid "MOTD color"
+msgstr "Цвет MOTD"
+
+msgid "PNG · saved immediately"
+msgstr "PNG · сохраняется сразу"
+
+msgid "Common properties · synchronized with raw text"
+msgstr "Основные параметры · синхронизация с исходным текстом"
+
+msgid "Fix raw syntax to unlock quick settings"
+msgstr "Исправьте синтаксис справа, чтобы разблокировать быстрые настройки"
+
+msgid "Complete document · scroll inside to read more"
+msgstr "Весь документ · прокрутка внутри редактора"
+
+msgid "Disk lists only. When stopped, only selected IP bans can be removed; other actions require a running server."
+msgstr "Списки с диска. После остановки можно снять выбранную IP-блокировку; остальные действия требуют запущенного сервера."
+
+msgid "Vanilla cannot pardon IPv6 through its command parser. Stop the server, then confirm Unban here. The exact stored address is removed; it takes effect on next start."
+msgstr "Парсер команд Vanilla не поддерживает снятие IPv6-блокировки. Остановите сервер и подтвердите разблокировку здесь. Удаляется точный сохранённый адрес; изменение действует после следующего запуска."
+
+msgid "Remove the stored IP ban for {0} while stopped? Takes effect on next start; the server will not be started automatically."
+msgstr "Снять сохранённую блокировку IP {0} на остановленном сервере? Действует после следующего запуска; автоматического запуска не будет."
+
+msgid "Stop the server, then use Unban on the selected IP entry. Vanilla's command parser cannot pardon IPv6."
+msgstr "Остановите сервер, затем разблокируйте выбранную IP-запись. Парсер команд Vanilla не поддерживает снятие IPv6-блокировки."
+
+msgid "Stop the server before removing a stored IP ban"
+msgstr "Остановите сервер перед снятием сохранённой IP-блокировки"
 
 msgid "Server Logs"
 msgstr "Логи сервера"
@@ -2613,6 +2997,57 @@ msgstr "Найденные версии Java"
 msgid "Discovering Java…"
 msgstr "Поиск Java…"
 
+msgid "Server setup"
+msgstr "Параметры сервера"
+
+msgid "Backends"
+msgstr "Бэкенд-серверы"
+
+msgid "On Save, closing the window can keep the app running if the tray is available."
+msgstr "После сохранения закрытие окна может оставить приложение в трее, если системный трей доступен."
+
+msgid "Version catalog (optional)"
+msgstr "Каталог версий (необязательно)"
+
+msgid "Loader catalog (optional)"
+msgstr "Каталог загрузчиков (необязательно)"
+
+msgid "No catalog entries"
+msgstr "Нет записей каталога"
+
+msgid "Loading the catalog… Manual version entry stays available."
+msgstr "Загружаем каталог… Версию по-прежнему можно ввести вручную."
+
+msgid "Enter versions manually, or load the catalog. Nothing is downloaded until you ask."
+msgstr "Введите версии вручную или загрузите каталог. Загрузка — только по вашему запросу."
+
+msgid "First catalog entry is latest/recommended. You can still enter an exact version."
+msgstr "Первая запись каталога — последняя или рекомендуемая. Точную версию можно ввести вручную."
+
+msgid "Loading loaders… Manual loader entry stays available."
+msgstr "Загружаем список… Версию загрузчика по-прежнему можно ввести вручную."
+
+msgid "Choose a loader for the selected game version, or enter it manually."
+msgstr "Выберите загрузчик для указанной версии игры или введите его версию вручную."
+
+msgid "Java and memory"
+msgstr "Java и память"
+
+msgid "No Java detected"
+msgstr "Java не найдена"
+
+msgid "Manual Java selection. A matching local installation is required."
+msgstr "Java выбрана вручную. Нужна соответствующая локальная установка."
+
+msgid "Java is recommended from the core and version. You can override it (8–99)."
+msgstr "Java рекомендована по ядру и версии игры. Можно указать другую (8–99)."
+
+msgid "Memory is in MB. Maximum must be at least the minimum."
+msgstr "Память указана в МБ. Максимум должен быть не меньше минимума."
+
+msgid "Review before creating"
+msgstr "Проверьте перед созданием"
+
 msgid "No Java detected. Enter a major manually; installers require a matching local Java."
 msgstr "Java не найдена. Укажите версию вручную; установщикам нужна соответствующая локальная Java."
 
@@ -2870,3 +3305,681 @@ msgstr "Остановка серверов…"
 
 msgid "The window will close after cleanup. Installers may take up to 15 minutes."
 msgstr "Окно закроется после очистки. Установка может занять до 15 минут."
+
+msgid "Double-click or press Enter to open"
+msgstr "Двойной щелчок или Enter — открыть"
+
+msgid "Sort by"
+msgstr "Сортировать по"
+
+msgid "{0} items"
+msgstr "Элементов: {0}"
+
+msgid "Edit: {0}"
+msgstr "Редактирование: {0}"
+
+msgid "Undo"
+msgstr "Отменить"
+
+msgid "Redo"
+msgstr "Повторить"
+
+msgid "Redo (Ctrl+Shift+Z / Ctrl+Y)"
+msgstr "Повторить (Ctrl+Shift+Z / Ctrl+Y)"
+
+msgid "Analyzing…"
+msgstr "Анализ…"
+
+msgid "{0} changed lines"
+msgstr "Изменено строк: {0}"
+
+msgid "Added: {0} · Deleted: {1}"
+msgstr "Добавлено: {0} · Удалено: {1}"
+
+msgid "Line {0}"
+msgstr "Строка {0}"
+
+msgid "Deleted"
+msgstr "Удалено"
+
+msgid "Line analysis unavailable"
+msgstr "Анализ строк недоступен"
+
+msgid "Uptime"
+msgstr "Время работы"
+
+msgid "Players: {0}"
+msgstr "Игроки: {0}"
+
+msgid "Paused"
+msgstr "Пауза"
+
+msgid "Custom Java"
+msgstr "Свой путь Java"
+
+msgid "Next start (draft)"
+msgstr "Следующий запуск (черновик)"
+
+msgid "{0} displayed lines"
+msgstr "Показано строк: {0}"
+
+msgid "Console text projection unavailable"
+msgstr "Отображение текста консоли недоступно"
+
+msgid "Select all in this page"
+msgstr "Выделить всю страницу"
+
+msgid "Selection is local to this page; use Copy entire console buffer for all records"
+msgstr "Выделение в пределах страницы; весь журнал — кнопкой копирования буфера"
+
+msgid "Copy entire console buffer"
+msgstr "Копировать весь буфер консоли"
+
+msgid "Copy entire console buffer (unfiltered; frozen when paused)"
+msgstr "Весь буфер без фильтра; при паузе — зафиксированный журнал"
+
+msgid "Follow scrolls to new records. Output focus protects selection; command or search resumes live updates."
+msgstr "Следовать — прокручивать к новым записям. Фокус в журнале защищает выделение; команда или поиск возобновляют обновление."
+
+msgid "Copy entire console buffer (unfiltered; selection snapshot)"
+msgstr "Весь буфер без фильтра; снимок защищённого выделения"
+
+msgid "Copy entire console buffer (unfiltered; latest records)"
+msgstr "Весь буфер без фильтра; последние записи"
+
+msgid "Follow scrolls to new records. Selection remains in its page; new records keep arriving."
+msgstr "Слежение прокручивает к новым записям. Выделение остаётся в своей странице; новые записи продолжают поступать."
+
+msgid "Copy loaded logs (last 600 source lines)"
+msgstr "Копировать загруженные логи (последние 600 исходных строк)"
+
+msgid "Selection is local to this page; the toolbar copies all loaded records"
+msgstr "Выделение ограничено этой страницей; кнопка на панели копирует все загруженные записи"
+
+msgid "Icon drop unavailable"
+msgstr "Перетаскивание недоступно"
+
+msgid "Choose a core, version and resources."
+msgstr "Выберите ядро, версию и ресурсы."
+
+msgid "My Survival Server"
+msgstr "Мой сервер выживания"
+
+msgid "Choose or enter a version"
+msgstr "Выберите или введите версию"
+
+msgid "Editing here changes the selected version. Hiding this input keeps it. The core must provide a build."
+msgstr "Ввод меняет выбранную версию и сохраняется при скрытии поля. Для неё должна существовать сборка ядра."
+
+msgid "Load the optional catalog with ↻, or type a version. No catalog request until you ask."
+msgstr "Загрузите каталог кнопкой ↻ или введите версию. Запрос — только по вашему действию."
+
+msgid "Velocity is a proxy, not a game server. Enter a Velocity release."
+msgstr "Velocity — прокси, а не игровой сервер. Укажите выпуск Velocity."
+
+msgid "The latest available build for this game version is used."
+msgstr "Будет использована последняя доступная сборка для этой версии игры."
+
+msgid "Downloads a prebuilt Spigot/CraftBukkit JAR from GetBukkit, not a local BuildTools build. Availability depends on the version."
+msgstr "Готовый JAR Spigot/CraftBukkit загружается с GetBukkit, а не собирается локально через BuildTools. Доступность зависит от версии."
+
+msgid "The official Minecraft server, without a plugin or mod loader."
+msgstr "Официальный сервер Minecraft без загрузчика модов или плагинов."
+
+msgid "Choose a loader build compatible with the selected Minecraft version."
+msgstr "Выберите сборку загрузчика, совместимую с выбранной версией Minecraft."
+
+msgid "Enter an exact loader version"
+msgstr "Введите точную версию загрузчика"
+
+msgid "Hide manual Java input"
+msgstr "Скрыть ручной ввод Java"
+
+msgid "Other Java major (8–99)"
+msgstr "Другая версия Java (8–99)"
+
+msgid "Refresh the catalog with ↻, or enter a custom version."
+msgstr "Обновите каталог кнопкой ↻ или введите свою версию."
+
+msgid "Version catalog unavailable. Retry or use a custom filter."
+msgstr "Каталог версий недоступен. Повторите загрузку или задайте свой фильтр."
+
+msgid "All versions"
+msgstr "Все версии"
+
+msgid "Downloads"
+msgstr "Загрузки"
+
+msgid "Custom version filter"
+msgstr "Свой фильтр версии"
+
+msgid "Search by name"
+msgstr "Поиск по названию"
+
+msgid "Provider"
+msgstr "Источник"
+
+msgid "Results"
+msgstr "Результаты"
+
+msgid "Screenshots"
+msgstr "Скриншоты"
+
+msgid "Show screenshots for {0}"
+msgstr "Показать скриншоты {0}"
+
+msgid "Hide screenshots for {0}"
+msgstr "Скрыть скриншоты {0}"
+
+msgid "Dismiss error"
+msgstr "Закрыть сообщение об ошибке"
+
+msgid "Enter a name to search plugins"
+msgstr "Введите название для поиска плагинов"
+
+msgid "Enter a name to search mods"
+msgstr "Введите название для поиска модов"
+
+msgid "Refreshing installed plugins"
+msgstr "Обновление установленных плагинов"
+
+msgid "Loading installed plugins…"
+msgstr "Загрузка установленных плагинов…"
+
+msgid "Refreshing installed mods"
+msgstr "Обновление установленных модов"
+
+msgid "Loading installed mods…"
+msgstr "Загрузка установленных модов…"
+
+msgid "Manage {0}"
+msgstr "Управление миром {0}"
+
+msgid "Datapacks · {0}"
+msgstr "Датапаки · {0}"
+
+msgid "Search datapacks"
+msgstr "Поиск датапаков"
+
+msgid "Datapack changes take effect after /reload or restart."
+msgstr "Изменения датапаков вступят в силу после /reload или перезапуска."
+
+msgid "No installed datapacks"
+msgstr "Нет установленных датапаков"
+
+msgid "Folder"
+msgstr "Папка"
+
+msgid "World settings · {0}"
+msgstr "Настройки мира · {0}"
+
+msgid "Game rules"
+msgstr "Правила игры"
+
+msgid "Difficulty and game rules can only be applied while running."
+msgstr "Сложность и правила игры можно применить только на запущенном сервере."
+
+msgid "Automatic backups"
+msgstr "Автоматические бэкапы"
+
+msgid "Retry"
+msgstr "Повторить"
+
+msgid "All worlds"
+msgstr "Все миры"
+
+msgid "Selected worlds"
+msgstr "Выбранные миры"
+
+msgid "Missing world: {0}"
+msgstr "Мир не найден: {0}"
+
+msgid "0 interval turns off automatic backups. The server must already be stopped."
+msgstr "Интервал 0 отключает автоматические бэкапы. Сервер должен быть уже остановлен."
+
+msgid "Retention uses the age of all backup ZIPs on this server, even when automatic backups are off. 0 keeps them forever."
+msgstr "Срок хранения считается по дате изменения всех ZIP-бэкапов сервера, даже при выключенных автобэкапах. 0 — хранить бессрочно."
+
+msgid "No backups yet"
+msgstr "Бэкапов пока нет"
+
+msgid "Datapack search · {0}"
+msgstr "Поиск датапаков · {0}"
+
+msgid "No matching datapacks"
+msgstr "Подходящих датапаков нет"
+
+msgid "Enter a name to search for datapacks."
+msgstr "Введите название для поиска датапаков."
+
+msgid "Search has not completed"
+msgstr "Поиск не завершён"
+
+msgid "Not compatible with the server’s Minecraft version"
+msgstr "Не поддерживает версию Minecraft на сервере"
+
+msgid "CurseForge direct download is unavailable. Use Install ZIP with a compatible file."
+msgstr "Прямая загрузка с CurseForge недоступна. Установите совместимый ZIP-файл вручную."
+
+msgid "CurseForge did not expose the Minecraft Data Packs class"
+msgstr "CurseForge не предоставил категорию датапаков Minecraft"
+
+msgid "Datapack project is no longer available"
+msgstr "Проект датапака больше недоступен"
+
+msgid "Catalog datapack size does not match"
+msgstr "Размер датапака не совпадает с данными каталога"
+
+msgid "Catalog datapack digest does not match"
+msgstr "Контрольная сумма датапака не совпадает с данными каталога"
+
+msgid "Datapack digest is unsupported. Use Install ZIP with a compatible file."
+msgstr "Алгоритм контрольной суммы не поддерживается. Установите совместимый ZIP-файл вручную."
+
+msgid "Server Minecraft version changed; reopen Worlds"
+msgstr "Версия Minecraft изменилась. Откройте «Миры» заново."
+
+msgid "Invalid automatic backup scope"
+msgstr "Недопустимая область автоматического бэкапа"
+
+msgid "Choose at least one world for automatic backup"
+msgstr "Выберите хотя бы один мир для автоматического бэкапа"
+
+msgid "Backup schedule saved"
+msgstr "Расписание бэкапов сохранено"
+
+msgid "Backup created"
+msgstr "Бэкап создан"
+
+msgid "Backup renamed"
+msgstr "Бэкап переименован"
+
+msgid "Backup deleted"
+msgstr "Бэкап удалён"
+
+msgid "World deleted"
+msgstr "Мир удалён"
+
+msgid "Datapack installed"
+msgstr "Датапак установлен"
+
+msgid "Datapack updated"
+msgstr "Датапак изменён"
+
+msgid "No compatible datapack ZIP in this version"
+msgstr "В этой версии нет совместимого ZIP датапака"
+
+msgid "Datapack deleted"
+msgstr "Датапак удалён"
+
+msgid "World command sent"
+msgstr "Команда отправлена серверу"
+
+msgid "World operation failed"
+msgstr "Не удалось выполнить операцию"
+
+msgid "Select a Minecraft version to install from CurseForge"
+msgstr "Для установки с CurseForge выберите версию Minecraft"
+
+msgid "World backup"
+msgstr "Копия миров"
+
+msgid "Full server backup"
+msgstr "Полная копия сервера"
+
+msgid "Create backup"
+msgstr "Создать копию"
+
+msgid "Automatic deletion"
+msgstr "Автоудаление"
+
+msgid "Includes worlds, configuration, runtime and logs."
+msgstr "Включает миры, настройки, файлы запуска и журналы."
+
+msgid "Velocity settings"
+msgstr "Настройки Velocity"
+
+msgid "Server configuration"
+msgstr "Конфигурация сервера"
+
+msgid "Import server"
+msgstr "Импортировать сервер"
+
+msgid "Back to New Server"
+msgstr "Назад к созданию сервера"
+
+msgid "Server icons"
+msgstr "Значки серверов"
+
+msgid "Require 64×64 server icons"
+msgstr "Требовать значки серверов 64×64"
+
+msgid "Required for CurseForge."
+msgstr "Нужен для CurseForge."
+
+msgid "Path to a PNG"
+msgstr "Путь к PNG"
+
+msgid "Requires a 64×64 PNG"
+msgstr "Требуется PNG 64×64"
+
+msgid "Minecraft: use 64×64 PNG"
+msgstr "Minecraft: используйте PNG 64×64"
+
+msgid "Server icon directory changed; reopen the configuration tab"
+msgstr "Папка сервера изменилась. Откройте вкладку конфигурации заново."
+
+msgid "Incomplete PNG or trailing data after IEND"
+msgstr "PNG неполный или содержит лишние данные после IEND."
+
+msgid "Invalid PNG IHDR"
+msgstr "Некорректный заголовок PNG."
+
+msgid "Invalid PNG chunk name"
+msgstr "Некорректное имя блока PNG."
+
+msgid "Invalid PNG chunk order or duplicate chunk"
+msgstr "Нарушен порядок блоков PNG или найден повторяющийся блок."
+
+msgid "Invalid PNG chunk data"
+msgstr "Некорректные данные блока PNG."
+
+msgid "Unsupported critical PNG chunk"
+msgstr "Неподдерживаемый обязательный блок PNG."
+
+msgid "Animated PNG server icons are not supported"
+msgstr "Анимированные PNG-иконки серверов не поддерживаются."
+
+msgid "Configuration requires regular files without hard links"
+msgstr "Для конфигурации нужны обычные файлы без жёстких ссылок."
+
+msgid "PNG chunk checksum does not match"
+msgstr "Контрольная сумма блока PNG не совпадает."
+
+msgid "Stop the server before creating or restoring a backup."
+msgstr "Остановите сервер перед созданием или восстановлением копии."
+
+msgid "Full server backups require Linux and a filesystem with atomic directory exchange."
+msgstr "Для полных копий нужны Linux и файловая система с атомарным обменом каталогов."
+
+msgid "0 disables either rule. Retention excludes recovery copies and keeps the newest usable copy."
+msgstr "0 отключает соответствующее правило. Автоудаление сохраняет копии перед восстановлением и новейшую пригодную копию."
+
+msgid "0 disables either rule. Retention still applies when the interval is off."
+msgstr "0 отключает соответствующее правило. Автоудаление действует даже при отключённом интервале."
+
+msgid "Restore full server?"
+msgstr "Восстановить весь сервер?"
+
+msgid "Permanently delete backup?"
+msgstr "Удалить копию безвозвратно?"
+
+msgid "Change automatic deletion?"
+msgstr "Изменить автоудаление?"
+
+msgid "Replaces all server files and discards unsaved dashboard changes. A recovery copy is saved first. After restore, reopen the server from the list."
+msgstr "Все файлы сервера будут заменены, несохранённые изменения будут сброшены. Сначала будет создана копия текущих данных. После восстановления откройте сервер из списка."
+
+msgid "Only the named backup will be permanently deleted. Server files are unchanged."
+msgstr "Безвозвратно удалится только указанная копия. Файлы сервера не изменятся."
+
+msgid "Permanently deletes this world, its separated dimensions and its matching timestamped world backups."
+msgstr "Безвозвратно удаляются этот мир, его отдельные измерения и соответствующие копии мира с меткой времени."
+
+msgid "Manual and automatic server copies older than {0} days become eligible on a later stopped-server pass. Recovery copies and the newest usable copy are kept. Saving does not delete anything."
+msgstr "Ручные и автоматические копии сервера старше {0} дн. могут быть удалены при следующей проверке остановленного сервера. Копии перед восстановлением и новейшая пригодная копия сохраняются. Само сохранение ничего не удаляет."
+
+msgid "All world ZIPs older than {0} days, manual or automatic, become eligible on a later stopped-server pass, even if only one remains. Saving does not delete anything."
+msgstr "Ручные и автоматические ZIP-копии миров старше {0} дн. могут быть удалены при следующей проверке остановленного сервера, даже если копия одна. Само сохранение ничего не удаляет."
+
+msgid "Manual copy"
+msgstr "Ручная копия"
+
+msgid "Automatic copy"
+msgstr "Автокопия"
+
+msgid "Recovery copy"
+msgstr "Копия перед восстановлением"
+
+msgid "Full server restored"
+msgstr "Сервер полностью восстановлен"
+
+msgid "Backup or server folder changed; refresh and try again"
+msgstr "Копия или каталог сервера изменились. Обновите список и повторите попытку."
+
+msgid "Backup contains an unsafe file or path"
+msgstr "Копия содержит небезопасный файл или путь"
+
+msgid "Full server backup exceeds size or inventory limits"
+msgstr "Превышены ограничения на размер или число файлов полной копии"
+
+msgid "Invalid or damaged full server backup"
+msgstr "Полная копия сервера неверна или повреждена"
+
+msgid "Atomic restore is unavailable on this filesystem; the server was not changed"
+msgstr "Файловая система не поддерживает атомарное восстановление. Сервер не изменён."
+
+msgid "Could not read or write full server backup data"
+msgstr "Не удалось прочитать или записать данные полной копии"
+
+msgid "Could not read full server backup data"
+msgstr "Не удалось прочитать данные полной копии"
+
+msgid "Invalid full server backup target"
+msgstr "Недопустимый сервер для полной копии"
+
+msgid "Full server backup storage must be private"
+msgstr "Каталог полных копий должен быть доступен только владельцу"
+
+msgid "Full server backup storage is not a managed folder"
+msgstr "Существующий каталог не принадлежит хранилищу полных копий"
+
+msgid "Invalid full server backup schedule"
+msgstr "Недопустимое расписание полных копий"
+
+msgid "Backup schedule changed; refresh and try again"
+msgstr "Расписание копий изменилось. Обновите данные и повторите попытку."
+
+msgid "Full server backups must be restored from Backups → Server"
+msgstr "Полные копии восстанавливаются через «Резервные копии → Сервер»"
+
+msgid "Some world backups were created, but not all selected worlds were backed up"
+msgstr "Созданы копии только части выбранных миров"
+
+msgid "Full server backup history is full; delete a backup before creating another"
+msgstr "Хранилище полных копий заполнено. Удалите одну из копий, прежде чем создавать новую."
+
+msgid "Restore completed with a warning"
+msgstr "Восстановление завершилось с предупреждением"
+
+msgid "Restore applied, but the filesystem did not confirm durable replacement. The previous tree was kept."
+msgstr "Данные восстановлены, но файловая система не подтвердила запись изменений на диск. Прежний каталог сохранён."
+
+msgid "Restore applied, but cleanup of the previous tree failed. Remaining files may be incomplete."
+msgstr "Данные восстановлены, но не удалось удалить прежний каталог. В нём могла остаться только часть файлов."
+
+msgid "Recovery backup: {0}"
+msgstr "Копия перед восстановлением: {0}"
+
+msgid "Previous tree: {0}"
+msgstr "Прежний каталог: {0}"
+
+msgid "Fonts"
+msgstr "Шрифты"
+
+msgid "Change core type"
+msgstr "Сменить тип ядра"
+
+msgid "Checking server metadata…"
+msgstr "Проверка метаданных сервера…"
+
+msgid "Linux: Paper ↔ Purpur, same Minecraft version only. Other cores, loaders and proxy transitions are not supported here."
+msgstr "Linux: только Paper ↔ Purpur с той же версией Minecraft. Другие ядра, загрузчики и переходы на прокси здесь не поддерживаются."
+
+msgid "Confirmed source: {0} · Minecraft {1}"
+msgstr "Подтверждённый источник: {0} · Minecraft {1}"
+
+msgid "Target core: {0}"
+msgstr "Новое ядро: {0}"
+
+msgid "Minecraft stays unchanged; no loader is used. Use Change version separately for current-core version updates."
+msgstr "Версия Minecraft не меняется, загрузчик не нужен. Для обновления версии текущего ядра используйте «Сменить версию»."
+
+msgid "Worlds, configs, mods, plugins and EULA are not changed. Compatibility is NOT guaranteed. No automatic world backup is made; restoring the runtime cannot undo world changes after a server start."
+msgstr "Миры, конфиги, моды, плагины и EULA не меняются. Совместимость НЕ гарантируется. Автобэкапа миров нет: возврат runtime не отменит изменения миров после запуска сервера."
+
+msgid "Do not edit server files with other programs during this operation. App operations are reserved, but a small external-writer race remains between the final check and publication."
+msgstr "Не меняйте файлы сервера другими программами во время операции. Операции приложения заблокированы резервацией, но между последней проверкой и публикацией остаётся небольшое окно внешней гонки."
+
+msgid "I accept compatibility risk; I will make my own backup."
+msgstr "Принимаю риск несовместимости, сделаю свой бэкап."
+
+msgid "External editors and file-changing programs are stopped."
+msgstr "Сторонние редакторы и программы изменения файлов остановлены."
+
+msgid "Restore the retained previous runtime. User files will not be restored or rolled back."
+msgstr "Вернуть сохранённый прежний runtime. Пользовательские файлы не восстанавливаются и не откатываются."
+
+msgid "Preparing an isolated runtime… Cancellation is only guaranteed before publication."
+msgstr "Подготовка отдельного runtime… Отмена гарантируется только до публикации."
+
+msgid "Not applied: {0}"
+msgstr "Не применено: {0}"
+
+msgid "Publication outcome, durability or target identity is uncertain. Check the retained history and metadata before starting."
+msgstr "Исход публикации, надёжность записи или идентичность каталога не подтверждены. Проверьте историю и метаданные до запуска."
+
+msgid "Core type changed. The previous runtime and metadata are retained for recovery. The server was not started."
+msgstr "Тип ядра изменён. Прежний runtime и метаданные сохранены для восстановления. Сервер не запускался."
+
+msgid "Retained runtime history: {0}"
+msgstr "Сохранённая история runtime: {0}"
+
+msgid "Restore previous runtime"
+msgstr "Вернуть прежний runtime"
+
+msgid "Confirm core change"
+msgstr "Подтвердить смену"
+
+msgid "Cancel preparation"
+msgstr "Отменить подготовку"
+
+msgid "Publication has begun; cancellation cannot undo it."
+msgstr "Публикация уже началась; отмена не может её откатить."
+
+msgid "Interface font"
+msgstr "Шрифт интерфейса"
+
+msgid "Console, logs and editor font"
+msgstr "Шрифт консоли, логов и редактора"
+
+msgid "System default"
+msgstr "Системный"
+
+msgid "Save and restart BrassMC to apply font changes. Only the previews below change now."
+msgstr "Сохраните настройки и перезапустите BrassMC для смены шрифтов. Пока меняются только образцы ниже."
+
+msgid "Bundled fixed-width fonts keep the 20 px code row. The interface setting is independent."
+msgstr "Встроенные моноширинные шрифты сохраняют строку кода высотой 20 px. Шрифт интерфейса настраивается отдельно."
+
+msgid "Unavailable saved interface font: using the system default until you choose another."
+msgstr "Сохранённый шрифт интерфейса недоступен: используется системный, пока вы не выберете другой."
+
+msgid "Unavailable saved code font: using DejaVu Sans Mono until you choose another."
+msgstr "Сохранённый шрифт кода недоступен: используется DejaVu Sans Mono, пока вы не выберете другой."
+
+msgid "Font credits and licenses"
+msgstr "Авторы и лицензии шрифтов"
+
+msgid "English: BrassMC 0123456789\nРусский: Съешь ещё этих булок. Ёжик"
+msgstr "English: BrassMC 0123456789\nРусский: Съешь ещё этих булок. Ёжик"
+
+msgid "No settings match your search."
+msgstr "По вашему запросу настройки не найдены."
+
+msgid "Edit display name"
+msgstr "Изменить отображаемое имя"
+
+msgid "Server display name"
+msgstr "Отображаемое имя сервера"
+
+msgid "Only the display name changes. The server ID, directory and world files stay unchanged."
+msgstr "Меняется только отображаемое имя. ID сервера, каталог и файлы миров остаются прежними."
+
+msgid "Display name must contain 1–120 characters without control characters"
+msgstr "Имя должно содержать 1–120 символов без управляющих знаков"
+
+msgid "Display name changed; close this dialog and try again"
+msgstr "Имя изменилось. Закройте диалог и попробуйте снова"
+
+msgid "Server metadata changed; retry"
+msgstr "Метаданные сервера изменились. Повторите попытку"
+
+msgid "Invalid server metadata"
+msgstr "Некорректные метаданные сервера"
+
+msgid "Invalid server display name"
+msgstr "Некорректное отображаемое имя сервера"
+
+msgid "Display name editing requires a verified directory handle on this platform"
+msgstr "Для изменения имени на этой платформе нужен проверенный дескриптор каталога"
+
+msgid "Server identity changed"
+msgstr "Идентичность сервера изменилась"
+
+msgid "Select a world"
+msgstr "Выберите мир"
+
+msgid "Search installed files"
+msgstr "Поиск установленных файлов"
+
+msgid "Clear installed search"
+msgstr "Очистить поиск установленных файлов"
+
+msgid "Select visible files"
+msgstr "Выбрать видимые файлы"
+
+msgid "No installed files match your search."
+msgstr "Установленные файлы по запросу не найдены."
+
+msgid "Open in browser"
+msgstr "Открыть в браузере"
+
+msgid "Could not open project in browser"
+msgstr "Не удалось открыть проект в браузере"
+
+msgid "Projects per page"
+msgstr "Проектов на странице"
+
+msgid "Choose 10, 20, 40 or 50 projects per page"
+msgstr "Выберите 10, 20, 40 или 50 проектов на странице"
+
+msgid "Page {0} of {1}"
+msgstr "Страница {0} из {1}"
+
+msgid "Provider result limit reached. Refine your search for more projects."
+msgstr "Достигнут лимит провайдера. Уточните запрос, чтобы найти другие проекты."
+
+msgid "Previous screenshot"
+msgstr "Предыдущий снимок"
+
+msgid "Next screenshot"
+msgstr "Следующий снимок"
+
+msgid "{0} of {1} files"
+msgstr "Файлов: {0} из {1}"
+
+msgid "Invalid Modrinth pagination"
+msgstr "Некорректная разбивка результатов Modrinth на страницы"
+
+msgid "Invalid Modrinth page"
+msgstr "Некорректная страница Modrinth"
+
+msgid "Invalid CurseForge pagination"
+msgstr "Некорректная разбивка результатов CurseForge на страницы"
+
+msgid "Invalid CurseForge page length"
+msgstr "Некорректное число результатов CurseForge"
+
+msgid "CurseForge page exceeds catalog boundary"
+msgstr "Страница выходит за пределы каталога CurseForge"

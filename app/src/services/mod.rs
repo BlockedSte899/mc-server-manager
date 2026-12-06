@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod console;
 pub mod desktop;
 pub mod events;
+pub mod fonts;
 pub mod importer;
 pub mod lifecycle;
 pub mod logs;

@@ -11,11 +11,16 @@ export global ConfigModel {
     in-out property <[QuickProperty]> quick;
     in-out property <string> motd;
     in-out property <bool> motd-editable;
+    in-out property <bool> quick-valid: true;
     in-out property <string> preview;
     in-out property <image> icon;
     in-out property <bool> has-icon;
     in-out property <bool> raw-mode;
     in-out property <bool> discard-open;
+    in-out property <bool> icon-choosing;
+    in-out property <string> icon-status;
+    in-out property <bool> icon-path-open;
+    in-out property <string> icon-path;
     callback open(string);
     callback close();
     callback raw-edited(string);
@@ -24,6 +29,8 @@ export global ConfigModel {
     callback save();
     callback reload();
     callback pick-icon();
+    callback cancel-icon();
+    callback import-icon-path();
     callback confirm-discard();
     callback cancel-discard();
     callback request-navigation(string,string) -> bool;

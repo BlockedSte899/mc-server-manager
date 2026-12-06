@@ -22,6 +22,25 @@ export global PlayersModel {
     in-out property <string> command;
     in-out property <bool> can-send;
     in-out property <int> cache-count;
+    // Strings remain the complete disk snapshot; these are bounded UI pages.
+    in-out property <string> active-page: "online";
+    in-out property <[OnlinePlayer]> page-rows;
+    in-out property <int> page-index;
+    in-out property <int> page-count: 1;
+    in-out property <int> entry-count;
+    in-out property <string> ip-target;
+    in-out property <bool> picker-open;
+    in-out property <string> picker-query;
+    in-out property <[OnlinePlayer]> picker-rows;
+    in-out property <int> picker-index;
+    in-out property <int> picker-pages: 1;
+    in-out property <int> picker-count;
+    callback select-page(string);
+    callback navigate(int);
+    callback toggle-picker();
+    callback search-players(string);
+    callback navigate-picker(int);
+    callback choose-player(string);
     callback open(string);
     callback close();
     callback refresh();

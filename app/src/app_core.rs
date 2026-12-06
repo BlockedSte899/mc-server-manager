@@ -24,9 +24,18 @@ pub struct CoreState {
     /// Directory identity epoch, including A→B→A changes. UI completions can
     /// validate without holding an async settings guard across any UI call.
     pub directory_epoch: Arc<AtomicU64>,
-    /// Reject a card scan queued before a new-server publication. Independent
-    /// from root identity: creating a server must not invalidate consoles.
+    /// Reject scans/gear replies queued before inventory or display-name
+    /// publication. Independent from root identity; consoles stay valid.
     pub servers_revision: AtomicU64,
+    /// Installed with the displayed rows; this lock only protects memory, no IO.
+    pub(crate) card_origins:
+        std::sync::Mutex<HashMap<String, Arc<crate::services::server::runtime::ExactDirectory>>>,
+    #[cfg(test)]
+    pub(crate) refresh_delivery: TestDelivery,
+    #[cfg(test)]
+    pub(crate) gear_delivery: TestDelivery,
+    #[cfg(test)]
+    pub(crate) provision_delivery: TestDelivery,
     pub system: Arc<tokio::sync::Mutex<sysinfo::System>>,
     pub players: crate::services::server::process::PlayersCache,
     pub icons: tokio::sync::Mutex<HashMap<String, String>>,
@@ -49,6 +58,12 @@ pub struct CoreState {
 }
 
 impl CoreState {
+    pub(crate) fn strict_server_icons(&self) -> bool {
+        self.committed
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .require_64px_server_icons
+    }
     /// Builds the state with freshly loaded `settings`.
     pub fn new(settings: crate::services::settings::Settings) -> Self {
         Self::with_notifications(settings, Default::default())
@@ -77,6 +92,13 @@ impl CoreState {
             settings: tokio::sync::Mutex::new(settings),
             directory_epoch,
             servers_revision: AtomicU64::new(0),
+            card_origins: Default::default(),
+            #[cfg(test)]
+            refresh_delivery: Default::default(),
+            #[cfg(test)]
+            gear_delivery: Default::default(),
+            #[cfg(test)]
+            provision_delivery: Default::default(),
             system: Arc::new(tokio::sync::Mutex::new(sysinfo::System::new_all())),
             players: Default::default(),
             icons: Default::default(),
@@ -97,6 +119,44 @@ impl CoreState {
         self.jobs.cancel_all();
         self.shutdown_signal.send_replace(true);
         first
+    }
+}
+
+/// Per-core deterministic barriers at the real production delivery boundaries.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestDelivery(
+    std::sync::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+    AtomicU64,
+);
+#[cfg(test)]
+impl TestDelivery {
+    pub(crate) fn completed(&self) -> u64 {
+        self.1.load(Ordering::Acquire)
+    }
+    pub(crate) fn arm(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (arrived, observed) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        assert!(self.0.lock().unwrap().replace((arrived, wait)).is_none());
+        (observed, release)
+    }
+    pub(crate) async fn wait(&self) {
+        let gate = self.0.lock().unwrap().take();
+        if let Some((arrived, wait)) = gate {
+            let _ = arrived.send(());
+            let _ = wait.await;
+        }
+        self.1.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -303,21 +363,30 @@ pub async fn auto_backup_tick(state: Arc<CoreState>, sink: SharedSink) -> Result
     state.process.check_admission()?;
     let _ = sink;
     use crate::services::server::{manager, runtime, worlds};
-    let settings = state.settings.lock().await.clone();
+    let (settings, epoch) = {
+        let current = state.settings.lock().await;
+        (
+            current.clone(),
+            state.directory_epoch.load(Ordering::Acquire),
+        )
+    };
     let metas = tokio::task::spawn_blocking({
         let settings = settings.clone();
         move || manager::list_servers(&settings)
     })
     .await
     .map_err(|e| e.to_string())?;
+    let mut first_error = None;
     for meta in metas {
-        if meta.is_proxy || (meta.auto_backup_days == 0 && meta.auto_backup_keep == 0) {
+        if meta.is_proxy() || (meta.auto_backup_days == 0 && meta.auto_backup_keep == 0) {
             continue;
         }
         // Settings lock through admission prevents redirection while reserving.
         let current = state.settings.lock().await;
-        if current.servers_dir() != settings.servers_dir() {
-            continue;
+        if current.servers_dir() != settings.servers_dir()
+            || state.directory_epoch.load(Ordering::Acquire) != epoch
+        {
+            break;
         }
         let reservation = match runtime::reserve(&state.process, &current, &meta.id, true).await {
             Ok(r) => r,
@@ -330,8 +399,14 @@ pub async fn auto_backup_tick(state: Arc<CoreState>, sink: SharedSink) -> Result
             settings: state.committed.clone(),
             dispatcher: state.notifications.clone(),
         };
-        let created = tokio::task::spawn_blocking(move || {
+        let core = state.clone();
+        let result = tokio::task::spawn_blocking(move || {
             let _reservation = reservation;
+            if core.directory_epoch.load(Ordering::Acquire) != epoch
+                || core.quitting.load(Ordering::Acquire)
+            {
+                return Ok(());
+            }
             if std::fs::symlink_metadata(&folder)
                 .map_err(|e| e.to_string())?
                 .file_type()
@@ -339,50 +414,108 @@ pub async fn auto_backup_tick(state: Arc<CoreState>, sink: SharedSink) -> Result
             {
                 return Err("Symlink server directory".to_string());
             }
+            crate::services::server::files::resolve(&folder, "server.json")?;
             let fresh = manager::load_meta(&folder).ok_or("Cannot read server metadata")?;
-            if fresh.id != id || fresh.is_proxy {
+            if fresh.id != id || fresh.is_proxy() {
                 return Err("Invalid auto-backup target".into());
             }
-            let interval = worlds::day_seconds(fresh.auto_backup_days)?;
-            worlds::day_seconds(fresh.auto_backup_keep)?;
-            let mut created = Vec::new();
-            if interval > 0 {
-                let due = worlds::newest_backup(&folder).is_none_or(|(_, mt)| {
-                    std::time::SystemTime::now()
-                        .duration_since(mt)
-                        .is_ok_and(|age| age.as_secs() >= interval)
-                });
-                if due {
-                    let level = worlds::configured_level(&folder)?;
-                    let names = worlds::list_checked(&folder, Some(&level))?;
-                    // Separated Bukkit dimensions are included by their parent.
-                    for w in &names {
-                        if names.iter().any(|other| {
-                            w.name == format!("{}_nether", other.name)
-                                || w.name == format!("{}_the_end", other.name)
-                        }) {
-                            continue;
-                        }
-                        created.push(worlds::backup_notified(
-                            &folder,
-                            &w.name,
-                            &notification_policy,
-                        )?);
-                    }
-                }
-            }
-            worlds::delete_old_backups(&folder, fresh.auto_backup_keep)?;
-            Ok::<_, String>(created)
+            worlds::run_auto_policy(
+                &folder,
+                fresh.auto_backup_days,
+                fresh.auto_backup_keep,
+                std::time::SystemTime::now(),
+                |root, world| worlds::backup_notified(root, world, &notification_policy),
+            )
         })
         .await
-        .map_err(|e| e.to_string())??;
-        let _ = created;
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        if let Err(e) = result {
+            first_error.get_or_insert(e);
+        }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
-/// Auto-backup loop: hourly sweep. `tokio::time::interval` ticks immediately,
-/// so an overdue backup is created shortly after startup (original behavior).
+/// Separate stopped-server policy pass. World intervals/retention are not
+/// consulted and errors from one track do not suppress the other.
+#[cfg(target_os = "linux")]
+async fn full_backup_tick(state: Arc<CoreState>, now: std::time::SystemTime) -> Result<(), String> {
+    use crate::services::server::{backups, manager, runtime};
+    state.process.check_admission()?;
+    let (settings, epoch) = {
+        let current = state.settings.lock().await;
+        (
+            current.clone(),
+            state.directory_epoch.load(Ordering::Acquire),
+        )
+    };
+    let targets = tokio::task::spawn_blocking({
+        let settings = settings.clone();
+        move || {
+            manager::list_servers(&settings)
+                .into_iter()
+                .filter(|m| !m.is_proxy())
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+        }
+    })
+    .await
+    .map_err(|_| "Could not read full server backup data")?;
+    let mut first = None;
+    for id in targets {
+        let current = state.settings.lock().await;
+        if current.servers_dir() != settings.servers_dir()
+            || state.directory_epoch.load(Ordering::Acquire) != epoch
+            || state.quitting.load(Ordering::Acquire)
+        {
+            break;
+        }
+        let Ok(lease) = runtime::reserve(&state.process, &current, &id, true).await else {
+            continue;
+        };
+        drop(current);
+        let core = state.clone();
+        let parent = settings.servers_dir();
+        let result = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            let target = backups::Target::open(&parent, &id)?;
+            backups::maintain(
+                &target,
+                now,
+                || {
+                    if core.directory_epoch.load(Ordering::Acquire) != epoch
+                        || core.quitting.load(Ordering::Acquire)
+                    {
+                        return Err("Operation cancelled".into());
+                    }
+                    Ok(())
+                },
+                || {
+                    crate::services::notify::Policy {
+                        settings: core.committed.clone(),
+                        dispatcher: core.notifications.clone(),
+                    }
+                    .submit(
+                        &parent,
+                        &target.name,
+                        crate::services::notify::Event::Backup,
+                    );
+                },
+            )
+        })
+        .await
+        .map_err(|_| "Could not read or write full server backup data".to_string())
+        .and_then(|r| r);
+        if let Err(e) = result {
+            first.get_or_insert(e);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+/// Hourly sweep. `interval` ticks immediately, preserving the first sweep at
+/// manager startup (distinct from starting or stopping a game server).
 pub async fn run_auto_backups(state: Arc<CoreState>, sink: SharedSink) {
     let mut shutdown = state.shutdown_signal.subscribe();
     let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
@@ -396,6 +529,12 @@ pub async fn run_auto_backups(state: Arc<CoreState>, sink: SharedSink) {
         }
         if let Err(e) = auto_backup_tick(state.clone(), sink.clone()).await {
             eprintln!("[autobackup] {e}");
+        }
+        #[cfg(target_os = "linux")]
+        if !state.quitting.load(Ordering::Acquire) {
+            if let Err(e) = full_backup_tick(state.clone(), std::time::SystemTime::now()).await {
+                eprintln!("[full-backup] {e}");
+            }
         }
     }
 }
@@ -588,5 +727,46 @@ mod tests {
         let state = test_state();
         auto_backup_tick(state.clone(), sink()).await.unwrap();
         assert!(state.process.running.try_lock().unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn full_backup_tick_skips_busy_and_quitting_and_keeps_world_plan_independent() {
+        use crate::services::server::{backups, runtime};
+        let root = tempfile::tempdir().unwrap();
+        let settings = crate::services::settings::Settings {
+            servers_dir: root.path().to_string_lossy().into(),
+            notify_desktop: false,
+            ..Default::default()
+        };
+        let dir = settings.server_folder("alpha");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("server.json"), br#"{"id":"alpha","name":"Alpha","core":"vanilla","java":21,"mc_version":"1.20.4","jar":"server.jar","min_ram":512,"max_ram":1024,"created_at":"fixture","is_proxy":false}"#).unwrap();
+        let target = backups::Target::open(root.path(), "alpha").unwrap();
+        backups::save_policy(
+            &target,
+            backups::Policy::default(),
+            backups::Policy { days: 1, keep: 0 },
+            || Ok(()),
+        )
+        .unwrap();
+        let now = std::time::SystemTime::now();
+        let state = Arc::new(CoreState::new(settings.clone()));
+        let lease = runtime::reserve(&state.process, &settings, "alpha", false)
+            .await
+            .unwrap();
+        full_backup_tick(state.clone(), now).await.unwrap();
+        assert!(backups::load(&target).unwrap().1.is_empty());
+        drop(lease);
+        auto_backup_tick(state.clone(), sink()).await.unwrap();
+        assert!(backups::load(&target).unwrap().1.is_empty());
+        full_backup_tick(state.clone(), now).await.unwrap();
+        assert_eq!(backups::load(&target).unwrap().1.len(), 1);
+        assert!(!dir.join("backups").exists());
+        state.begin_quit();
+        assert!(full_backup_tick(state, now + Duration::from_secs(86_401))
+            .await
+            .is_err());
+        assert_eq!(backups::load(&target).unwrap().1.len(), 1);
     }
 }

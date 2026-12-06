@@ -22,3 +22,19 @@ the pinned inventory for translation regression tests (SHA256
 
 The marked guard block is extracted verbatim for the isolated, silent Windows
 NSIS regression harness. Its tests do not prove maintenance-page rendering.
+
+BrassMC rebrand: display product_name changes, but legacy uninstall/manufacturer
+registry keys remain pinned to MC Server Manager. Exact legacy/current names
+are accepted by the same validated guard and MSI cross-detection. Main binary,
+publisher and app identifier remain unchanged, preserving cargo-packager0.11.8's
+binary-derived WiX UpgradeCode and identifier-derived component GUIDs.
+The installed icon.ico resource is used by NSIS DisplayIcon and new shortcuts;
+it does not rely on an icon resource embedded into the Rust executable.
+
+Review fixes: nsis.installerIcon is separately configured/root-resolved. The
+Windows main launcher retains its old name solely for hardcoded WiX UpgradeCode;
+canonical brassmc.exe is included and used by both compatibility launchers.
+Collected release filenames are brassmc. Exact prior ZincMC DisplayName is also
+accepted by the same guarded resolver. Legacy .lnk files are retained without a reliable target/
+reparse verifier; no filename-only cleanup is safe. No local PE resource compiler
+was found, so RT_ICON/RT_GROUP_ICON/RT_VERSION integration is BLOCKED, not claimed.

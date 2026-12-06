@@ -1,4 +1,4 @@
-export struct FileItem { name: string, relative-path: string, is-dir: bool, size-text: string, modified: string, selected: bool }
+export struct FileItem { name: string, relative-path: string, is-dir: bool, size-text: string, modified: string, modified-text: string, modified-text-ru: string, selected: bool, thumbnail: image, has-thumbnail: bool }
 export struct Breadcrumb { name: string, path: string }
 export global FilesModel {
     in-out property <string> server-id;
@@ -27,6 +27,7 @@ export global FilesModel {
     callback new-file(); callback new-folder(); callback rename(); callback delete();
     callback confirm(); callback cancel(); callback copy(); callback cut(); callback paste();
     callback clear-clipboard(); callback upload(); callback zip(); callback unzip(); callback open-folder();
+    callback thumbnail-range(int,int); // visible/overscan indices, capped96 by Rust
 }
 export global EditorModel {
     in-out property <bool> open;
@@ -41,6 +42,19 @@ export global EditorModel {
     in-out property <string> saved-content;
     in-out property <string> error;
     in-out property <int> line-count;
+    in-out property <int> changed-count;
+    in-out property <int> added-count;
+    in-out property <int> deleted-count;
+    in-out property <int> analysis-revision;
+    in-out property <bool> analysis-pending;
+    in-out property <bool> analysis-available;
+    in-out property <bool> diff-approximate;
+    callback analyze();
+    pure callback line-kind(int,int) -> string;
+    changed content => { self.analyze(); }
+    changed saved-content => { self.analyze(); }
+    changed open => { self.analyze(); }
+    changed ready => { self.analyze(); }
     // Deferred navigation, not a second navigation implementation.
     in-out property <string> pending-kind;
     in-out property <string> pending-target;

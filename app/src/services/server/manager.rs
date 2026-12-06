@@ -10,6 +10,8 @@ use crate::services::settings::Settings;
 use crate::services::utils::paths::now_iso;
 
 pub const META_FILE: &str = "server.json";
+pub(crate) const BACKUP_STORE: &str = ".mcsm-server-backups";
+pub(crate) const BACKUP_STORE_MARKER: &str = "mcsm-store-v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerMeta {
@@ -124,23 +126,54 @@ pub fn save_meta(dir: &Path, meta: &ServerMeta) -> Result<(), String> {
 }
 
 pub fn list_servers(settings: &Settings) -> Vec<ServerMeta> {
+    inventory(settings)
+        .into_iter()
+        .map(|entry| entry.meta)
+        .collect()
+}
+
+/// Displayed rows retain their physical origin. A mismatched directory claiming
+/// a sibling's ID disqualifies BOTH entries, not just the malformed one.
+pub(crate) struct InventoryEntry {
+    pub meta: ServerMeta,
+    pub directory: std::sync::Arc<super::runtime::ExactDirectory>,
+}
+pub(crate) fn inventory(settings: &Settings) -> Vec<InventoryEntry> {
     let dir = settings.servers_dir();
     let mut out = Vec::new();
+    let mut counts = std::collections::HashMap::<String, usize>::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             // Hidden staging is not a published server, including the short
             // metadata-last interval just before no-clobber publication.
-            if entry.file_name().to_string_lossy().starts_with(".new-job-") {
+            if (entry.file_name() == BACKUP_STORE
+                && entry.path().join(BACKUP_STORE_MARKER).is_file())
+                || entry.file_name().to_string_lossy().starts_with(".new-job-")
+            {
                 continue;
             }
-            if entry.path().is_dir() {
-                if let Some(meta) = load_meta(&entry.path()) {
-                    out.push(meta);
-                }
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Ok(directory) = super::runtime::ExactDirectory::open(settings, &id) else {
+                continue;
+            };
+            if let Ok(Some(meta)) = directory.delete_meta() {
+                *counts.entry(meta.id.clone()).or_default() += 1;
+                out.push((id, meta, directory));
             }
         }
     }
-    out.sort_by_key(|a| a.name.to_lowercase());
+    let mut out = out
+        .into_iter()
+        .filter_map(|(id, meta, directory)| {
+            (meta.id == id && counts.get(&meta.id) == Some(&1)).then_some(InventoryEntry {
+                meta,
+                directory: std::sync::Arc::new(directory),
+            })
+        })
+        .collect::<Vec<_>>();
+    out.sort_by_key(|a| a.meta.name.to_lowercase());
     out
 }
 
@@ -159,47 +192,103 @@ pub async fn delete_server(
     settings: &Settings,
     id: &str,
 ) -> Result<(), String> {
+    super::runtime::valid_id(id).map_err(|_| {
+        format!("refusing to delete '{id}': folder is outside the servers directory")
+    })?;
+    let missing = || {
+        std::fs::symlink_metadata(settings.server_folder(id))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    if missing() {
+        // Keep the standalone missing-ID path idempotent. Don't retire an
+        // existing same-ID session (including a replacement in progress).
+        let configuration = pm.configuration.lock().await;
+        pm.check_admission()?;
+        super::runtime::check_directory(&configuration, settings)?;
+        if pm.busy(id) || pm.running.lock().await.contains_key(id) || !missing() {
+            return Err("Server configuration is being changed; retry when finished".into());
+        }
+        pm.forget_console(id);
+        return Ok(());
+    }
+    let target = delete_target(settings, id)?;
+    let lease = super::runtime::reserve(pm, settings, id, false).await?;
+    delete_server_owned(sink, pm, settings, id, lease, target).await
+}
+
+fn delete_target(settings: &Settings, id: &str) -> Result<super::runtime::ExactDirectory, String> {
+    let refusal = |why: &str| format!("refusing to delete '{id}': {why}");
+    let directory = super::runtime::ExactDirectory::open(settings, id).map_err(|e| refusal(&e))?;
+    check_delete_target(&directory, settings, id)?;
+    Ok(directory)
+}
+
+fn check_delete_target(
+    directory: &super::runtime::ExactDirectory,
+    settings: &Settings,
+    id: &str,
+) -> Result<(), String> {
+    directory.recheck(settings, id)?;
+    let metadata = directory
+        .delete_meta()
+        .map_err(|why| format!("refusing to delete '{id}': {why}"))?;
+    if metadata.is_none_or(|m| m.id != id) {
+        return Err(format!(
+            "refusing to delete '{id}': folder contains no matching {META_FILE}"
+        ));
+    }
+    directory.recheck(settings, id)
+}
+
+/// Header confirmation owns a root/epoch ticket. A per-target reservation (not
+/// a held configuration mutex) prevents root switches and same-ID replacement
+/// through graceful Stop and the existing reserved filesystem removal.
+pub(crate) async fn delete_server_guarded(
+    sink: &dyn EventSink,
+    pm: &ProcessManager,
+    settings: &Settings,
+    id: &str,
+    epoch: &std::sync::atomic::AtomicU64,
+    expected: u64,
+) -> Result<(), String> {
+    let target = delete_target(settings, id)?;
+    let lease = super::runtime::reserve(pm, settings, id, false).await?;
+    if epoch.load(std::sync::atomic::Ordering::Acquire) != expected {
+        return Err("Server directory changed; retry".into());
+    }
+    delete_server_owned(sink, pm, settings, id, lease, target).await
+}
+async fn delete_server_owned(
+    sink: &dyn EventSink,
+    pm: &ProcessManager,
+    settings: &Settings,
+    id: &str,
+    lease: super::runtime::Reservation,
+    target: super::runtime::ExactDirectory,
+) -> Result<(), String> {
+    if lease.directory() != &target {
+        return Err("Server directory changed; retry".into());
+    }
+    check_delete_target(&target, settings, id)?;
     // Best effort: a missing/already-stopped process is not a delete error.
     let _ = crate::services::server::process::stop(sink, pm, id).await;
-    let folder = settings.server_folder(id);
-    if folder.is_dir() {
-        // `id` comes from server.json (the UI row) and need not match the
-        // real folder name (a moved folder, hand-edited metadata). Never
-        // remove anything outside the configured servers dir, and only a
-        // folder that really is a server (has server.json in it).
-        let servers_dir = settings
-            .servers_dir()
-            .canonicalize()
-            .map_err(|e| format!("servers dir unavailable: {e}"))?;
-        let canonical = folder
-            .canonicalize()
-            .map_err(|e| format!("cannot resolve server folder: {e}"))?;
-        if !canonical.starts_with(&servers_dir) {
-            return Err(format!(
-                "refusing to delete '{id}': folder is outside the servers directory"
-            ));
-        }
-        if !meta_path(&canonical).is_file() {
-            return Err(format!(
-                "refusing to delete '{id}': folder contains no {META_FILE}"
-            ));
-        }
-        // Serialize destructive removal against start/save/version changes.
-        // Recheck stopped: another start may have raced the initial stop.
-        let operation = super::runtime::reserve(pm, settings, id, true).await?;
-        // Recursive directory removal can be slow (worlds + mods); keep it
-        // off the async executor.
-        tokio::task::spawn_blocking(move || {
-            // Blocking work continues after the async caller is cancelled.
-            let _operation = operation;
-            std::fs::remove_dir_all(&canonical)
-        })
-        .await
-        .map_err(|e| format!("delete task failed: {e}"))?
-        .map_err(|e| e.to_string())?;
+    if pm.running.lock().await.contains_key(id) {
+        return Err("Stop the server before this operation".into());
     }
-    pm.forget_console(id);
-    Ok(())
+    let pm = pm.clone();
+    let settings = settings.clone();
+    let id = id.to_string();
+    // Recursive removal can be slow; move both the original directory
+    // identity and the reservation into the non-cancellable worker.
+    tokio::task::spawn_blocking(move || {
+        let _operation = lease;
+        check_delete_target(&target, &settings, &id)?;
+        target.remove(&settings, &id)?;
+        pm.forget_console(&id);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("delete task failed: {e}"))?
 }
 
 /// Raw bytes of the server's `<folder>/server-icon.png`, if it exists and is
@@ -580,7 +669,11 @@ async fn change_version_resolved_with_cancel(
         return Err(error);
     }
     // Metadata points at the new runtime before touching the old artifact.
-    if !old_jar.is_empty() && old_jar != updated.jar && safe_relative(&old_jar).is_ok() {
+    if !old_jar.is_empty()
+        && old_jar != updated.jar
+        && !old_jar.starts_with(".zinc-core-")
+        && safe_relative(&old_jar).is_ok()
+    {
         let old_path = dir.join(&old_jar);
         if old_path.is_file()
             && !old_path.is_symlink()
@@ -713,6 +806,32 @@ mod tests {
 
     const FORGE_ARGS: &str = "# Forge 1.20.1: libraries/comment.jar stays a comment\n-p libraries/cpw/mods/bootstraplauncher.jar:libraries/cpw/mods/securejarhandler.jar\n--add-modules ALL-MODULE-PATH\n-DlibraryDirectory=libraries\n-DlegacyClassPath=\"libraries/net/minecraft/server.jar:libraries/with spaces/dependency.jar\"\ncpw.mods.bootstraplauncher.BootstrapLauncher\n--launchTarget forgeserver\n";
 
+    #[tokio::test]
+    async fn spigot_bukkit_resolution_is_prebuilt_getbukkit_not_a_local_installer() {
+        // Pure resolution branches only: never download, install, spawn Java,
+        // access a server directory or assume that an upstream build exists.
+        let client = api::client();
+        for mc in ["1.21.1", "1.20.4"] {
+            for (core, filename) in [("spigot", "spigot"), ("bukkit", "craftbukkit")] {
+                let resolved = resolve_core(&client, core, mc, &None).await.unwrap();
+                match resolved {
+                    Resolution::Direct { url, filename: jar } => {
+                        assert_eq!(
+                            url,
+                            format!(
+                                "https://download.getbukkit.org/{filename}/{filename}-{mc}.jar"
+                            )
+                        );
+                        assert_eq!(jar, format!("{filename}-{mc}.jar"));
+                    }
+                    Resolution::Installer { .. } => {
+                        panic!("{core} must not claim a local BuildTools installer")
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn forge_argfile_scopes_directory_modulepath_classpath_and_keeps_quoting() {
         let args = scope_forge_argfile(FORGE_ARGS, ".runtime-test");
@@ -783,6 +902,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guarded_delete_rejects_stale_epoch_without_touching_files_or_leaking_reservation() {
+        let (settings, dir) = test_settings("guarded-delete");
+        save_test_meta(&settings);
+        let pm = ProcessManager::default();
+        let sink = StderrSink::new();
+        let epoch = std::sync::atomic::AtomicU64::new(2);
+        assert!(
+            delete_server_guarded(&sink, &pm, &settings, "srv", &epoch, 1)
+                .await
+                .is_err()
+        );
+        assert!(settings.server_folder("srv").join("server.json").is_file());
+        assert!(!pm.has_operations());
+        delete_server_guarded(&sink, &pm, &settings, "srv", &epoch, 2)
+            .await
+            .unwrap();
+        assert!(!settings.server_folder("srv").exists());
+        assert!(!pm.has_operations());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn delete_server_removes_folder_and_is_idempotent() {
         let (settings, dir) = test_settings("delete");
         save_test_meta(&settings);
@@ -799,6 +940,112 @@ mod tests {
         delete_server(&sink, &pm, &settings, "srv").await.unwrap();
         assert!(!folder.is_dir());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_and_reservation_reject_sibling_alias_and_mismatched_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            servers_dir: root.path().to_string_lossy().into(),
+            ..Settings::default()
+        };
+        save_test_meta(&settings);
+        let server = settings.server_folder("srv");
+        let alias = settings.server_folder("alias");
+        std::os::unix::fs::symlink(&server, &alias).unwrap();
+        let pm = ProcessManager::default();
+        assert!(
+            crate::services::server::runtime::reserve(&pm, &settings, "alias", false)
+                .await
+                .is_err()
+        );
+        assert!(delete_server(&StderrSink, &pm, &settings, "alias")
+            .await
+            .is_err());
+        assert!(delete_server_guarded(
+            &StderrSink,
+            &pm,
+            &settings,
+            "alias",
+            &std::sync::atomic::AtomicU64::new(0),
+            0
+        )
+        .await
+        .is_err());
+        std::fs::remove_file(&alias).unwrap();
+        std::fs::create_dir(&alias).unwrap();
+        std::fs::copy(meta_path(&server), meta_path(&alias)).unwrap();
+        assert!(delete_server(&StderrSink, &pm, &settings, "alias")
+            .await
+            .unwrap_err()
+            .contains("no matching"));
+        assert!(server.is_dir() && alias.is_dir() && !pm.has_operations());
+        delete_server(&StderrSink, &pm, &settings, "srv")
+            .await
+            .unwrap();
+        assert!(!server.exists() && alias.is_dir());
+    }
+
+    #[test]
+    fn delete_worker_rechecks_the_admitted_directory_after_await() {
+        for alias in [false, cfg!(unix)] {
+            let root = tempfile::tempdir().unwrap();
+            let settings = Settings {
+                servers_dir: root.path().to_string_lossy().into(),
+                ..Settings::default()
+            };
+            save_test_meta(&settings);
+            let server = settings.server_folder("srv");
+            let retired = settings.server_folder("former");
+            let other = settings.server_folder("other");
+            std::fs::create_dir(&other).unwrap();
+            std::fs::copy(meta_path(&server), meta_path(&other)).unwrap();
+            let runner = tokio::runtime::Builder::new_current_thread()
+                .max_blocking_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            runner.block_on(async {
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+                let (release_tx, release_rx) = std::sync::mpsc::channel();
+                let block = tokio::task::spawn_blocking(move || {
+                    ready_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                });
+                ready_rx.await.unwrap();
+                let pm = ProcessManager::default();
+                let delete = tokio::spawn({
+                    let pm = pm.clone();
+                    let settings = settings.clone();
+                    async move { delete_server(&StderrSink, &pm, &settings, "srv").await }
+                });
+                // On this current-thread runtime the job has run through
+                // Stop to the occupied blocking queue before it yields.
+                while !pm.busy("srv") {
+                    assert!(!delete.is_finished());
+                    tokio::task::yield_now().await;
+                }
+                std::fs::rename(&server, &retired).unwrap();
+                match alias {
+                    #[cfg(unix)]
+                    true => std::os::unix::fs::symlink(&other, &server).unwrap(),
+                    _ => {
+                        std::fs::create_dir(&server).unwrap();
+                        std::fs::copy(meta_path(&retired), meta_path(&server)).unwrap();
+                    }
+                }
+                release_tx.send(()).unwrap();
+                block.await.unwrap();
+                assert!(delete.await.unwrap().unwrap_err().contains("changed"));
+                assert!(
+                    meta_path(&server).is_file()
+                        && meta_path(&retired).is_file()
+                        && meta_path(&other).is_file()
+                );
+                assert!(!pm.has_operations());
+            });
+        }
     }
 
     #[test]

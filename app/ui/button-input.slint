@@ -1,0 +1,7 @@
+// Pointer activation retires OLD custom-button keyboard admission, without
+// globally blurring native editors or intercepting their keys. Logical anchors
+// may remain for natural Tab order; actual Tab explicitly rearms the owner.
+export global ButtonInput {
+    in-out property <int> pointer-serial;
+    public function pointer-activated() { self.pointer-serial += 1; }
+}

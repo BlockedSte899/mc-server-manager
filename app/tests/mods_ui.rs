@@ -32,7 +32,6 @@ fn bounded(app: &AppWindow, id: &str, w: f32, h: f32) -> ElementHandle {
 fn no_overlap(a: &ElementHandle, b: &ElementHandle) {
     assert!(a.absolute_position().x + a.size().width <= b.absolute_position().x + 0.1);
 }
-slint::slint! {export component LabelMetrics inherits Window {in property <string> value;out property <float> text-width: sample.preferred-width / 1px;sample:=Text{text:root.value;font-size:13px;}}}
 #[test]
 fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
     i_slint_backend_testing::init_integration_test_with_system_time();
@@ -47,6 +46,8 @@ fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
     m.set_server_id("alpha".into());
     m.set_folder("mods".into());
     m.set_mc_version("1.21.1".into());
+    assert_eq!(m.get_active_page(), "installed");
+    m.set_active_page("search".into());
     assert_eq!(app.get_mods_folder(), "mods");
     assert_eq!(
         element(&app, "AppWindow::probe-mods-server")
@@ -55,13 +56,13 @@ fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
         Some("alpha")
     );
     assert_eq!(
-        element(&app, "ModsTab::modrinth").accessible_enabled(),
-        Some(false)
+        element(&app, "ModsTab::provider").accessible_enabled(),
+        Some(true)
     );
     m.set_query("fixture".into());
     m.set_can_search(true);
     assert_eq!(
-        element(&app, "ModsTab::modrinth").accessible_enabled(),
+        element(&app, "ModsTab::provider").accessible_enabled(),
         Some(true)
     );
     m.set_busy(true);
@@ -80,70 +81,56 @@ fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
     );
     m.set_installed(ModelRc::new(VecModel::from(vec![InstalledMod {
         name: name.clone().into(),
+        display_name: name.strip_suffix(".jar.disabled").unwrap().into(),
         initial: "О".into(),
         size_text: "256 MiB".into(),
         modified: "2026-11-02T00:00:00Z".into(),
         ..Default::default()
     }])));
-    let metrics = LabelMetrics::new().unwrap();
     for language in ["ru", "en"] {
         slint::select_bundled_translation(language).unwrap();
         for (w, h) in [(940., 620.), (1280., 820.)] {
             app.window().set_size(slint::LogicalSize::new(w, h));
+            m.set_active_page("search".into());
             for id in [
                 "ServerScreen::mods-tab",
                 "ModsTab::mc",
                 "ModsTab::query",
-                "ModsTab::modrinth",
-                "ModsTab::curseforge",
+                "ModsTab::provider",
                 "ModsTab::clear",
                 "ModsTab::local",
             ] {
                 bounded(&app, id, w, h);
             }
+            m.set_active_page("installed".into());
             let toggle = bounded(&app, "InstalledModRow::toggle", w, h);
             let update = bounded(&app, "InstalledModRow::update", w, h);
             let delete = bounded(&app, "InstalledModRow::delete", w, h);
             no_overlap(&toggle, &update);
             no_overlap(&update, &delete);
-            for (button, text) in [
-                (
-                    &toggle,
-                    if language == "ru" {
-                        "Включить"
-                    } else {
-                        "Enable"
-                    },
-                ),
-                (
-                    &update,
-                    if language == "ru" {
-                        "Обновить"
-                    } else {
-                        "Update"
-                    },
-                ),
-                (
-                    &delete,
-                    if language == "ru" {
-                        "Удалить"
-                    } else {
-                        "Delete"
-                    },
-                ),
-            ] {
+            assert_eq!(toggle.accessible_checked(), Some(false));
+            let switch = toggle
+                .query_descendants()
+                .match_id("ConfigSwitch::track")
+                .find_first()
+                .unwrap();
+            assert_eq!(switch.size().width, 38.);
+            for button in [&toggle, &update, &delete] {
                 assert!(button.accessible_label().unwrap().contains(&name));
-                assert_eq!(button.accessible_description().as_deref(), Some(text));
-                let text_element = button
+            }
+            for button in [&update, &delete] {
+                let icon = button
                     .query_descendants()
-                    .match_id("ActionButton::button-text")
+                    .match_id("FileAction::glyph")
                     .find_first()
                     .unwrap();
-                metrics.set_value(text.into());
-                assert!(
-                    metrics.get_text_width() <= text_element.size().width + 0.1,
-                    "{language} {text}"
-                );
+                assert_eq!(icon.size().width, 14.);
+                let caption = button
+                    .query_descendants()
+                    .match_id("FileAction::caption")
+                    .find_first()
+                    .unwrap();
+                assert_eq!(caption.size().width, 0.);
             }
             m.set_delete_confirm(true);
             m.set_target(name.clone().into());
@@ -154,6 +141,7 @@ fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
         }
     }
     slint::select_bundled_translation("en").unwrap();
+    m.set_active_page("search".into());
     m.set_remote_results(ModelRc::new(VecModel::from(vec![ModProject {
         source: "curseforge".into(),
         project_id: "same".into(),

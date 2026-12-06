@@ -628,7 +628,7 @@ fn modrinth_compatible_newest_file_no_fallback() {
     assert_eq!(
         facets,
         vec![
-            vec!["project_type:datapack"],
+            vec!["all_project_types:datapack"],
             vec!["loaders:datapack"],
             vec!["versions:1.20.4"]
         ]

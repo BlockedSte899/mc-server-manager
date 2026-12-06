@@ -19,9 +19,15 @@ rpmfile="$PWD/${rpms[0]}"
 for payload in "$stage/deb" "$stage/appimage/squashfs-root" "$stage/rpm"; do
   cmp LICENSE "$payload/usr/share/licenses/mc-server-manager/LICENSE"
   cmp README.md "$payload/usr/share/doc/mc-server-manager/README.md"
-  grep -qx 'Icon=mc-server-manager' "$payload/usr/share/applications/mc-server-manager.desktop"
-  grep -qx 'StartupWMClass=dev.mcsm.manager' "$payload/usr/share/applications/mc-server-manager.desktop"
-  cmp app/icons/128x128.png "$payload/usr/share/icons/hicolor/128x128/apps/mc-server-manager.png"
+  grep -qx 'Exec=brassmc' "$payload/usr/share/applications/brassmc.desktop"
+  grep -qx 'Icon=brassmc' "$payload/usr/share/applications/brassmc.desktop"
+  grep -qx 'StartupWMClass=dev.mcsm.manager' "$payload/usr/share/applications/brassmc.desktop"
+  grep -qx 'NoDisplay=true' "$payload/usr/share/applications/zincmc.desktop"
+  grep -qx 'NoDisplay=true' "$payload/usr/share/applications/mc-server-manager.desktop"
+  test -s "$payload/usr/bin/zincmc"
+  test -s "$payload/usr/bin/brassmc"
+  test -s "$payload/usr/bin/mc-server-manager"
+  cmp app/icons/128x128.png "$payload/usr/share/icons/hicolor/128x128/apps/brassmc.png"
 done
 test -f "$stage/appimage/squashfs-root/usr/share/X11/xkb/rules/evdev"
 for lib in libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libEGL.so.1 libGL.so.1 libGLdispatch.so.0 libGLX.so.0 libfontconfig.so.1 libfreetype.so.6 libdbus-1.so.3 libX11.so.6 libXcursor.so.1 libXi.so.6 libXrandr.so.2 libxcb.so.1; do

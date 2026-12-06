@@ -60,6 +60,10 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Session> {
 }
 
 pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDependencies) {
+    connect_session(app, core, deps);
+}
+
+fn connect_session(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDependencies) -> Shared {
     // Initial core is unlocked in run(); an asynchronous fallback also handles
     // callers attaching a window while another operation owns the lock.
     let initial = core.settings.try_lock().ok().map(|s| s.clone());
@@ -96,11 +100,15 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         let deps = deps.clone();
         move || {
             let Some(app) = weak.upgrade() else { return };
-            if crate::provision_view::busy(&app) {
+            if crate::provision_view::busy(&app)
+                || crate::display_name_view::navigation_blocked(&app)
+                || crate::backups_view::navigation_blocked(&app)
+                || core.quitting.load(std::sync::atomic::Ordering::Acquire)
+            {
                 return;
             }
             let m = app.global::<SettingsModel>();
-            if m.get_saving() {
+            if m.get_saving() || active(&app) {
                 return;
             }
             let generation = {
@@ -112,6 +120,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
                 s.generation
             };
             m.set_loading(true);
+            m.set_exit_open(false);
             m.set_error("".into());
             m.set_dirty(false);
             m.set_scanning(false);
@@ -120,7 +129,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
             m.set_query("".into());
             m.set_category("all".into());
             filter(&app);
-            app.global::<Nav>().set_current_screen("settings".into());
+            app.global::<Nav>().invoke_show_screen("settings".into());
             let core = core.clone();
             let deps = deps.clone();
             let weak = weak.clone();
@@ -164,24 +173,40 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         move || {
             let Some(app) = weak.upgrade() else { return };
             let m = app.global::<SettingsModel>();
-            if m.get_saving() {
+            if !active(&app)
+                || m.get_saving()
+                || m.get_exit_open()
+                || crate::backups_view::navigation_blocked(&app)
+            {
                 return;
             }
-            let settings = {
-                let mut s = lock(&shared);
-                s.generation += 1;
-                s.revision = 0;
-                s.ready = false;
-                s.committed.clone()
-            };
-            preview(&app, &settings);
-            populate(&app, &settings);
-            m.set_error("".into());
-            m.set_dirty(false);
-            m.set_loading(false);
-            m.set_scanning(false);
-            m.set_picking(false);
-            app.global::<Nav>().set_current_screen("servers".into());
+            if m.get_dirty() {
+                m.set_exit_open(true);
+                m.set_exit_request(m.get_exit_request().wrapping_add(1));
+            } else {
+                leave(&app, &shared);
+            }
+        }
+    });
+    app.global::<SettingsModel>().on_stay({
+        let weak = app.as_weak();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                if deciding(&app) {
+                    app.global::<SettingsModel>().set_exit_open(false);
+                }
+            }
+        }
+    });
+    app.global::<SettingsModel>().on_discard_and_leave({
+        let weak = app.as_weak();
+        let shared = shared.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                if deciding(&app) {
+                    leave(&app, &shared);
+                }
+            }
         }
     });
     app.global::<SettingsModel>().on_edited({
@@ -197,7 +222,9 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         let weak = app.as_weak();
         move || {
             if let Some(app) = weak.upgrade() {
-                filter(&app);
+                if active(&app) && !app.global::<SettingsModel>().get_exit_open() {
+                    filter(&app);
+                }
             }
         }
     });
@@ -206,7 +233,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         let shared = shared.clone();
         move |id| {
             if let Some(app) = weak.upgrade() {
-                if !lock(&shared).ready {
+                if !editable(&app, &shared) {
                     return;
                 }
                 app.global::<SettingsModel>().set_theme(id);
@@ -214,12 +241,31 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
             }
         }
     });
+    app.global::<SettingsModel>().on_select_font({
+        let weak = app.as_weak();
+        let shared = shared.clone();
+        move |kind, id| {
+            let Some(app) = weak.upgrade() else { return };
+            if !editable(&app, &shared) {
+                return;
+            }
+            let m = app.global::<SettingsModel>();
+            match kind.as_str() {
+                "ui" if crate::services::fonts::UI_IDS.contains(&id.as_str()) => m.set_ui_font(id),
+                "code" if crate::services::fonts::CODE_IDS.contains(&id.as_str()) => {
+                    m.set_code_font(id)
+                }
+                _ => return,
+            }
+            changed(&app, &shared);
+        }
+    });
     app.global::<SettingsModel>().on_select_language({
         let weak = app.as_weak();
         let shared = shared.clone();
         move |id| {
             if let Some(app) = weak.upgrade() {
-                if !lock(&shared).ready {
+                if !editable(&app, &shared) {
                     return;
                 }
                 app.global::<SettingsModel>().set_lang(id);
@@ -232,7 +278,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         let shared = shared.clone();
         move |enabled| {
             if let Some(app) = weak.upgrade() {
-                if lock(&shared).ready && app.global::<SettingsModel>().get_autostart_known() {
+                if editable(&app, &shared) && app.global::<SettingsModel>().get_autostart_known() {
                     app.global::<SettingsModel>().set_autostart(enabled);
                     changed(&app, &shared);
                 }
@@ -244,7 +290,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         let shared = shared.clone();
         move || {
             if let Some(app) = weak.upgrade() {
-                if !lock(&shared).ready {
+                if !editable(&app, &shared) {
                     return;
                 }
                 populate_custom(&app, &CustomTheme::default());
@@ -258,7 +304,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         move || {
             let Some(app) = weak.upgrade() else { return };
             let m = app.global::<SettingsModel>();
-            if !lock(&shared).ready {
+            if !editable(&app, &shared) {
                 return;
             }
             let major = m
@@ -300,7 +346,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         let shared = shared.clone();
         move |major| {
             if let Some(app) = weak.upgrade() {
-                if !lock(&shared).ready {
+                if !editable(&app, &shared) {
                     return;
                 }
                 let m = app.global::<SettingsModel>();
@@ -321,7 +367,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         move || {
             let Some(app) = weak.upgrade() else { return };
             let m = app.global::<SettingsModel>();
-            if !lock(&shared).ready || m.get_scanning() {
+            if !editable(&app, &shared) || m.get_scanning() {
                 return;
             }
             m.set_scanning(true);
@@ -332,7 +378,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
             tokio::spawn(async move {
                 let rows = discover().await;
                 let _ = weak.upgrade_in_event_loop(move |app| {
-                    if lock(&shared).generation != generation {
+                    if lock(&shared).generation != generation || !active(&app) {
                         return;
                     }
                     let m = app.global::<SettingsModel>();
@@ -358,7 +404,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
         move || {
             let Some(app) = weak.upgrade() else { return };
             let m = app.global::<SettingsModel>();
-            if !lock(&shared).ready || m.get_picking() {
+            if !editable(&app, &shared) || m.get_picking() {
                 return;
             }
             m.set_picking(true);
@@ -383,7 +429,7 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
                             return;
                         }
                     }
-                    if let Some(path) = path {
+                    if let Some(path) = path.filter(|_| editable(&app, &shared)) {
                         app.global::<SettingsModel>().set_servers_dir(path.into());
                         changed(&app, &shared);
                     }
@@ -391,15 +437,20 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
             });
         }
     });
-    app.global::<SettingsModel>().on_save({
+    let save = {
         let weak = app.as_weak();
         let shared = shared.clone();
         let core = core.clone();
         let deps = deps.clone();
-        move || {
+        move |and_leave: bool| {
             let Some(app) = weak.upgrade() else { return };
             let m = app.global::<SettingsModel>();
-            if !lock(&shared).ready || m.get_saving() || m.get_loading() {
+            if !active(&app)
+                || !lock(&shared).ready
+                || m.get_saving()
+                || m.get_loading()
+                || m.get_exit_open() != and_leave
+            {
                 return;
             }
             let (generation, revision, base, old_autostart) = {
@@ -410,6 +461,9 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
                 Ok(s) => s,
                 Err(error) => {
                     m.set_error(translate(&app, &error).into());
+                    if and_leave {
+                        m.set_exit_open(false);
+                    }
                     return;
                 }
             };
@@ -443,17 +497,34 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
                     m.set_saving(false);
                     match result {
                         Ok(settings) => {
-                            app.global::<crate::DesktopModel>()
-                                .invoke_preferences_changed();
+                            let icon_policy_changed = s.committed.require_64px_server_icons
+                                != settings.require_64px_server_icons;
                             s.committed = settings.clone();
                             if old_autostart.is_some() {
                                 s.autostart = Some(desired_autostart);
                             }
-                            if s.generation == generation && s.revision == revision {
+                            let same_session = s.generation == generation && active(&app);
+                            let same_draft = same_session && s.revision == revision;
+                            drop(s);
+                            m.set_committed_require_64px_server_icons(
+                                settings.require_64px_server_icons,
+                            );
+                            if icon_policy_changed {
+                                m.invoke_server_icon_policy_changed();
+                            }
+                            if and_leave && same_session && m.get_exit_open() {
+                                if same_draft {
+                                    leave(&app, &shared);
+                                } else {
+                                    m.set_exit_open(false);
+                                }
+                            } else if same_draft {
                                 populate(&app, &settings);
                                 preview(&app, &settings);
                                 m.set_dirty(false);
                             }
+                            app.global::<crate::DesktopModel>()
+                                .invoke_preferences_changed();
                             // A newer edit stays on screen and will be the next save.
                             app.global::<ToastsModel>().invoke_push(
                                 translate(&app, "Settings saved").into(),
@@ -470,32 +541,83 @@ pub(crate) fn connect(app: &AppWindow, core: Arc<CoreState>, deps: SettingsDepen
                                     localize_error(&app, "Could not save settings: {0}", &error)
                                         .into(),
                                 );
+                                if and_leave {
+                                    m.set_exit_open(false);
+                                }
                             }
                         }
                     }
                 });
             });
         }
+    };
+    app.global::<SettingsModel>().on_save_and_leave({
+        let save = save.clone();
+        move || save(true)
     });
+    app.global::<SettingsModel>().on_save(move || save(false));
     app.global::<SettingsModel>().on_open_curseforge({
         let weak = app.as_weak();
         let shared = shared.clone();
         move || {
-            if !lock(&shared).ready {
+            let Some(app) = weak.upgrade() else { return };
+            if !editable(&app, &shared) {
                 return;
             }
+            let generation = lock(&shared).generation;
+            let shared = shared.clone();
             let weak = weak.clone();
             tokio::task::spawn_blocking(move || {
                 if let Err(error) = crate::services::platform::open_curseforge() {
                     let _ = weak.upgrade_in_event_loop(move |app| {
-                        app.global::<SettingsModel>().set_error(
-                            localize_error(&app, "Could not open CurseForge: {0}", &error).into(),
-                        );
+                        if active(&app) && lock(&shared).generation == generation {
+                            app.global::<SettingsModel>().set_error(
+                                localize_error(&app, "Could not open CurseForge: {0}", &error)
+                                    .into(),
+                            );
+                        }
                     });
                 }
             });
         }
     });
+    shared
+}
+
+fn active(app: &AppWindow) -> bool {
+    app.global::<Nav>().get_current_screen() == "settings"
+}
+
+fn deciding(app: &AppWindow) -> bool {
+    let m = app.global::<SettingsModel>();
+    active(app)
+        && m.get_exit_open()
+        && !m.get_saving()
+        && !crate::backups_view::navigation_blocked(app)
+}
+
+fn editable(app: &AppWindow, shared: &Shared) -> bool {
+    active(app) && !app.global::<SettingsModel>().get_exit_open() && lock(shared).ready
+}
+
+fn leave(app: &AppWindow, shared: &Shared) {
+    let settings = {
+        let mut s = lock(shared);
+        s.generation += 1;
+        s.revision = 0;
+        s.ready = false;
+        s.committed.clone()
+    };
+    preview(app, &settings);
+    populate(app, &settings);
+    let m = app.global::<SettingsModel>();
+    m.set_error("".into());
+    m.set_dirty(false);
+    m.set_loading(false);
+    m.set_scanning(false);
+    m.set_picking(false);
+    app.global::<Nav>().invoke_show_screen("servers".into());
+    m.set_exit_open(false);
 }
 
 /// Commit only after successful persistence. Holding settings through the I/O
@@ -519,11 +641,11 @@ async fn save_draft(
 }
 
 fn changed(app: &AppWindow, shared: &Shared) {
+    if !editable(app, shared) {
+        return;
+    }
     let base = {
         let mut s = lock(shared);
-        if !s.ready {
-            return;
-        }
         s.revision += 1;
         s.committed.clone()
     };
@@ -548,12 +670,13 @@ fn filter(app: &AppWindow) {
         "general",
         "general language english russian язык общий русский английский",
     ));
-    m.set_show_servers(show("servers","servers directory folder defaults ram memory curseforge api console папка каталог сервер память ключ консоль"));
+    m.set_show_servers(show("servers","servers directory folder defaults ram memory curseforge api console require 64×64 server icons 64x64 png папка каталог сервер память ключ консоль требовать значки серверов 64×64 иконки"));
     m.set_show_java(show(
         "java",
         "java jvm major overrides executable джава версия путь",
     ));
-    m.set_show_interface(show("interface","interface ui scale theme tray palette autostart startup интерфейс тема масштаб трей палитра автозапуск"));
+    m.set_show_interface(show("interface","interface ui scale theme tray palette autostart startup page size projects интерфейс тема масштаб трей палитра автозапуск страница проектов размер"));
+    m.set_show_fonts(show("fonts","fonts typography interface ui console logs editor monospace шрифт шрифты интерфейс консоль логи редактор моноширинный"));
     m.set_show_notifications(show("notifications","notifications notify desktop start stop crash backup уведомления запуск остановка сбой резерв"));
 }
 fn populate(app: &AppWindow, s: &Settings) {
@@ -566,7 +689,13 @@ fn populate(app: &AppWindow, s: &Settings) {
     m.set_api_key(s.curseforge_api_key.clone().unwrap_or_default().into());
     m.set_lang(s.lang.clone().into());
     m.set_theme(s.theme.clone().into());
+    m.set_ui_font(s.ui_font.clone().into());
+    m.set_code_font(s.code_font.clone().into());
+    m.set_mods_page_size(s.mods_page_size.to_string().into());
+    m.set_font_licenses(crate::services::fonts::licenses().into());
     m.set_tray_enabled(s.tray_enabled);
+    m.set_require_64px_server_icons(s.require_64px_server_icons);
+    m.set_committed_require_64px_server_icons(s.require_64px_server_icons);
     m.set_notify_desktop(s.notify_desktop);
     m.set_notify_on_start(s.notify_on_start);
     m.set_notify_on_stop(s.notify_on_stop);
@@ -640,8 +769,15 @@ fn read_draft(app: &AppWindow, mut s: Settings) -> Result<Settings, String> {
     s.curseforge_api_key = Some(m.get_api_key().into());
     s.lang = m.get_lang().into();
     s.theme = m.get_theme().into();
+    s.ui_font = m.get_ui_font().into();
+    s.code_font = m.get_code_font().into();
+    s.mods_page_size = m
+        .get_mods_page_size()
+        .parse()
+        .map_err(|_| "Choose 10, 20, 40 or 50 projects per page")?;
     s.custom_theme = Some(read_custom(app));
     s.tray_enabled = m.get_tray_enabled();
+    s.require_64px_server_icons = m.get_require_64px_server_icons();
     s.notify_desktop = m.get_notify_desktop();
     s.notify_on_start = m.get_notify_on_start();
     s.notify_on_stop = m.get_notify_on_stop();
@@ -665,7 +801,7 @@ fn preview(app: &AppWindow, s: &Settings) {
     });
     let t = app.global::<Theme>();
     t.set_theme_id(
-        if theme::IDS.contains(&s.theme.as_str()) {
+        if theme::supported(&s.theme) {
             s.theme.clone()
         } else {
             "dark".into()

@@ -1,0 +1,109 @@
+// Original composition around public TextInput/ScrollView APIs. Native input
+// owns the ONLY history, caret, selection, IME and clipboard; no token overlay.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { IconColors } from "icons.slint";
+import { EditorModel } from "files-model.slint";
+import { TestProbe } from "widgets.slint";
+import { CodeFont } from "code-font.slint";
+import { Shortcut } from "shortcuts.slint";
+
+export component CodeEditor inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> history-enabled: true;
+    in-out property <string> text;
+    callback edited(string);
+    callback shortcut(KeyEvent) -> EventResult;
+    init => { input.focus(); }
+    private property <int> active-line: 1;
+    // Native parley stacks paragraph heights by repeated f32 addition. A
+    // fractional ~18.159px pitch accumulates nearly a row of error at10k lines
+    // against index*pitch. Retain an integral20px line box. Monocraft's verified
+    // nonzero leading is included; the original DejaVu leading remains zero.
+    private property <float> line-factor: CodeFont.row-height / (natural.font-metrics.ascent - natural.font-metrics.descent + CodeFont.size * CodeFont.leading);
+    out property <length> line-height: digits.preferred-height;
+    out property <length> gutter-width: max(40px,digits.preferred-width + 22px);
+    private property <int> first-line: max(1,floor(-scroll.content-y/root.line-height));
+    private property <int> visible-lines: min(200,ceil(scroll.visible-height/root.line-height)+3);
+    background: Theme.surface0; border-radius: 6px; border-width: 1px; border-color: Theme.control-border;
+    accessible-role: text-input; accessible-label: @tr("File content"); accessible-value: root.text; accessible-enabled: root.enabled;
+    accessible-action-set-value(value) => { if root.enabled { root.text=value; root.edited(value); } }
+    accessible-action-set-selection-offsets(anchor,focus) => { if root.enabled { input.set-selection-offsets(anchor,focus); } }
+    forward-focus: input;
+    public function undo() { if root.enabled && root.history-enabled { input.undo(); input.focus(); } }
+    public function redo() { if root.enabled && root.history-enabled { input.redo(); input.focus(); } }
+    public function set-selection-offsets(anchor:int,focus:int){if root.enabled{input.set-selection-offsets(anchor,focus);}}
+    public function paste(){if root.enabled{input.paste();}}
+    natural := Text { width: 0px; height: 0px; opacity: 0; font-family: CodeFont.family; font-size: CodeFont.size; text: "0"; accessible-role: none; }
+    digits := Text { width: 0px; height: 0px; opacity: 0; font-family: CodeFont.family; font-size: CodeFont.size; line-height-factor: root.line-factor; text: "\{max(1,EditorModel.line-count)}"; accessible-role: none; }
+    gutter := Rectangle { x: 1px; y: 1px; width: root.gutter-width - 1px; height: parent.height - 2px; clip: true; background: Theme.surface1;
+        for index in root.visible-lines : number := Rectangle {
+            private property <int> line: root.first-line + index;
+            private property <string> kind: EditorModel.line-kind(self.line,EditorModel.analysis-revision);
+            x: 0px; y: 8px + (self.line - 1)*root.line-height + scroll.content-y; width: parent.width; height: root.line-height;
+            visible: self.line <= max(1,EditorModel.line-count);
+            background: self.kind != "" ? Theme.accent.with-alpha(0.12) : self.line == root.active-line && input.has-focus ? Theme.surface2 : transparent;
+            accessible-role: AccessibleRole.text; accessible-label: @tr("Line {0}",self.line) + (self.kind == "added" ? " · " + @tr("Added") : self.kind == "deleted" ? " · " + @tr("Deleted") : self.kind == "changed" ? " · " + @tr("Changed") : "");
+            Text { x: 4px; y: 0px; width: parent.width - 14px; height: parent.height; text: "\{parent.line}"; font-family: CodeFont.family; font-size: CodeFont.size; line-height-factor: root.line-factor; color: Theme.fg-dim; horizontal-alignment: right; vertical-alignment: center; accessible-role: none; }
+            if self.kind != "" : marker := Rectangle { x: parent.width - 6px; y: 2px; width: 3px; height: parent.height - 4px; background: Theme.accent; border-radius: 1px; accessible-role: none; }
+        }
+    }
+    Rectangle { x: root.gutter-width; y: 1px; width: 1px; height: parent.height - 2px; background: Theme.edge; }
+    // Retain the standard TextEdit clipboard menu around the native input.
+    ContextMenuArea { x: root.gutter-width + 1px; y: 1px; width: parent.width - self.x - 1px; height: parent.height - 2px; enabled: root.enabled;
+        Menu {
+            MenuItem { title: @tr("Cut"); enabled: root.enabled; activated => { if root.enabled { input.cut(); } } }
+            MenuItem { title: @tr("Copy"); enabled: root.enabled; activated => { if root.enabled { input.copy(); } } }
+            MenuItem { title: @tr("Paste"); enabled: root.enabled; activated => { root.paste(); } }
+            MenuItem { title: @tr("Select all"); enabled: root.enabled; activated => { if root.enabled { input.select-all(); } } }
+        }
+    scroll := ScrollView { x: 0px; y: 0px; width: 100%; height: 100%;
+        content-width: max(self.visible-width,input.preferred-width + 16px);
+        content-height: max(self.visible-height,input.preferred-height + 16px);
+        for index in root.visible-lines : Rectangle {
+            private property <int> line: root.first-line + index;
+            private property <string> kind: EditorModel.line-kind(self.line,EditorModel.analysis-revision);
+            x: 0px; y: 8px + (self.line - 1)*root.line-height; width: scroll.content-width; height: root.line-height;
+            visible: self.line <= max(1,EditorModel.line-count);
+            background: self.kind != "" ? Theme.accent.with-alpha(0.06) : self.line == root.active-line && input.has-focus ? Theme.surface2.with-alpha(0.6) : transparent;
+        }
+        input := TextInput { x: 8px; y: 8px; width: scroll.content-width - 16px; height: max(scroll.visible-height - 16px,self.preferred-height);
+            text <=> root.text; enabled: root.enabled; single-line: false; wrap: no-wrap;
+            font-family: CodeFont.family; font-size: CodeFont.size; line-height-factor: root.line-factor;
+            color: Theme.fg; selection-background-color: Theme.accent; selection-foreground-color: IconColors.ink(Theme.accent);
+            page-height: scroll.visible-height; accessible-role: none;
+            edited => { root.edited(self.text); }
+            key-pressed(event) => {
+                let kind=Shortcut.kind(event);
+                if kind == "undo" { root.undo(); return accept; }
+                if kind == "redo" { root.redo(); return accept; }
+                if kind == "all" { if root.enabled { input.select-all(); } return accept; }
+                if kind == "copy" { if root.enabled { input.copy(); } return accept; }
+                if kind == "cut" { if root.enabled { input.cut(); } return accept; }
+                if kind == "paste" { root.paste(); return accept; }
+                root.shortcut(event)
+            }
+            cursor-position-changed(point) => {
+                // Point is native cursor-rectangle origin (may include leading
+                // and subpixel noise), not an exact floor-able row boundary.
+                // Do not cap against EditorModel.line-count: native input emits
+                // this before edited(), so Enter may already be on a NEW row.
+                root.active-line=max(1,round(point.y/root.line-height)+1);
+                root.cursor-point=point;
+                // Reveal the native caret using its public Point and actual
+                // font line height, not undocumented byte/preedit offsets.
+                let x=point.x + 8px;let y=(root.active-line - 1)*root.line-height + 8px;
+                if x + scroll.content-x < 0px {scroll.content-x=-x;}
+                else if x + scroll.content-x > scroll.visible-width - 4px {scroll.content-x=scroll.visible-width - x - 4px;}
+                if y + scroll.content-y < 0px {scroll.content-y=-y;}
+                else if y + scroll.content-y + root.line-height > scroll.visible-height {scroll.content-y=scroll.visible-height - y - root.line-height;}
+            }
+        }
+    }
+    }
+    private property <Point> cursor-point;
+    probe-scroll := TestProbe { value: "\{scroll.content-x/1px},\{scroll.content-y/1px};\{root.line-height/1px};\{root.first-line};\{root.active-line}"; }
+    // Actual production input measurements/public native caret, not a second
+    // mock text shape. Used by headless real-font and native checkpoint tests.
+    probe-metrics := TestProbe { value: "\{input.preferred-width/1px};\{input.preferred-height/1px};\{root.cursor-point.x/1px};\{root.cursor-point.y/1px};\{scroll.visible-height/1px}"; }
+}

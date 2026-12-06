@@ -1,56 +1,83 @@
-import { TextEdit } from "std-widgets.slint";
+import { CodeEditor } from "code-editor.slint";
 import { Theme } from "theme.slint";
 import { EditorModel, ImageViewerModel } from "files-model.slint";
 import { ActionButton } from "widgets.slint";
+import { Notice, ModalFrame } from "desktop.slint";
+import { FileAction } from "file-controls.slint";
+import { Icons, UiIcon, IconHint } from "icons.slint";
+import { Shortcut } from "shortcuts.slint";
 
 export component EditorDialog inherits Rectangle {
+    private property <bool> editable: EditorModel.ready && !EditorModel.loading && !EditorModel.discard-open;
+    private property <bool> can-save: root.editable && !EditorModel.saving;
+    function shortcut(event:KeyEvent)->EventResult {
+        if event.text == Key.Escape { if !EditorModel.discard-open { EditorModel.request-close(); } return accept; }
+        if Shortcut.kind(event) == "save" { if root.can-save { EditorModel.save(); } return accept; }
+        reject
+    }
     background: #0009;
     TouchArea { }
-    Rectangle {
+    ModalFrame {
         x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px;
         background: Theme.surface1; border-radius: 10px; border-width: 1px; border-color: Theme.edge;
-        VerticalLayout { padding: 18px; spacing: 10px;
-            HorizontalLayout { height: 34px; spacing: 10px;
-                Text { text: EditorModel.name + (EditorModel.dirty ? " *" : ""); color: Theme.fg; font-size: 20px; overflow: elide; }
-                Text { text: EditorModel.dirty ? @tr("Unsaved changes") : @tr("Saved"); color: Theme.fg-dim; vertical-alignment: center; }
-                save := ActionButton { label: EditorModel.saving ? @tr("Saving…") : @tr("Save"); accent: true; enabled: EditorModel.ready && !EditorModel.loading && !EditorModel.saving && !EditorModel.discard-open; clicked => { EditorModel.save(); } }
-                close := ActionButton { label: @tr("Close"); enabled: !EditorModel.discard-open; clicked => { EditorModel.request-close(); } }
+        focus-first => { close-title.focus(); }
+        focus-last => { close-title.focus(); }
+        key-pressed(event) => { root.shortcut(event) }
+        VerticalLayout { padding: 16px; spacing: 8px;
+            HorizontalLayout { min-height: 32px; max-height: 32px; vertical-stretch: 0; spacing: 8px;
+                Rectangle { width: 16px; height: 32px; UiIcon { x: 0px; y: 8px; source: Icons.logs; } }
+                title := Text { text: @tr("Edit: {0}",EditorModel.name); color: Theme.fg; font-size: 14px; font-weight: 600; overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; accessible-label: self.text; Tooltip { IconHint { text: EditorModel.name; } } }
+                close-title := FileAction { label: @tr("Close"); icon: Icons.close; icon-only: true; enabled: !EditorModel.discard-open; clicked => { EditorModel.request-close(); } }
             }
-            Text { text: EditorModel.path; color: Theme.fg-dim; overflow: elide; }
+            Rectangle { min-height: 1px; max-height: 1px; background: Theme.edge; vertical-stretch: 0; }
             if EditorModel.loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
-            if EditorModel.error != "" : Text { text: EditorModel.error; color: #f38ba8; wrap: word-wrap; max-height: 70px; overflow: elide; }
-            // TextEdit owns native caret, selection, clipboard and undo/redo.
-            if EditorModel.ready && !EditorModel.loading : content := TextEdit {
-                init => { self.focus(); }
-                text <=> EditorModel.content; font-family: "monospace"; font-size: 14px;
-                enabled: !EditorModel.discard-open; accessible-label: @tr("File content");
-                edited(text) => { EditorModel.edited(text); }
+            if EditorModel.error != "" : Notice { text: EditorModel.error; }
+            if EditorModel.ready && !EditorModel.loading : Rectangle { vertical-stretch: 1;
+            FocusScope { width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: false;
                 key-pressed(event) => {
-                    if (event.modifiers.control || event.modifiers.meta) && (event.text == "s" || event.text == "S") { EditorModel.save(); return accept; }
-                    if event.text == Key.Escape { EditorModel.request-close(); return accept; } reject
+                    if Shortcut.kind(event) == "undo" { if root.can-save {content.undo();} return accept; }
+                    if Shortcut.kind(event) == "redo" { if root.can-save {content.redo();} return accept; }
+                    root.shortcut(event)
                 }
+            VerticalLayout { padding: 0px; spacing: 8px;
+            toolbar := HorizontalLayout { min-height: 28px; max-height: 28px; vertical-stretch: 0; spacing: 8px;
+                path := Text { text: EditorModel.path; color: Theme.fg-dim; font-size: 12px; min-width: 0px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-label: self.text; Tooltip { IconHint { text: EditorModel.path; } } }
+                status := Text { text: !EditorModel.analysis-available ? @tr("Line analysis unavailable") : EditorModel.analysis-pending ? @tr("Analyzing…") : EditorModel.dirty ? (EditorModel.diff-approximate ? "≈ " : "") + @tr("{0} changed lines",EditorModel.changed-count) : @tr("Saved"); color: EditorModel.dirty ? Theme.accent : Theme.fg-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 0; accessible-label: self.text; Tooltip { IconHint { text: @tr("Added: {0} · Deleted: {1}",EditorModel.added-count,EditorModel.deleted-count); } } }
+                Rectangle { width: 1px; height: 20px; background: Theme.edge; horizontal-stretch: 0; }
+                undo := FileAction { label: @tr("Undo"); hint: @tr("Undo (Ctrl+Z)"); icon: Icons.undo; icon-only: true; enabled: root.can-save; clicked => { content.undo(); } }
+                redo := FileAction { label: @tr("Redo"); hint: @tr("Redo (Ctrl+Shift+Z / Ctrl+Y)"); icon: Icons.redo; icon-only: true; enabled: root.can-save; clicked => { content.redo(); } }
+                close := FileAction { label: @tr("Close"); hint: @tr("Close (Esc)"); icon: Icons.close; enabled: !EditorModel.discard-open; clicked => { EditorModel.request-close(); } }
+                save := FileAction { label: EditorModel.saving ? @tr("Saving…") : @tr("Save"); hint: @tr("Save (Ctrl+S)"); icon: Icons.save; primary: true; enabled: root.can-save; clicked => { EditorModel.save(); content.focus(); } }
             }
-            Text { text: @tr("{0} lines · Plain text · Ctrl+S to save", EditorModel.line-count); color: Theme.fg-dim; font-size: 12px; }
+            // Conditional lifetime resets the real native history per document.
+            content := CodeEditor {
+                text <=> EditorModel.content; vertical-stretch: 1; enabled: root.editable; history-enabled: !EditorModel.saving;
+                edited(text) => { EditorModel.edited(text); }
+                shortcut(event) => { root.shortcut(event) }
+            }
+            Text { text: @tr("{0} lines · Plain text · Ctrl+S to save", EditorModel.line-count); color: Theme.fg-dim; font-size: 11px; vertical-stretch: 0; }
+            }
+            }
+            }
+            if !EditorModel.ready || EditorModel.loading : Rectangle { vertical-stretch: 1; }
         }
     }
     // Handles Escape during loading/binary errors too, when no TextEdit exists.
     modal-keys := FocusScope { width: 0px; height: 0px; init => { self.focus(); }
-        key-pressed(event) => {
-            if event.text == Key.Escape { EditorModel.request-close(); return accept; }
-            if (event.modifiers.control || event.modifiers.meta) && (event.text == "s" || event.text == "S") { EditorModel.save(); return accept; }
-            reject
-        }
+        key-pressed(event) => { root.shortcut(event) }
     }
     if EditorModel.discard-open : Rectangle {
         width: 100%; height: 100%; background: #0009;
         TouchArea { }
-        Rectangle { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: 440px; height: 180px; background: Theme.surface2; border-radius: 8px;
+        ModalFrame { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: 480px; height: 200px;
+            focus-first => { cancel-discard.focus(); } focus-last => { confirm-discard.focus(); }
+            key-pressed(event) => { if event.text == Key.Escape { EditorModel.cancel-discard(); return accept; } reject }
             VerticalLayout { padding: 24px; spacing: 16px;
                 Text { text: @tr("Discard unsaved changes?"); color: Theme.fg; font-size: 20px; }
                 Text { text: @tr("Your edits will be lost."); color: Theme.fg-dim; }
                 HorizontalLayout { alignment: end; spacing: 10px;
-                    cancel-discard := ActionButton { label: @tr("Cancel"); clicked => { EditorModel.cancel-discard(); } }
-                    confirm-discard := ActionButton { label: @tr("Discard"); accent: true; clicked => { EditorModel.confirm-discard(); } }
+                    cancel-discard := ActionButton { label: @tr("Cancel"); accent: true; clicked => { EditorModel.cancel-discard(); } }
+                    confirm-discard := ActionButton { label: @tr("Discard"); danger: true; clicked => { EditorModel.confirm-discard(); } }
                 }
             }
         }
@@ -62,7 +89,9 @@ export component EditorDialog inherits Rectangle {
 export component ImageViewerDialog inherits Rectangle {
     background: #0009;
     TouchArea { }
-    Rectangle { x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px; background: Theme.surface1; border-radius: 8px;
+    ModalFrame { x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px;
+        focus-first => { close-image.focus(); } focus-last => { close-image.focus(); }
+        key-pressed(event) => { if event.text == Key.Escape { ImageViewerModel.close(); return accept; } reject }
         VerticalLayout { padding: 18px; spacing: 12px;
             HorizontalLayout { height: 34px;
                 Text { text: ImageViewerModel.name; color: Theme.fg; font-size: 20px; overflow: elide; }
@@ -70,7 +99,7 @@ export component ImageViewerDialog inherits Rectangle {
                 close-image := ActionButton { label: @tr("Close"); clicked => { ImageViewerModel.close(); } }
             }
             if ImageViewerModel.loading : Text { text: @tr("Loading…"); color: Theme.fg-dim; }
-            if ImageViewerModel.error != "" : Text { text: ImageViewerModel.error; color: #f38ba8; wrap: word-wrap; }
+            if ImageViewerModel.error != "" : Notice { text: ImageViewerModel.error; }
             Image { source: ImageViewerModel.image; image-fit: contain; vertical-stretch: 1; }
         }
     }

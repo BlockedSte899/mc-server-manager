@@ -1,0 +1,56 @@
+import { Theme } from "theme.slint";
+import { UiIcon, IconColors, IconHint } from "icons.slint";
+import { TestProbe } from "widgets.slint";
+import { ButtonInput } from "button-input.slint";
+
+// A segment of ONE shared track, not an independently bordered button card.
+export component DashboardTab inherits Rectangle {
+    private property <int> focus-serial;
+    private property <bool> keyboard-armed: true;
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <bool> dense;
+    callback clicked();
+    out property <bool> has-focus: root.enabled && focus.has-focus && root.keyboard-armed && root.focus-serial == ButtonInput.pointer-serial;
+    private property <bool> keyboard-focus;
+    out property <color> fill: root.selected ? (area.has-hover ? Theme.accent.mix(#000000,0.85) : Theme.accent) : area.has-hover ? Theme.surface3 : Theme.surface1;
+    out property <color> ink: root.selected ? IconColors.ink(root.fill) : Theme.fg;
+    min-height: 34px; max-height: 34px; vertical-stretch: 0; horizontal-stretch: 0;
+    min-width: caption.preferred-width + (root.dense ? 33px : 41px); preferred-width: self.min-width; max-width: self.min-width;
+    // Opaque idle surface equals the track. Do not depend on a transparent
+    // zero-border item's cached paint when focus changes. Mount a fixed-width
+    // ring above the contents instead; creating/destroying it invalidates paint.
+    border-radius: 11px; background: root.fill;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: tab; accessible-label: root.label; accessible-description: root.label;
+    accessible-item-selectable: true; accessible-item-selected: root.selected; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; root.clicked(); } }
+    forward-focus: focus;
+    area := TouchArea { x: 0px; y: 0px; width: 100%; height: 100%; enabled: root.enabled; mouse-cursor: pointer; clicked => { ButtonInput.pointer-activated(); root.keyboard-armed = false; root.keyboard-focus = false; focus.focus(); root.clicked(); root.keyboard-armed = false; } }
+    focus := FocusScope { x: 0px; y: 0px; width: 100%; height: 100%; focus-on-tab-navigation: root.enabled; focus-on-click: false;
+        changed has-focus => { if self.has-focus && root.keyboard-armed { root.focus-serial = ButtonInput.pointer-serial; } }
+        focus-changed-event(reason) => { root.keyboard-focus = self.has-focus && reason == FocusReason.tab-navigation; if root.keyboard-focus { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; } }
+        key-pressed(event) => { if root.has-focus && (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; } reject }
+    }
+    glyph := UiIcon { x: root.dense ? 6px : 10px; y: 9.5px; width: 15px; height: 15px; source: root.icon; ink: root.ink; }
+    caption := Text { x: root.dense ? 27px : 31px; y: 0px; width: parent.width - (root.dense ? 33px : 41px); height: 34px; text: root.label; color: root.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; accessible-role: none; }
+    // Keyboard-only theme ring, separated from accent selection by1px of track.
+    // Both frames are INSIDE the unchanged segment; adjacent segments never overlap.
+    if root.has-focus && root.keyboard-focus : focus-gap := Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        background: transparent; border-radius: 11px; border-width: 3px; border-color: Theme.surface1;
+        accessible-role: none;
+    }
+    if root.has-focus && root.keyboard-focus : focus-ring := Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        background: transparent; border-radius: 11px; border-width: 2px;
+        border-color: (max(IconColors.luminance(Theme.accent),IconColors.luminance(Theme.surface1))+0.05)/(min(IconColors.luminance(Theme.accent),IconColors.luminance(Theme.surface1))+0.05) >= 3 ? Theme.accent : Theme.fg;
+        accessible-role: none;
+        probe-ring := TestProbe { value: "\{parent.border-width/1px};\{parent.border-color.red},\{parent.border-color.green},\{parent.border-color.blue},\{parent.border-color.alpha}"; }
+    }
+    if root.enabled : Tooltip { IconHint { text: root.label; } }
+    probe-paints := TestProbe { value: "\{root.fill.red},\{root.fill.green},\{root.fill.blue};\{root.ink.red},\{root.ink.green},\{root.ink.blue}"; }
+    probe-focus := TestProbe { value: root.has-focus ? "focused" : "unfocused"; }
+}

@@ -1,5 +1,5 @@
 //! Final cross-screen workflow on the EXISTING production bridge event loop.
-//! External discovery/resolution and OS startup paths only are isolated.
+//! External discovery/resolution, game catalog and OS startup paths are isolated.
 use super::{until, *};
 use crate::{
     services::{autostart::DesktopAutostart, server::manager, utils::props},
@@ -23,6 +23,7 @@ fn legacy_json_defaults_and_narrow_roundtrip_preserve_extensions() {
     let settings: Settings = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(settings.ui_scale, 100);
     assert_eq!(settings.lang, "en");
+    assert_eq!(settings.theme, "dark", "missing-field legacy compatibility");
     assert!(settings.tray_enabled && settings.notify_desktop);
     settings
         .save_to(&temp.path().join("settings.json"))
@@ -91,12 +92,13 @@ pub(super) async fn checks() {
         notify_desktop: false,
         ..Default::default()
     };
+    assert_eq!(settings.theme, "kanagawa-paper", "new synthetic profile");
     let settings_path = temp.path().join("settings.json");
     settings.save_to(&settings_path).unwrap();
     let settings_bytes = fs::read(&settings_path).unwrap();
     let core = Arc::new(CoreState::new(settings));
     let app = AppWindow::new().unwrap();
-    let (_sink, _bridge) = crate::bridge::connect_with_dependencies(
+    let (_sink, _bridge) = crate::bridge::connect_with_mods_dependencies(
         &app,
         core.clone(),
         crate::settings_view::SettingsDependencies {
@@ -112,6 +114,14 @@ pub(super) async fn checks() {
             resolve: Arc::new(|_, _, _| {
                 Box::pin(async { Err("offline fixture: Java deliberately absent".into()) })
             }),
+            ..Default::default()
+        },
+        Default::default(),
+        Default::default(),
+        crate::mods_view::ModsDependencies {
+            // Opening Mods now loads this catalog once. This unrelated workflow
+            // must remain offline rather than inheriting native HTTP defaults.
+            game_versions: Arc::new(|| Box::pin(async { Ok(vec!["1.21.1".into()]) })),
             ..Default::default()
         },
     );
@@ -315,9 +325,11 @@ pub(super) async fn checks() {
     settings.invoke_select_language("ru".into());
     assert!(app.get_settings_dirty());
     assert_eq!(app.global::<Theme>().get_theme_id(), "nord");
-    settings.invoke_back(); // Existing policy is immediate discard, NOT a confirm dialog.
+    settings.invoke_back();
+    assert!(settings.get_exit_open());
+    settings.invoke_discard_and_leave();
     assert_eq!(app.get_current_screen(), "servers");
-    assert_eq!(app.global::<Theme>().get_theme_id(), "dark");
+    assert_eq!(app.global::<Theme>().get_theme_id(), "kanagawa-paper");
     assert_eq!(settings.get_lang(), "en");
     assert_eq!(fs::read(settings_path).unwrap(), settings_bytes);
     assert_eq!(

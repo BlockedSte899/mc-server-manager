@@ -21,13 +21,21 @@ foreach ($installer in $installers) {
     }
     # WiX 0.11.8 retains the source basename; both formats install LICENSE_MIT.
     # The separately collected cargo-packager-LICENSE_MIT is only an artifact alias.
-    foreach ($name in @('LICENSE', 'README.md', 'LICENSE_MIT')) {
-        $source = if ($name -eq 'LICENSE_MIT') { 'packaging/windows/LICENSE_MIT' } else { $name }
+    foreach ($name in @('LICENSE', 'README.md', 'LICENSE_MIT', 'icon.ico')) {
+        $source = if ($name -eq 'LICENSE_MIT') { 'packaging/windows/LICENSE_MIT' } elseif ($name -eq 'icon.ico') { 'app/icons/icon.ico' } else { $name }
         $expected = (Get-FileHash (Join-Path $root $source) -Algorithm SHA256).Hash
         $matches = @(Get-ChildItem $destination -Recurse -File -Filter $name)
         if ($matches.Count -eq 0) { throw "Missing installed $name in $($installer.Name)" }
         foreach ($file in $matches) {
             if ((Get-FileHash $file.FullName -Algorithm SHA256).Hash -ne $expected) { throw "Incorrect installed $name" }
+        }
+    }
+    foreach ($binary in @('brassmc.exe', 'zincmc.exe', 'mc-server-manager.exe')) {
+        $matches = @(Get-ChildItem $destination -Recurse -File -Filter $binary)
+        if ($matches.Count -ne 1) { throw "Expected exactly one installed $binary" }
+        $expected = (Get-FileHash (Join-Path $root "target/release/$binary") -Algorithm SHA256).Hash
+        if ((Get-FileHash $matches[0].FullName -Algorithm SHA256).Hash -ne $expected) {
+            throw "Incorrect installed $binary"
         }
     }
 }

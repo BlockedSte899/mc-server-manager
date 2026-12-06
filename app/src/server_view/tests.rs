@@ -7,6 +7,8 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
 #[path = "acceptance.rs"]
 mod acceptance;
+#[path = "dashboard_tests.rs"]
+mod dashboard;
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -232,9 +234,12 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     key(&app, Key::Backspace);
     until("clear search", || app.get_console_visible() == 200).await;
 
-    // User wheel disables follow, button reenables and subsequent wheel-down
-    // to the bottom restores follow without a model callback in the test.
-    turn().await;
+    // Wheel disables autoscroll without holding publication; only the explicit
+    // Follow button reenables it. Merely reaching bottom must not toggle it.
+    until("coalesced native console projection", || {
+        app.global::<ConsoleModel>().get_display_count() == 200
+    })
+    .await;
     element(&app, "Console::output").scroll(0., 160.);
     turn().await;
     assert!(!app.get_console_following());
@@ -246,7 +251,57 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     turn().await;
     element(&app, "Console::output").scroll(0., -100000.);
     turn().await;
-    assert!(app.get_console_following());
+    assert!(!app.get_console_following());
+    assert!(!app.global::<ConsoleModel>().get_selection_held());
+
+    // Real connected source -> ChannelSink -> ConsoleState -> projection with
+    // output focus (no CtrlA) and Follow both ON/OFF. The original native page
+    // is immutable, but a new DISPLAY page must receive the current record.
+    let output = element(&app, "Console::output");
+    let top = output.absolute_position().y;
+    let native = ElementHandle::find_by_element_id(&app, "ConsolePageView::input")
+        .find(|p| {
+            p.absolute_position().y < top + output.size().height
+                && p.absolute_position().y + p.size().height > top
+        })
+        .unwrap();
+    let original = native.accessible_value().unwrap();
+    let position = slint::LogicalPosition::new(
+        output.absolute_position().x + 14.,
+        native.absolute_position().y.max(top + 8.) + 10.,
+    );
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    app.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    app.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    for (i, following) in [(0, false), (1, true)] {
+        // Explicit Follow ON releases the prior pin; focus the existing visible
+        // page again if needed before delivering the connected event.
+        app.global::<ConsoleModel>().set_following(following);
+        let record = format!("focused real source {i} Ω");
+        let sequence = ring.lock().unwrap().push(record.clone());
+        sink.console_record("alpha", sequence, record.clone());
+        until("focused connected source publication", || {
+            app.global::<ConsoleModel>()
+                .get_display_text()
+                .ends_with(&record)
+        })
+        .await;
+        assert!(app
+            .global::<ConsoleModel>()
+            .get_pages()
+            .iter()
+            .any(|p| p.text.ends_with(&record)));
+        if !following {
+            assert_eq!(native.accessible_value().unwrap(), original);
+        }
+    }
 
     // Hold the source buffer while queuing A→B→A and Clear. This exercises the
     // real worker, generations and Clear FIFO without timing guesses/sleeps.
@@ -310,6 +365,26 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
         app.get_selected_status() == "running" && lines(&app).iter().any(|l| l == "initial live")
     })
     .await;
+    // Full existing metrics payload feeds the selected console, not fabricated
+    // card MiB values. Only bars clamp; raw multi-core CPU/RSS remain honest.
+    sink.metrics(crate::services::server::metrics::ServerMetrics {
+        id: "alpha".into(),
+        cpu_percent: Some(240.),
+        mem_bytes: Some(5u64 << 30),
+        system_cpu_percent: 4.8,
+        system_mem_used: 7u64 << 30,
+        system_mem_total: 16u64 << 30,
+    });
+    until("real selected console metrics", || {
+        app.global::<crate::ConsoleStats>().get_server_cpu() == "240.0%"
+    })
+    .await;
+    let stats = app.global::<crate::ConsoleStats>();
+    assert_eq!(stats.get_server_ram(), "5.0 GiB");
+    assert_eq!(stats.get_system_ram(), "7.0 GiB / 16.0 GiB");
+    assert_eq!(stats.get_server_cpu_percent(), 100.);
+    assert_eq!(stats.get_server_ram_percent(), 100.);
+    assert_ne!(stats.get_uptime(), "—");
     type_command(&app, " /say hello ");
     key(&app, Key::Return);
     until("send via Enter", || {
@@ -349,6 +424,10 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     app.global::<ServersModel>()
         .invoke_open_server("beta".into());
     type_command(&app, "beta draft");
+    assert!(
+        app.global::<ConsoleModel>().get_display_text().is_empty(),
+        "production target switch synchronously invalidates old selected snapshot"
+    );
     drop(held);
     until("beta snapshot", || app.get_console_booted()).await;
     // A real completion barrier, not a delay or an immediately true input check.
@@ -358,6 +437,12 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     .await;
     assert_eq!(app.get_console_input(), "beta draft");
     assert_eq!(app.get_console_total(), 0);
+    assert_eq!(
+        app.global::<crate::ConsoleStats>().get_server_ram(),
+        "—",
+        "A metrics never appear on stopped B"
+    );
+    assert_eq!(app.global::<crate::ConsoleStats>().get_uptime(), "—");
 
     // Block the original disk request on the settings mutex, switch servers,
     // request again, and prove the old result cannot populate the new view.
@@ -447,7 +532,11 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     assert!(!poll_allowed(&app, &core));
     core.ui_visible
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    element(&app, "LogsTab::output").scroll(0., 180.);
+    until("shared log pages", || {
+        app.global::<LogsModel>().get_display_count() == 600
+    })
+    .await;
+    element(&app, "SelectableConsole::scroll").scroll(0., 180.);
     turn().await;
     assert!(!app.get_logs_following());
     button(&app, "Follow logs")
@@ -537,15 +626,152 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     assert!(!app.get_console_loading());
     assert!(!poll_allowed(&app, &core));
     assert!(core.process.running.lock().await.is_empty());
+    assert_eq!(app.global::<crate::ConsoleStats>().get_server_cpu(), "—");
+    assert_eq!(app.global::<crate::ConsoleStats>().get_uptime(), "—");
+    // Real Settings root transaction + same-ID metadata refresh, not only a
+    // fabricated cache stamp. Both roots/children belong to this temp fixture.
+    until("console stats old admission released", || {
+        !core.process.has_operations()
+    })
+    .await;
+    let other = Fixture::new();
+    let meta_path = other.0.join("alpha/server.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    meta["name"] = "Root B alpha".into();
+    meta["max_ram"] = 512.into();
+    fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let mut settings = core.settings.lock().await.clone();
+    settings.servers_dir = other.0.to_string_lossy().into();
+    // refresh_logs deliberately rejects requests from the Servers route. Reopen
+    // the old-root target before installing the completion barrier; otherwise
+    // no read is admitted and read_ready_rx would wait forever.
+    app.global::<ServersModel>()
+        .invoke_open_server("alpha".into());
+    until("old-root target reopened for stale Logs read", || {
+        app.get_console_booted()
+    })
+    .await;
+    // Hold a REAL completed old-root file read before its UI delivery, commit
+    // the actual Settings transaction, then release it. Same selected server ID
+    // must not let the old path/tail/copied data through the directory epoch.
+    let (read_ready_tx, read_ready_rx) = tokio::sync::oneshot::channel();
+    let (read_release_tx, read_release_rx) = tokio::sync::oneshot::channel();
+    bridge.server_view().data.lock().unwrap().logs_read_gate = Some(LogsReadGate {
+        ready: read_ready_tx,
+        release: read_release_rx,
+    });
+    app.global::<LogsModel>().invoke_refresh();
+    tokio::time::timeout(Duration::from_secs(5), read_ready_rx)
+        .await
+        .expect("old-root Logs read must be admitted before the root change")
+        .unwrap();
+    crate::app_core::save_settings(
+        &core,
+        fixture.0.join("stats-settings.json"),
+        Arc::new(crate::services::autostart::DesktopAutostart {
+            config_root: fixture.0.join("stats-xdg"),
+            executable: fixture.0.join("unused-app"),
+        }),
+        settings,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    read_release_tx.send(()).unwrap();
+    until("old root logs completion discarded", || {
+        !bridge.server_view().data.lock().unwrap().logs_inflight
+    })
+    .await;
+    assert!(app.global::<LogsModel>().get_lines().row_count() == 0);
+    assert!(app.global::<LogsModel>().get_pages().row_count() == 0);
+    assert!(app.global::<LogsModel>().get_path().is_empty());
+    assert!(app.global::<LogsModel>().get_source_server().is_empty());
+    sink.metrics(crate::services::server::metrics::ServerMetrics {
+        id: "alpha".into(),
+        cpu_percent: Some(999.),
+        mem_bytes: Some(99u64 << 30),
+        system_cpu_percent: 99.,
+        system_mem_used: 99u64 << 30,
+        system_mem_total: 100u64 << 30,
+    });
+    until("console stats new-root metadata refresh", || {
+        app.global::<ServersModel>()
+            .get_items()
+            .iter()
+            .any(|r| r.name == "Root B alpha")
+    })
+    .await;
+    app.global::<ServersModel>()
+        .invoke_open_server("alpha".into());
+    app.global::<ServerView>().invoke_select_tab("logs".into());
+    until("same ID new root logs", || {
+        !app.get_logs_loading()
+            && app
+                .global::<LogsModel>()
+                .get_path()
+                .starts_with(other.0.to_string_lossy().as_ref())
+    })
+    .await;
+    app.global::<ServerView>()
+        .invoke_select_tab("console".into());
+    assert_eq!(app.global::<crate::ConsoleStats>().get_limit(), "512 MiB");
+    assert_eq!(app.global::<crate::ConsoleStats>().get_server_cpu(), "—");
+    assert_eq!(app.global::<crate::ConsoleStats>().get_system_ram(), "—");
+    assert!(app.global::<ConsoleModel>().get_display_text().is_empty());
+    app.global::<ServersModel>().invoke_start("alpha".into());
+    until("console stats new-root owned child", || {
+        app.get_selected_status() == "running" && lines(&app).iter().any(|l| l == "initial live")
+    })
+    .await;
+    sink.metrics(crate::services::server::metrics::ServerMetrics {
+        id: "alpha".into(),
+        cpu_percent: Some(12.),
+        mem_bytes: Some(8u64 << 20),
+        system_cpu_percent: 2.,
+        system_mem_used: 2u64 << 30,
+        system_mem_total: 16u64 << 30,
+    });
+    until("console stats current-root reading", || {
+        app.global::<crate::ConsoleStats>().get_server_cpu() == "12.0%"
+    })
+    .await;
+    assert_eq!(
+        app.global::<crate::ConsoleStats>().get_server_ram(),
+        "8 MiB"
+    );
+    assert_eq!(app.global::<crate::ConsoleStats>().get_limit(), "512 MiB");
+    app.global::<ServersModel>().invoke_stop("alpha".into());
+    until("console stats new-root stopped", || {
+        app.get_selected_status() == "stopped"
+    })
+    .await;
+    assert_eq!(app.global::<crate::ConsoleStats>().get_server_ram(), "—");
+    app.global::<ServerView>().invoke_back();
+    assert!(core.process.running.lock().await.is_empty());
     // The testing backend can be initialized only once per process. Settings
     // uses a second isolated window on the same production event loop.
+    #[cfg(target_os = "linux")]
+    crate::core_change_view::tests::checks().await;
+    dashboard::checks().await;
     crate::settings_view::tests::checks().await;
     crate::launch_view::tests::checks().await;
     crate::files_view::tests::checks().await;
     crate::worlds_view::tests::checks().await;
+    #[cfg(target_os = "linux")]
+    crate::backups_view::tests::production_full_backups_own_confirmations_reservations_and_dashboard_replacement().await;
+    #[cfg(target_os = "linux")]
+    crate::backups_view::tests::applied_cleanup_warning_survives_dashboard_and_reopening_console()
+        .await;
     crate::mods_view::tests::checks().await;
     crate::details_view::tests::checks().await;
+    crate::details_view::tests::card_settings_routes_use_fresh_identity_and_guard_restore_dirty_and_stale_open().await;
+    crate::details_view::tests::committed_icon_dimensions_apply_to_both_routes_previews_and_cards_with_no_rewrite().await;
     crate::provision_view::tests::checks().await;
+    #[cfg(target_os = "linux")]
+    crate::display_name_view::checks().await;
+    crate::provision_view::tests::wizard_picker_uses_current_intent_and_restores_draft_without_provisioning().await;
     acceptance::checks().await;
     app.hide().unwrap();
     crate::desktop::tests::checks().await

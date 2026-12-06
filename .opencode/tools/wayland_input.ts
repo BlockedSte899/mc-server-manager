@@ -1,13 +1,13 @@
 import { tool } from "@opencode-ai/plugin"
 
-// Ввод в Wayland-сессии niri: клавиатура через wtype (протокол virtual-keyboard),
-// мышь через ydotool (нужен демон ydotoold: NixOS services.ydotool.enable = true).
+// Условный ввод в Wayland: wtype требует разрешённый протокол virtual-keyboard,
+// ydotool — работающий демон и доступ к устройствам. Фокусировка выполняется отдельно.
 // Имя файла = имя тула: wayland_input
 export default tool({
   description:
-    "Симулировать ввод в niri/Wayland: печатать текст или нажимать клавиши (wtype), " +
-    "двигать мышь и кликать (ydotool). Перед вводом сфокусируй нужное окно: " +
-    "niri msg action focus-window --id <id>",
+    "Симулировать ввод в Wayland через wtype/ydotool, если они доступны и разрешены. " +
+    "Инструмент не фокусирует окно: перед вводом установи и проверь фокус своего окна. " +
+    "Абсолютные координаты зависят от композитора, мониторов и масштаба.",
   args: {
     action: tool.schema.enum(["type", "key", "click", "move"]),
     text: tool.schema.string().optional().describe("Текст для action=type"),
@@ -50,9 +50,9 @@ export default tool({
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       const hint = /ydotool/.test(msg)
-        ? "Проверь демон: systemctl --user status ydotool (NixOS: services.ydotool.enable = true)"
+        ? "Проверь доступность ydotool, демона ydotoold и разрешения текущей сессии"
         : /wtype/.test(msg)
-          ? "wtype требует протокол virtual-keyboard (niri его поддерживает); проверь, что окно в фокусе"
+          ? "wtype требует доступный и разрешённый протокол virtual-keyboard; проверь фокус своего окна"
           : ""
       return `Ошибка ввода: ${msg}${hint ? `\nПодсказка: ${hint}` : ""}`
     }

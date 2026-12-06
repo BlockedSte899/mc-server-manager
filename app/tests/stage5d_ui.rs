@@ -38,11 +38,25 @@ fn tab_row(app: &AppWindow, metrics: &Metrics, tabs: &[&str], w: f32, h: f32) ->
         let e = element(app, &id);
         metrics.set_size(13.);
         metrics.set_value(e.accessible_description().unwrap());
+        let caption = e
+            .query_descendants()
+            .match_id("DashboardTab::caption")
+            .find_first()
+            .unwrap();
+        let glyph = e
+            .query_descendants()
+            .match_id("DashboardTab::glyph")
+            .find_first()
+            .unwrap();
         assert!(
-            e.size().width - 16. + 0.1 >= metrics.get_text_width(),
+            caption.size().width + 0.1 >= metrics.get_text_width(),
             "tab {tab}: actual text width {} exceeds inner width {}",
             metrics.get_text_width(),
-            e.size().width - 16.
+            caption.size().width
+        );
+        assert!(
+            glyph.absolute_position().x + glyph.size().width + 6.
+                <= caption.absolute_position().x + 0.1
         );
         if let Some(p) = &previous {
             assert!((p.absolute_position().y - e.absolute_position().y).abs() < 0.1);
@@ -116,34 +130,34 @@ fn stage5d_ru_en_tabs_editors_probes_and_secret_mask() {
             for proxy in [false, true] {
                 view.set_is_proxy(proxy);
                 p.set_is_proxy(proxy);
-                let first = tab_row(
-                    &app,
-                    &metrics,
-                    &["console", "logs", "launch", "files"],
-                    w,
-                    h,
-                );
-                let second = tab_row(
+                tab_row(
                     &app,
                     &metrics,
                     if proxy {
-                        &["players", "velocity"]
+                        &["console", "launch", "logs", "players", "velocity", "files"]
                     } else {
-                        &["players", "worlds", "mods", "config"]
+                        &[
+                            "console", "launch", "logs", "players", "config", "mods", "worlds",
+                            "backups", "files",
+                        ]
                     },
                     w,
                     h,
                 );
+                let track = element(&app, "ServerScreen::navigation");
                 assert!(
-                    first.1 <= second.0 + 0.1,
-                    "the two tab rows must not overlap"
+                    (track.absolute_position().x + track.size().width / 2. - w / 2.).abs() < 0.1,
+                    "one shared track centered on the interface"
                 );
                 if !proxy {
                     view.set_uses_plugins(true);
                     tab_row(
                         &app,
                         &metrics,
-                        &["players", "worlds", "mods", "config"],
+                        &[
+                            "console", "launch", "logs", "players", "config", "mods", "worlds",
+                            "files",
+                        ],
                         w,
                         h,
                     );
@@ -161,9 +175,11 @@ fn stage5d_ru_en_tabs_editors_probes_and_secret_mask() {
                         bounded(&app, &id, w, h);
                         let e = element(&app, &id);
                         assert!(e.accessible_label().unwrap().contains("Player1234567890"));
-                        metrics.set_size(13.);
-                        metrics.set_value(e.accessible_description().unwrap());
-                        assert!(e.size().width - 16. + 0.1 >= metrics.get_text_width());
+                        assert_eq!(e.size(), slint::LogicalSize::new(34., 34.));
+                        assert!(e
+                            .accessible_description()
+                            .unwrap()
+                            .contains("Player1234567890"));
                     }
                 }
                 if proxy {
@@ -212,8 +228,22 @@ fn stage5d_ru_en_tabs_editors_probes_and_secret_mask() {
                     );
                 } else {
                     view.set_active_tab("config".into());
-                    for id in ["save", "reload", "raw-mode", "pick-icon", "motd"] {
+                    for id in ["save", "reload", "pick-icon", "motd"] {
                         bounded(&app, &format!("ConfigTab::{id}"), w, h);
+                    }
+                    // Compatibility raw-mode no longer hides either synchronized
+                    // editor: both columns must remain mounted in either state.
+                    for mode in [false, true] {
+                        c.set_raw_mode(mode);
+                        assert_eq!(
+                            ElementHandle::find_by_element_id(&app, "ConfigTab::raw").count(),
+                            1
+                        );
+                        assert_eq!(
+                            ElementHandle::find_by_element_id(&app, "ConfigTab::quick-panel")
+                                .count(),
+                            1
+                        );
                     }
                     element(&app, "ConfigTab::body").scroll(0., -10000.);
                     let (port, max, online, whitelist) = if lang == "ru" {

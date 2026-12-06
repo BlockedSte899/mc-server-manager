@@ -17,7 +17,7 @@
 //! counts, cached metrics, decoded icons). Between ticks live events patch
 //! individual rows. Two caches make the refresh cheap: live metrics per
 //! server (so a rebuild never loses the latest cpu/ram reading) and decoded
-//! server icons keyed by (id, mtime).
+//! server thumbnails keyed by file stamp, with an aggregate pixel budget.
 //!
 //! The returned [`Bridge`] keeps the timer alive: a dropped Slint timer
 //! stops firing, so `run()` must hold it until after the event loop ends.
@@ -49,6 +49,8 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(4);
 /// The periodic refresh timer stops firing once this is dropped, so `run()`
 /// must hold the handle until after `run_event_loop` returns.
 pub struct Bridge {
+    _console_presentation: Option<crate::console_presentation::Presentation>,
+    _logs_presentation: Option<crate::console_presentation::Presentation>,
     _timer: slint::Timer,
     _logs_timer: slint::Timer,
     _server_view: crate::server_view::ServerBridge,
@@ -64,6 +66,10 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    #[cfg(test)]
+    pub(crate) fn stop_card_timer(&self) {
+        self._timer.stop();
+    }
     #[cfg(test)]
     pub(crate) fn details_view(&self) -> &crate::details_view::DetailsController {
         &self._details_view
@@ -82,6 +88,10 @@ impl Bridge {
     pub(crate) fn files_view(&self) -> &crate::files_view::FilesController {
         &self._files_view
     }
+    #[cfg(test)]
+    pub(crate) fn worlds_view(&self) -> &crate::worlds_view::WorldsController {
+        &self._worlds_view
+    }
 }
 
 /// Shared between the event dispatcher and the periodic refresh: live metrics
@@ -89,26 +99,39 @@ impl Bridge {
 /// (id, mtime), so unchanged icons are not re-read and re-decoded every tick.
 #[derive(Clone, Default)]
 struct Caches {
+    console_stats: crate::console_stats::Cache,
     metrics: Arc<Mutex<HashMap<String, (f32, i32)>>>,
-    icons: Arc<Mutex<HashMap<String, (SystemTime, IconEntry)>>>,
+    icons: Arc<Mutex<IconCache>>,
+    refresh: Arc<Mutex<Refresh>>,
 }
 
-/// A decoded `server-icon.png` (straight RGBA8).
+#[derive(Default)]
+enum Refresh {
+    #[default]
+    Idle,
+    Running,
+    Pending,
+}
+
+/// Bounded presentation pixels only, never the full relaxed-mode raster.
 #[derive(Clone)]
 struct IconEntry {
-    rgba: Arc<Vec<u8>>,
-    width: u32,
-    height: u32,
+    pixels: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
 }
+type IconCache = HashMap<String, (String, SystemTime, IconEntry)>;
+const CARD_ICON_BYTES: usize = 2 * 1024 * 1024;
+const CARD_ICON_COUNT: usize = 256;
 
 impl IconEntry {
     fn to_image(&self) -> slint::Image {
-        let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-            self.rgba.as_slice(),
-            self.width,
-            self.height,
-        );
-        slint::Image::from_rgba8(buffer)
+        slint::Image::from_rgba8(self.pixels.clone())
+    }
+    fn allowed(&self, strict: bool) -> bool {
+        crate::services::server::config::icon_dimensions_allowed(
+            strict,
+            self.pixels.width(),
+            self.pixels.height(),
+        )
     }
 }
 
@@ -122,6 +145,13 @@ pub fn connect(window: &AppWindow, state: Arc<CoreState>) -> (SharedSink, Bridge
         state,
         crate::settings_view::SettingsDependencies::default(),
     )
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Bridge {
+    pub(crate) fn backup_test_dashboard(&self) -> crate::server_view::ServerBridge {
+        self._server_view.clone()
+    }
 }
 
 pub(crate) fn connect_with_settings(
@@ -225,13 +255,46 @@ pub(crate) fn connect_with_stage5d_dependencies(
     let (worlds_view, worlds_timer) = crate::worlds_view::connect(window, state.clone(), worlds);
     let (mods_view, mods_timer) = crate::mods_view::connect(window, state.clone(), mods);
     let details_view = crate::details_view::connect(window, state.clone(), details);
+    crate::native_events::connect(window, files_view.clone(), details_view.clone());
     let (players_view, players_timer) =
         crate::players_view::connect(window, state.clone(), players);
     let caches = Caches::default();
+    window
+        .global::<crate::SettingsModel>()
+        .on_server_icon_policy_changed({
+            let state = state.clone();
+            let weak = weak.clone();
+            let caches = caches.clone();
+            move || {
+                if state.strict_server_icons() {
+                    if let Some(app) = weak.upgrade() {
+                        let model = app.global::<crate::ServersModel>().get_items();
+                        for (index, mut item) in model.iter().enumerate() {
+                            let size = item.icon.size();
+                            if !crate::services::server::config::icon_dimensions_allowed(
+                                true,
+                                size.width,
+                                size.height,
+                            ) && size.width != 0
+                            {
+                                item.icon = Default::default();
+                                model.set_row_data(index, item);
+                            }
+                        }
+                    }
+                }
+                spawn_refresh(state.clone(), weak.clone(), caches.clone());
+            }
+        });
+    crate::console_stats::connect(window, state.clone(), caches.console_stats.clone());
     let (server_view, logs_timer) =
         crate::server_view::ServerBridge::connect(window, state.clone());
+    crate::backups_view::connect(window, state.clone(), server_view.clone());
+    let console_presentation = crate::console_presentation::connect(window);
+    let logs_presentation = crate::console_presentation::connect_logs(window);
     let provision_view =
         crate::provision_view::connect(window, state.clone(), provision_dependencies);
+    crate::display_name_view::connect(window, state.clone());
 
     // ── Event dispatcher ─────────────────────────────────────────────
     // Drains the channel sink on the tokio runtime and forwards every
@@ -257,11 +320,21 @@ pub(crate) fn connect_with_stage5d_dependencies(
                 let caches = caches.clone();
                 let server_view = server_view.clone();
                 let players_view = players_view.clone();
+                let received_epoch = state
+                    .directory_epoch
+                    .load(std::sync::atomic::Ordering::Acquire);
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(app) = weak.upgrade() else {
                         return;
                     };
                     for ev in events {
+                        if state
+                            .directory_epoch
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            == received_epoch
+                        {
+                            caches.console_stats.event(&state, &ev);
+                        }
                         server_view.event(&app, &ev);
                         players_view.event(&app, &ev);
                         apply_event(&state, &caches, &weak, ev);
@@ -326,6 +399,12 @@ pub(crate) fn connect_with_stage5d_dependencies(
         let weak = weak.clone();
         let sink = sink.clone();
         move |id| {
+            let Some(app) = weak.upgrade() else { return };
+            if crate::backups_view::blocks_server_action(&app, &id)
+                || crate::display_name_view::navigation_blocked(&app)
+            {
+                return;
+            }
             let state = state.clone();
             let weak = weak.clone();
             let sink = sink.clone();
@@ -361,6 +440,10 @@ pub(crate) fn connect_with_stage5d_dependencies(
         let weak = weak.clone();
         let sink = sink.clone();
         move |id| {
+            let Some(app) = weak.upgrade() else { return };
+            if crate::display_name_view::navigation_blocked(&app) {
+                return;
+            }
             let state = state.clone();
             let weak = weak.clone();
             let sink = sink.clone();
@@ -380,11 +463,22 @@ pub(crate) fn connect_with_stage5d_dependencies(
         let weak = weak.clone();
         let sink = sink.clone();
         move |id| {
+            let Some(app) = weak.upgrade() else { return };
+            if crate::backups_view::blocks_server_action(&app, &id)
+                || crate::display_name_view::navigation_blocked(&app)
+            {
+                return;
+            }
             let state = state.clone();
             let weak = weak.clone();
             let sink = sink.clone();
             let id = id.to_string();
             tokio::spawn(async move {
+                // A card may have opened the confirmation before the server
+                // stopped. Don't turn that stale Restart into Start.
+                if process::status(&state.process, &id).await.state != "running" {
+                    return;
+                }
                 if let Err(e) = process::stop(sink.as_ref(), &state.process, &id).await {
                     toast_error(&weak, e);
                     return;
@@ -412,34 +506,41 @@ pub(crate) fn connect_with_stage5d_dependencies(
         }
     });
 
+    window.global::<crate::ServersModel>().on_kill({
+        let view = server_view.clone();
+        let sink = sink.clone();
+        move |id| view.kill(&id, sink.clone())
+    });
     window.global::<crate::ServersModel>().on_delete({
         let state = state.clone();
         let weak = weak.clone();
         let sink = sink.clone();
         let caches = caches.clone();
+        let view = server_view.clone();
         move |id| {
+            let Some(app) = weak.upgrade() else { return };
+            if crate::backups_view::blocks_server_action(&app, &id)
+                || crate::display_name_view::navigation_blocked(&app)
+            {
+                return;
+            }
             let state = state.clone();
             let weak = weak.clone();
             let sink = sink.clone();
             let caches = caches.clone();
             let id = id.to_string();
-            tokio::spawn(async move {
-                let settings = state.settings.lock().await.clone();
-                match manager::delete_server(sink.as_ref(), &state.process, &settings, &id).await {
-                    Ok(()) => {
-                        // The folder is gone: drop this server's cache
-                        // entries (live metrics, decoded icon) which would
-                        // otherwise linger until the process ends.
-                        if let Ok(mut metrics) = caches.metrics.lock() {
-                            metrics.remove(&id);
-                        }
-                        if let Ok(mut icons) = caches.icons.lock() {
-                            icons.remove(&id);
-                        }
-                        toast_success(&weak, "Server deleted");
-                        spawn_refresh(state, weak, caches);
+            view.delete(&id.clone(), sink, move |success| {
+                if success {
+                    // The folder is gone: drop this server's cache
+                    // entries (live metrics, decoded icon) which would
+                    // otherwise linger until the process ends.
+                    if let Ok(mut metrics) = caches.metrics.lock() {
+                        metrics.remove(&id);
                     }
-                    Err(e) => toast_error(&weak, e),
+                    if let Ok(mut icons) = caches.icons.lock() {
+                        icons.remove(&id);
+                    }
+                    spawn_refresh(state, weak, caches);
                 }
             });
         }
@@ -463,6 +564,8 @@ pub(crate) fn connect_with_stage5d_dependencies(
     (
         sink,
         Bridge {
+            _console_presentation: console_presentation,
+            _logs_presentation: logs_presentation,
             _provision_view: provision_view,
             _timer: timer,
             _logs_timer: logs_timer,
@@ -583,32 +686,158 @@ fn mem_field(mem_bytes: Option<u64>) -> i32 {
 /// Spawns [`refresh`] on the tokio runtime (safe from the UI thread: the
 /// runtime context is entered for the whole event loop).
 fn spawn_refresh(state: Arc<CoreState>, weak: Weak<AppWindow>, caches: Caches) {
-    tokio::spawn(refresh(state, weak, caches));
+    {
+        let Ok(mut phase) = caches.refresh.lock() else {
+            return;
+        };
+        if !matches!(*phase, Refresh::Idle) {
+            *phase = Refresh::Pending;
+            return;
+        }
+        *phase = Refresh::Running;
+    }
+    tokio::spawn(async move {
+        loop {
+            refresh(&state, &weak, &caches).await;
+            let Ok(mut phase) = caches.refresh.lock() else {
+                return;
+            };
+            if matches!(*phase, Refresh::Pending) {
+                *phase = Refresh::Running;
+            } else {
+                *phase = Refresh::Idle;
+                return;
+            }
+        }
+    });
 }
 
-/// Rebuilds the whole card model off the UI thread, then swaps it in on the
-/// UI thread.
-async fn refresh(state: Arc<CoreState>, weak: Weak<AppWindow>, caches: Caches) {
-    if state.quitting.load(std::sync::atomic::Ordering::Acquire) {
-        return;
+/// An authoritative inventory and its publication fence travel together.
+/// Only this module can construct it; no metadata-only publication bypass.
+pub(crate) struct CardInventory {
+    settings: crate::services::settings::Settings,
+    epoch: u64,
+    revision: u64,
+    metas: Vec<manager::ServerMeta>,
+    origins: HashMap<String, Arc<crate::services::server::runtime::ExactDirectory>>,
+}
+impl CardInventory {
+    fn current(&self, state: &CoreState) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
+        !state.quitting.load(Acquire)
+            && state.directory_epoch.load(Acquire) == self.epoch
+            && state.servers_revision.load(Acquire) == self.revision
+            && state.strict_server_icons() == self.settings.require_64px_server_icons
     }
-    let settings = state.settings.lock().await.clone();
-    let epoch = state
-        .directory_epoch
-        .load(std::sync::atomic::Ordering::Acquire);
+}
+
+/// Shared by periodic refresh AND every successful Create/Import callback.
+/// Filesystem work never runs on the UI thread. Duplicate/mismatched IDs are
+/// filtered by manager::inventory before either rows or origins can be exposed.
+pub(crate) async fn scan_cards(state: &Arc<CoreState>) -> Result<CardInventory, String> {
+    let (settings, epoch) = {
+        let current = state.settings.lock().await;
+        (
+            current.clone(),
+            state
+                .directory_epoch
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+    };
     let revision = state
         .servers_revision
         .load(std::sync::atomic::Ordering::Acquire);
 
-    // Fast fs scan (a couple of server.json reads) — still kept off the
-    // async executor for cleanliness.
-    let metas = tokio::task::spawn_blocking({
+    let inventory = tokio::task::spawn_blocking({
         let settings = settings.clone();
-        move || manager::list_servers(&settings)
+        move || manager::inventory(&settings)
     })
     .await
-    .unwrap_or_default();
+    .map_err(|_| "Server inventory worker failed".to_string())?;
+    let origins = inventory
+        .iter()
+        .map(|entry| (entry.meta.id.clone(), entry.directory.clone()))
+        .collect();
+    let metas = inventory
+        .into_iter()
+        .map(|entry| entry.meta)
+        .collect::<Vec<_>>();
+    Ok(CardInventory {
+        settings,
+        epoch,
+        revision,
+        metas,
+        origins,
+    })
+}
 
+/// The sole full-inventory UI publication point. Check the fence after
+/// presentation assembly too; replace origins and rows in one UI turn, with no
+/// await/IO or observable callback between the two installations.
+fn publish_cards(
+    app: &AppWindow,
+    state: &CoreState,
+    snapshot: CardInventory,
+    assemble: impl FnOnce(Vec<manager::ServerMeta>) -> Vec<ServerItem>,
+) -> bool {
+    if !snapshot.current(state) {
+        return false;
+    }
+    let items = assemble(snapshot.metas.clone());
+    let Ok(mut installed) = state.card_origins.lock() else {
+        return false;
+    };
+    if !snapshot.current(state) {
+        return false;
+    }
+    *installed = snapshot.origins;
+    drop(installed);
+    app.global::<crate::ServersModel>()
+        .set_items(slint::ModelRc::new(VecModel::from(items)));
+    crate::server_view::sync_header(app);
+    true
+}
+
+/// Commit presentation preserves live status/icons for existing rows while
+/// refreshing metadata; new rows are stopped with unknown metrics as before.
+pub(crate) fn publish_created_cards(
+    app: &AppWindow,
+    state: &CoreState,
+    snapshot: CardInventory,
+) -> bool {
+    publish_cards(app, state, snapshot, |metas| {
+        let previous = app.global::<crate::ServersModel>().get_items();
+        metas
+            .into_iter()
+            .map(|meta| {
+                let mut row = previous
+                    .iter()
+                    .find(|r| r.id == meta.id)
+                    .unwrap_or_else(|| ServerItem {
+                        id: meta.id.clone().into(),
+                        status: "stopped".into(),
+                        players_online: -1,
+                        cpu_percent: -1.,
+                        ..Default::default()
+                    });
+                crate::server_card::apply_metadata(&mut row, &meta);
+                row
+            })
+            .collect()
+    })
+}
+
+/// Rebuilds the whole card model off the UI thread, then swaps it in on the
+/// UI thread through the same fenced publication used by Create/Import.
+async fn refresh(state: &Arc<CoreState>, weak: &Weak<AppWindow>, caches: &Caches) {
+    let Ok(snapshot) = scan_cards(state).await else {
+        return;
+    };
+    if !snapshot.current(state) {
+        return;
+    }
+    let settings = snapshot.settings.clone();
+    let metas = snapshot.metas.clone();
     let mut statuses: HashMap<String, StatusInfo> = HashMap::new();
     for meta in &metas {
         statuses.insert(
@@ -633,9 +862,11 @@ async fn refresh(state: Arc<CoreState>, weak: Weak<AppWindow>, caches: Caches) {
             .collect()
     };
 
+    let strict = settings.require_64px_server_icons;
     let icons = tokio::task::spawn_blocking({
         let settings = settings.clone();
         let metas = metas.clone();
+        let caches = caches.clone();
         move || collect_icons(&settings, &metas, &caches.icons)
     })
     .await
@@ -647,31 +878,39 @@ async fn refresh(state: Arc<CoreState>, weak: Weak<AppWindow>, caches: Caches) {
         .map(|guard| guard.clone())
         .unwrap_or_default();
 
-    let _ = slint::invoke_from_event_loop(move || {
+    #[cfg(test)]
+    state.refresh_delivery.wait().await;
+    let (delivered, done) = tokio::sync::oneshot::channel::<()>();
+    let state = state.clone();
+    let weak = weak.clone();
+    if slint::invoke_from_event_loop(move || {
+        // Release the single-flight worker only after the queued snapshot
+        // is consumed or discarded, not just after scheduling this closure.
+        let _delivery = delivered;
         let Some(app) = weak.upgrade() else { return };
-        if state
-            .directory_epoch
-            .load(std::sync::atomic::Ordering::Acquire)
-            != epoch
-            || state
-                .servers_revision
-                .load(std::sync::atomic::Ordering::Acquire)
-                != revision
-        {
-            return;
-        }
         let images: HashMap<String, slint::Image> = icons
             .iter()
+            .filter(|(_, entry)| entry.allowed(strict))
             .map(|(id, entry)| (id.clone(), entry.to_image()))
             .collect();
-        let items = build_items(metas, statuses, players_online, &metrics, &images);
-        app.global::<crate::ServersModel>()
-            .set_items(slint::ModelRc::from(Rc::new(VecModel::from(items))));
-        crate::server_view::sync_header(&app);
-    });
+        publish_cards(&app, &state, snapshot, |metas| {
+            build_items(metas, statuses, players_online, &metrics, &images)
+        });
+    })
+    .is_ok()
+    {
+        let _ = done.await;
+    }
 }
 
 // ─── Pure model assembly (unit-tested without an event loop) ─────────
+#[cfg(test)]
+pub(crate) fn refresh_for_test(
+    state: Arc<CoreState>,
+    weak: Weak<AppWindow>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move { refresh(&state, &weak, &Caches::default()).await })
+}
 
 /// Builds the UI card rows from service-side snapshots.
 ///
@@ -707,17 +946,21 @@ fn build_items(
             let players = players_online.get(&meta.id).copied().unwrap_or(-1);
             let is_proxy = meta.is_proxy();
             let icon = icons.get(&meta.id).cloned().unwrap_or_default();
+            let name_initial = crate::server_card::name_initial(&meta.name);
             let manager::ServerMeta {
                 id,
                 name,
                 core,
                 mc_version,
                 max_ram,
+                loader_version,
                 ..
             } = meta;
             ServerItem {
                 id: id.into(),
                 name: name.into(),
+                name_initial,
+                loader_version: loader_version.unwrap_or_default().into(),
                 status: status.into(),
                 core: core.into(),
                 mc_version: mc_version.into(),
@@ -741,11 +984,23 @@ fn build_items(
 fn collect_icons(
     settings: &crate::services::settings::Settings,
     metas: &[manager::ServerMeta],
-    cache: &Mutex<HashMap<String, (SystemTime, IconEntry)>>,
+    cache: &Mutex<IconCache>,
 ) -> HashMap<String, IconEntry> {
     let mut out = HashMap::new();
+    let mut next = IconCache::new();
+    let mut remaining = CARD_ICON_BYTES;
+    let strict = settings.require_64px_server_icons;
     for meta in metas {
-        let path = settings.server_folder(&meta.id).join("server-icon.png");
+        if out.len() >= CARD_ICON_COUNT || remaining < 4 {
+            break;
+        }
+        let root = settings.server_folder(&meta.id);
+        if !std::fs::symlink_metadata(&root)
+            .is_ok_and(|md| md.is_dir() && !crate::services::server::worlds::link_like(&md))
+        {
+            continue;
+        }
+        let path = root.join("server-icon.png");
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
@@ -755,17 +1010,13 @@ fn collect_icons(
         {
             continue;
         }
-        let key = format!(
-            "{}:{}:{}",
-            settings.server_folder(&meta.id).display(),
-            meta.id,
-            metadata.len()
-        );
+        let key = format!("{}:{}", root.display(), metadata.len());
         #[cfg(unix)]
         let key = {
             use std::os::unix::fs::MetadataExt;
             format!(
-                "{key}:{}:{}:{}",
+                "{key}:{}:{}:{}:{}",
+                metadata.dev(),
                 metadata.ino(),
                 metadata.ctime(),
                 metadata.ctime_nsec()
@@ -775,37 +1026,45 @@ fn collect_icons(
         let cached = cache
             .lock()
             .ok()
-            .and_then(|guard| guard.get(&key).cloned())
-            .filter(|(t, _)| *t == mtime)
-            .map(|(_, entry)| entry);
+            .and_then(|guard| guard.get(&meta.id).cloned())
+            .filter(|(stamp, t, _)| *stamp == key && *t == mtime)
+            .map(|(_, _, entry)| entry);
         let entry = match cached {
-            Some(entry) => entry,
+            Some(entry) if entry.allowed(strict) => entry,
+            Some(_) => continue,
             None => {
                 let Ok(Some(bytes)) = crate::services::server::config::read(
-                    &settings.server_folder(&meta.id),
+                    &root,
                     "server-icon.png",
                     crate::services::server::files::MAX_IMAGE_BYTES,
                 ) else {
                     continue;
                 };
-                let Some((width, height, rgba)) = decode_png(&bytes) else {
+                let Ok(Some(image)) =
+                    crate::services::server::config::icon_for_display(&bytes, strict)
+                else {
                     continue;
                 };
-                let entry = IconEntry {
-                    rgba: Arc::new(rgba),
-                    width,
-                    height,
-                };
-                if let Ok(mut guard) = cache.lock() {
-                    if guard.len() >= 256 {
-                        guard.clear();
-                    }
-                    guard.insert(key, (mtime, entry.clone()));
+                IconEntry {
+                    pixels: slint::SharedPixelBuffer::clone_from_slice(
+                        image.rgba.as_slice(),
+                        image.width,
+                        image.height,
+                    ),
                 }
-                entry
             }
         };
+        let Some(left) = remaining.checked_sub(entry.pixels.as_bytes().len()) else {
+            // Complete the bounded prefix, rather than decode arbitrarily
+            // many more large images just to fill a few leftover bytes.
+            break;
+        };
+        remaining = left;
+        next.insert(meta.id.clone(), (key, mtime, entry.clone()));
         out.insert(meta.id.clone(), entry);
+    }
+    if let Ok(mut cache) = cache.lock() {
+        *cache = next;
     }
     out
 }
@@ -813,11 +1072,9 @@ fn collect_icons(
 /// Decodes PNG bytes into straight (non-premultiplied) RGBA8.
 /// Anything the decoder cannot normalize into plain 8-bit channels is
 /// skipped (the card falls back to its placeholder glyph).
+#[cfg(test)]
 fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return None;
-    }
-    let image = crate::services::server::files::decode_image(bytes, "server-icon.png").ok()?;
+    let image = crate::services::server::config::icon_with_policy(bytes, false).ok()?;
     Some((image.width, image.height, image.rgba))
 }
 
@@ -840,10 +1097,6 @@ fn toast(weak: &Weak<AppWindow>, message: &str, kind: &str) {
 
 fn toast_error(weak: &Weak<AppWindow>, message: String) {
     toast(weak, &message, "error");
-}
-
-fn toast_success(weak: &Weak<AppWindow>, message: &str) {
-    toast(weak, message, "success");
 }
 
 #[cfg(test)]
@@ -978,6 +1231,18 @@ mod tests {
         assert!(items[0].is_proxy);
     }
 
+    #[test]
+    fn build_items_projects_existing_loader_and_unicode_initial() {
+        let mut m = meta("f", "сервер Fabric", 4096);
+        m.loader_version = Some("0.16.10".into());
+        let rows = build_default(vec![m], HashMap::new());
+        assert_eq!(rows[0].name_initial, "С");
+        assert_eq!(rows[0].loader_version, "0.16.10");
+        let rows = build_default(vec![meta("p", "Paper", 1024)], HashMap::new());
+        assert_eq!(rows[0].loader_version, "");
+        assert_eq!(rows[0].name_initial, "P");
+    }
+
     /// Encodes a 2×2 RGBA8 PNG with the given pixels.
     fn write_test_png(path: &std::path::Path, pixels: &[[u8; 4]]) {
         let file = std::fs::File::create(path).unwrap();
@@ -1022,31 +1287,41 @@ mod tests {
 
     #[test]
     fn collect_icons_decodes_once_then_uses_mtime_cache() {
-        let (settings, dir) = test_settings();
+        let (mut settings, dir) = test_settings();
+        settings.require_64px_server_icons = false;
         let folder = settings.server_folder("srv");
         std::fs::create_dir_all(&folder).unwrap();
         let icon_path = folder.join("server-icon.png");
         write_test_png(&icon_path, &[[7, 7, 7, 255]; 4]);
 
         let metas = vec![meta("srv", "Srv", 1024)];
-        let cache: Mutex<HashMap<String, (SystemTime, IconEntry)>> = Mutex::new(HashMap::new());
+        let cache = Mutex::new(IconCache::new());
 
         // First pass decodes.
         let first = collect_icons(&settings, &metas, &cache);
         let first_entry = first.get("srv").expect("icon must be collected");
-        assert_eq!((first_entry.width, first_entry.height), (2, 2));
+        assert_eq!(
+            (first_entry.pixels.width(), first_entry.pixels.height()),
+            (2, 2)
+        );
 
         // Second pass with the same mtime reuses the decoded Arc.
         let second = collect_icons(&settings, &metas, &cache);
         let second_entry = second.get("srv").unwrap();
-        assert!(Arc::ptr_eq(&first_entry.rgba, &second_entry.rgba));
+        assert_eq!(
+            first_entry.pixels.as_bytes().as_ptr(),
+            second_entry.pixels.as_bytes().as_ptr()
+        );
 
         // Rewriting the file changes its mtime → a fresh decode.
         std::thread::sleep(Duration::from_millis(20));
         write_test_png(&icon_path, &[[1, 1, 1, 255]; 4]);
         let third = collect_icons(&settings, &metas, &cache);
         let third_entry = third.get("srv").unwrap();
-        assert!(!Arc::ptr_eq(&first_entry.rgba, &third_entry.rgba));
+        assert_ne!(
+            first_entry.pixels.as_bytes().as_ptr(),
+            third_entry.pixels.as_bytes().as_ptr()
+        );
 
         // A server without an icon file is simply absent.
         let (settings2, dir2) = test_settings();
@@ -1056,6 +1331,81 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    #[test]
+    fn card_icons_bound_retained_and_published_pixels_under_many_relaxed_pngs() {
+        fn png(w: u32, h: u32) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&[9, 180, 42, 71].repeat((w * h) as usize))
+                .unwrap();
+            writer.finish().unwrap();
+            bytes
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings {
+            servers_dir: root.path().to_string_lossy().into(),
+            ..Default::default()
+        };
+        let exact = png(64, 64);
+        let large = png(384, 288);
+        let metas = std::iter::once(meta("exact", "Exact", 1024))
+            .chain((0..80).map(|i| meta(&format!("large-{i}"), "Large", 1024)))
+            .collect::<Vec<_>>();
+        for row in &metas {
+            let dir = settings.server_folder(&row.id);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(
+                dir.join("server-icon.png"),
+                if row.id == "exact" { &exact } else { &large },
+            )
+            .unwrap();
+        }
+        let cache = Mutex::new(IconCache::new());
+        let strict = collect_icons(&settings, &metas, &cache);
+        assert_eq!(strict.len(), 1);
+        assert_eq!(strict["exact"].pixels.as_bytes().len(), 64 * 64 * 4);
+        settings.require_64px_server_icons = false;
+        let bounded = collect_icons(&settings, &metas, &cache);
+        assert!(bounded.len() < metas.len());
+        let retained = cache
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(_, _, icon)| icon.pixels.as_bytes().len())
+            .sum::<usize>();
+        let rendered = bounded
+            .values()
+            .map(|entry| {
+                let image = entry.to_image();
+                let pixels = image.to_rgba8().unwrap();
+                assert_eq!(
+                    pixels.as_bytes().as_ptr(),
+                    entry.pixels.as_bytes().as_ptr(),
+                    "card shares cached pixels"
+                );
+                assert!(pixels.width() <= 96 && pixels.height() <= 96);
+                pixels.as_bytes().len()
+            })
+            .sum::<usize>();
+        assert_eq!(retained, rendered);
+        assert!(rendered <= CARD_ICON_BYTES && rendered > CARD_ICON_BYTES - 96 * 72 * 4);
+        assert_eq!(
+            &bounded["large-0"].pixels.as_bytes()[..4],
+            &[9, 180, 42, 71]
+        );
+        assert_eq!(bounded["large-0"].to_image().size().width, 96);
+        assert_eq!(bounded["large-0"].to_image().size().height, 72);
+        settings.require_64px_server_icons = true;
+        assert_eq!(collect_icons(&settings, &metas, &cache).len(), 1);
+        assert_eq!(
+            std::fs::read(settings.server_folder("large-0").join("server-icon.png")).unwrap(),
+            large
+        );
     }
 
     /// Isolated temp settings for fs-backed tests.

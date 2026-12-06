@@ -1,0 +1,24 @@
+import { Theme } from "theme.slint";
+import { FileAction } from "file-controls.slint";
+
+export component ConsoleAction inherits FileAction {
+    control-height: 34px; icon-size: 16px; corner-radius: 6px; icon-only: true;
+    external-hint: true;
+}
+
+// Passive, clamped overlay shared by both viewers. It never takes pointer/focus.
+export component LogActionHint inherits Rectangle {
+    in property <string> text;
+    in property <length> available-width;
+    in property <length> available-height;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <bool> above;
+    width: min(320px,root.available-width);
+    height: min(message.preferred-height+12px,root.available-height);
+    x: clamp(root.anchor-x + 17px - self.width/2,0px,max(0px,root.available-width - self.width));
+    y: clamp(root.above ? root.anchor-y - self.height - 6px : root.anchor-y + 6px,0px,max(0px,root.available-height - self.height));
+    background: Theme.surface3; border-width: 1px; border-color: Theme.edge; border-radius: 4px;
+    accessible-role: AccessibleRole.text; accessible-label: root.text;
+    message := Text { x: 8px; y: 6px; width: parent.width - 16px; text: root.text; color: Theme.fg; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+}

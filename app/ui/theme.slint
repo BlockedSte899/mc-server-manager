@@ -1,14 +1,17 @@
-// Colors are populated from services/theme.rs; these are the Dark defaults.
+// Colors are populated from services/theme.rs; Kanagawa Paper startup defaults.
 export global Theme {
-    in-out property <string> theme-id: "dark";
-    in-out property <color> surface0: #0b1220;
-    in-out property <color> surface1: #111a2e;
-    in-out property <color> surface2: #182338;
-    in-out property <color> surface3: #22304a;
-    in-out property <color> edge: #2a3a58;
-    in-out property <color> fg: #e6edf7;
-    in-out property <color> fg-dim: #8fa3bf;
-    in-out property <color> brand: #27c985;
-    in-out property <color> accent: #38bdf8;
-    in-out property <color> magenta: #c084fc;
+    in-out property <string> theme-id: "kanagawa-paper";
+    in-out property <color> surface0: #1f1f28;
+    in-out property <color> surface1: #2a2a37;
+    in-out property <color> surface2: #363646;
+    in-out property <color> surface3: #3f3f4d;
+    in-out property <color> edge: #435965;
+    // Significant enabled control outlines are separate from decorative edges.
+    // Derived only: saved palette colors/schema remain unchanged.
+    out property <color> control-border: self.theme-id == "zinc" ? #7f8997 : self.theme-id == "kanagawa-paper" ? #92968f : self.edge;
+    in-out property <color> fg: #dcd7ba;
+    in-out property <color> fg-dim: #c8c093;
+    in-out property <color> brand: #8ea49e;
+    in-out property <color> accent: #c4b28a;
+    in-out property <color> magenta: #938aa9;
 }

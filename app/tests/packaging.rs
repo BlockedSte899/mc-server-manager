@@ -13,6 +13,438 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
+const ORIGINAL_GPL_BYTES: usize = 34_670;
+const ICON_NOTICE_APPENDIX: &str = "\n===============================================================================\nThird-party icon notices (separate from the GNU GPL above)\n===============================================================================\n\nThe following notices apply only to the embedded Lucide/Feather icon artwork.\nThey do not change the application's GPL-3.0-only license.\nCanonical notice block: app/ui/icons/LICENSE (Lucide 0.460.1).\n\n";
+const FONT_NOTICE_APPENDIX: &str = "\n===============================================================================\nThird-party editor font notice (separate from the GNU GPL and icon notices above)\n===============================================================================\n\nThe following notice applies only to the embedded DejaVu Sans Mono 2.37 font.\nIt does not change the application's GPL-3.0-only license.\nCanonical notice block: app/ui/fonts/LICENSE.\n\n";
+const MONOCRAFT_NOTICE_APPENDIX: &str = "\n===============================================================================\nThird-party Monocraft font notice (separate from the application GNU GPL)\n===============================================================================\n\nMonocraft 4.2.1 Regular and Bold, unmodified official release faces.\nThese font files remain licensed under the SIL Open Font License, Version 1.1,\nnot the application's GPL. Bundling does not relicense the font or the program.\nCanonical notice block: app/ui/fonts/Monocraft-OFL.txt.\n\n";
+
+// Source-text assertions tolerate checkout CRLF, nothing else. In particular,
+// bare CR, all other bytes and the complete notice text remain meaningful.
+// Never use this normalization for copied payload byte/SHA integrity checks.
+fn normalize_notice_newlines(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &byte)| {
+            if byte == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                None
+            } else {
+                Some(byte)
+            }
+        })
+        .collect()
+}
+
+fn icon_license_text_matches(license: &[u8], canonical: &[u8]) -> bool {
+    let license = normalize_notice_newlines(license);
+    let canonical = normalize_notice_newlines(canonical);
+    license.len() >= ORIGINAL_GPL_BYTES
+        && format!("{:x}", Sha256::digest(&license[..ORIGINAL_GPL_BYTES]))
+            == "b6a8bf63ae2c95b0aa256ee774680d7bd18f21f457da75466f7610b3b16acc4e"
+        && license[ORIGINAL_GPL_BYTES..]
+            == [
+                ICON_NOTICE_APPENDIX.as_bytes(),
+                canonical.as_slice(),
+                FONT_NOTICE_APPENDIX.as_bytes(),
+                normalize_notice_newlines(include_bytes!("../ui/fonts/LICENSE")).as_slice(),
+                MONOCRAFT_NOTICE_APPENDIX.as_bytes(),
+                normalize_notice_newlines(include_bytes!("../ui/fonts/Monocraft-OFL.txt"))
+                    .as_slice(),
+            ]
+            .concat()
+        && canonical.starts_with(b"ISC License\n")
+        && canonical
+            .windows(b"Feather portions".len())
+            .any(|w| w == b"Feather portions")
+}
+
+#[test]
+fn monocraft_notice_requires_full_canonical_copyright_ofl_and_no_trailing_payload() {
+    let license = fs::read_to_string(root().join("LICENSE")).unwrap();
+    let canonical = fs::read(root().join("app/ui/icons/LICENSE")).unwrap();
+    let ofl = fs::read_to_string(root().join("app/ui/fonts/Monocraft-OFL.txt")).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha256::digest(ofl.as_bytes())),
+        "f69c147003e052dbc9d96c40a9f73647e72766cfda95a597b94ed827fe25acb1"
+    );
+    assert!(icon_license_text_matches(license.as_bytes(), &canonical));
+    assert!(
+        license.ends_with(&ofl),
+        "complete canonical OFL is the exact last block"
+    );
+    let copyright = ofl.lines().next().unwrap();
+    let missing_copyright = license.replace(copyright, "");
+    let altered_ofl = license.replace("may be sold by itself.", "may be sold separately.");
+    let truncated_ofl = license[..license.len() - 40].to_string();
+    let trailing_payload = format!("{license}unapproved trailing payload\n");
+    let missing_ofl = license.strip_suffix(&ofl).unwrap().to_string();
+    for (name, invalid) in [
+        ("missing copyright", missing_copyright),
+        ("altered OFL", altered_ofl),
+        ("truncated OFL", truncated_ofl),
+        ("extra tail", trailing_payload),
+        ("missing OFL", missing_ofl),
+    ] {
+        assert_ne!(
+            invalid, license,
+            "negative fixture actually changed: {name}"
+        );
+        assert!(
+            !icon_license_text_matches(invalid.as_bytes(), &canonical),
+            "{name}"
+        );
+        assert!(
+            !icon_license_text_matches(invalid.replace('\n', "\r\n").as_bytes(), &canonical),
+            "CRLF {name}"
+        );
+    }
+}
+
+#[test]
+fn editor_font_is_unmodified_licensed_and_covers_equal_width_latin_cyrillic_greek() {
+    let font = fs::read(root().join("app/ui/fonts/DejaVuSansMono.ttf")).unwrap();
+    assert_eq!(font.len(), 343096);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&font)),
+        "9d9bfebceb1c3f6f4ad383ded568a6926086208f43f7f92f92f7e93a1383fa38"
+    );
+    // Tiny read-only SFNT inspection, no new font/parser dependency. Tests the
+    // distributed bytes, not a guessed family string or availability on the OS.
+    fn u16_at(b: &[u8], i: usize) -> u16 {
+        u16::from_be_bytes(b[i..i + 2].try_into().unwrap())
+    }
+    fn u32_at(b: &[u8], i: usize) -> u32 {
+        u32::from_be_bytes(b[i..i + 4].try_into().unwrap())
+    }
+    let table = |tag: &[u8]| {
+        let i = (0..usize::from(u16_at(&font, 4)))
+            .map(|i| 12 + 16 * i)
+            .find(|i| &font[*i..*i + 4] == tag)
+            .unwrap();
+        let start = u32_at(&font, i + 8) as usize;
+        &font[start..start + u32_at(&font, i + 12) as usize]
+    };
+    let names = table(b"name");
+    let mut license = None;
+    let mut family = None;
+    for i in 0..usize::from(u16_at(names, 2)) {
+        let at = 6 + 12 * i;
+        if u16_at(names, at) == 3 && u16_at(names, at + 4) == 1033 {
+            let id = u16_at(names, at + 6);
+            let start = usize::from(u16_at(names, 4)) + usize::from(u16_at(names, at + 10));
+            let len = usize::from(u16_at(names, at + 8));
+            let words = names[start..start + len]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_be_bytes(*b))
+                .collect::<Vec<_>>();
+            let text = String::from_utf16(&words).unwrap();
+            if id == 13 {
+                license = Some(text);
+            } else if id == 1 {
+                family = Some(text);
+            }
+        }
+    }
+    assert_eq!(family.as_deref(), Some("DejaVu Sans Mono"));
+    assert_eq!(
+        license.unwrap().trim_end(),
+        String::from_utf8(normalize_notice_newlines(
+            &fs::read(root().join("app/ui/fonts/LICENSE")).unwrap()
+        ))
+        .unwrap()
+        .trim_end()
+    );
+    let distributed = fs::read(root().join("LICENSE")).unwrap();
+    assert!(icon_license_text_matches(
+        &distributed,
+        &fs::read(root().join("app/ui/icons/LICENSE")).unwrap()
+    ));
+    let mut corrupted = distributed.clone();
+    *corrupted.last_mut().unwrap() = b'X';
+    assert!(
+        !icon_license_text_matches(
+            &corrupted,
+            &fs::read(root().join("app/ui/icons/LICENSE")).unwrap()
+        ),
+        "font notice corruption is not ignored"
+    );
+    let hhea = table(b"hhea");
+    assert_eq!(
+        u16_at(hhea, 8),
+        0,
+        "embedded face has zero leading for integral line-box calibration"
+    );
+    let cmap = table(b"cmap");
+    let sub = (0..usize::from(u16_at(cmap, 2)))
+        .map(|i| 4 + 8 * i)
+        .find_map(|i| {
+            let start = u32_at(cmap, i + 4) as usize;
+            (u16_at(cmap, start) == 4).then_some(&cmap[start..])
+        })
+        .unwrap();
+    let count = usize::from(u16_at(sub, 6)) / 2;
+    let glyph = |ch: char| {
+        let c = ch as u16;
+        let i = (0..count).find(|i| c <= u16_at(sub, 14 + 2 * i)).unwrap();
+        let start = u16_at(sub, 16 + 2 * count + 2 * i);
+        assert!(c >= start, "missing {ch}");
+        let delta = u16_at(sub, 16 + 4 * count + 2 * i);
+        let range_at = 16 + 6 * count + 2 * i;
+        let range = u16_at(sub, range_at);
+        let g = if range == 0 {
+            c.wrapping_add(delta)
+        } else {
+            let g = u16_at(
+                sub,
+                range_at + usize::from(range) + usize::from(c - start) * 2,
+            );
+            if g == 0 {
+                0
+            } else {
+                g.wrapping_add(delta)
+            }
+        };
+        assert_ne!(g, 0, "missing {ch}");
+        usize::from(g)
+    };
+    let hmtx = table(b"hmtx");
+    let n = usize::from(u16_at(hhea, 34));
+    let advances = "iW0.ЖяΩλ"
+        .chars()
+        .map(|c| u16_at(hmtx, 4 * glyph(c).min(n - 1)))
+        .collect::<Vec<_>>();
+    assert!(advances.iter().all(|w| *w == advances[0]));
+    assert!(advances[0] > 0);
+}
+
+#[test]
+fn distributed_icon_notices_preserve_original_gpl_and_match_canonical_bytes() {
+    let license = fs::read(root().join("LICENSE")).unwrap();
+    let canonical = fs::read(root().join("app/ui/icons/LICENSE")).unwrap();
+    assert!(
+        icon_license_text_matches(&license, &canonical),
+        "The original GPL prefix and complete canonical ISC/Feather MIT appendix must match"
+    );
+    // Reading the current canonical file (not a duplicated test literal) means
+    // an upstream-notice edit fails unless the distributed root copy follows.
+}
+
+#[test]
+fn icon_notice_text_comparison_accepts_checkout_newlines_but_rejects_changes() {
+    assert_eq!(normalize_notice_newlines(b"a\r\nb\rc\n"), b"a\nb\rc\n");
+    let license = normalize_notice_newlines(&fs::read(root().join("LICENSE")).unwrap());
+    let canonical =
+        normalize_notice_newlines(&fs::read(root().join("app/ui/icons/LICENSE")).unwrap());
+    let as_crlf = |bytes: &[u8]| {
+        String::from_utf8(bytes.to_vec())
+            .unwrap()
+            .replace('\n', "\r\n")
+            .into_bytes()
+    };
+    let crlf_license = as_crlf(&license);
+    let crlf_canonical = as_crlf(&canonical);
+    assert!(
+        icon_license_text_matches(&license, &canonical),
+        "LF originals"
+    );
+    assert!(
+        icon_license_text_matches(&crlf_license, &crlf_canonical),
+        "Valid CRLF checkout must preserve the frozen LF GPL length/hash and complete notices"
+    );
+    assert!(
+        icon_license_text_matches(&license, &crlf_canonical),
+        "Mixed checkout: LF root/CRLF canonical"
+    );
+    assert!(
+        icon_license_text_matches(&crlf_license, &canonical),
+        "Mixed checkout: CRLF root/LF canonical"
+    );
+    assert_ne!(Sha256::digest(&license), Sha256::digest(&crlf_license));
+    let staging = tempfile::tempdir().unwrap();
+    for (name, payload) in [("lf", &license), ("crlf", &crlf_license)] {
+        let source = staging.path().join(format!("{name}-LICENSE"));
+        fs::write(&source, payload).unwrap();
+        stage_license(&source, &staging.path().join(name).join("LICENSE"), payload);
+    }
+
+    let mut altered_gpl = license.clone();
+    altered_gpl[0] = b'X';
+    assert!(!icon_license_text_matches(&altered_gpl, &canonical));
+    let root_text = String::from_utf8(license.clone()).unwrap();
+    let altered_notice =
+        root_text.replace("held by Lucide Contributors", "held by Xucide Contributors");
+    assert_ne!(altered_notice.as_bytes(), license);
+    assert!(!icon_license_text_matches(
+        altered_notice.as_bytes(),
+        &canonical
+    ));
+    let missing_permission = root_text.replace(
+        "Permission to use, copy, modify, and/or distribute this software for any\n",
+        "",
+    );
+    assert_ne!(missing_permission.as_bytes(), license);
+    assert!(!icon_license_text_matches(
+        missing_permission.as_bytes(),
+        &canonical
+    ));
+    let bare_cr = root_text.replacen("GNU", "G\rNU", 1);
+    assert!(
+        !icon_license_text_matches(bare_cr.as_bytes(), &canonical),
+        "Bare CR is meaningful, not whitespace to discard"
+    );
+    for invalid in [
+        altered_gpl.as_slice(),
+        altered_notice.as_bytes(),
+        missing_permission.as_bytes(),
+        bare_cr.as_bytes(),
+    ] {
+        assert!(
+            !icon_license_text_matches(&as_crlf(invalid), &crlf_canonical),
+            "Invalid contents must also fail under CRLF checkout"
+        );
+    }
+}
+
+fn stage_license(source: &Path, target: &Path, expected: &[u8]) {
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::copy(source, target).unwrap();
+    let staged = fs::read(target).unwrap();
+    assert_eq!(Sha256::digest(&staged), Sha256::digest(expected));
+    assert_eq!(staged, expected);
+    let ofl = fs::read(root().join("app/ui/fonts/Monocraft-OFL.txt")).unwrap();
+    // LF and CRLF checkout staging retain their exact source bytes above;
+    // after newline-only normalization they contain the complete canonical OFL.
+    assert!(normalize_notice_newlines(&staged).ends_with(&normalize_notice_newlines(&ofl)));
+    assert!(icon_license_text_matches(
+        &staged,
+        &fs::read(root().join("app/ui/icons/LICENSE")).unwrap()
+    ));
+}
+
+#[test]
+fn all_existing_distribution_paths_reuse_the_complete_root_license_payload() {
+    // Mapping/staging/collector regression, NOT a native installer/package build.
+    let root = root().canonicalize().unwrap();
+    let bytes = fs::read(root.join("LICENSE")).unwrap();
+    let staged = tempfile::tempdir().unwrap();
+    let license_path = root.join("LICENSE");
+    for platform in ["linux", "windows"] {
+        let config = tools::config(&root, platform).unwrap();
+        assert_eq!(config["licenseFile"], license_path.to_str().unwrap());
+        if platform == "linux" {
+            for kind in ["appimage", "deb"] {
+                let target = config[kind]["files"][license_path.to_str().unwrap()]
+                    .as_str()
+                    .unwrap();
+                assert_eq!(target, "usr/share/licenses/mc-server-manager/LICENSE");
+                stage_license(
+                    &license_path,
+                    &staged.path().join(kind).join(target),
+                    &bytes,
+                );
+            }
+        } else {
+            assert_eq!(config["formats"], serde_json::json!(["nsis", "wix"]));
+            assert_eq!(
+                config["wix"]["languages"],
+                serde_json::json!(["en-US", "ru-RU"])
+            );
+            let resources = config["resources"].as_array().unwrap();
+            let licenses = resources
+                .iter()
+                .filter(|r| r["target"] == "LICENSE")
+                .collect::<Vec<_>>();
+            assert_eq!(licenses.len(), 1);
+            let source = Path::new(licenses[0]["src"].as_str().unwrap());
+            assert_eq!(source, license_path);
+            for format in ["nsis", "wix-en-US", "wix-ru-RU"] {
+                stage_license(source, &staged.path().join(format).join("LICENSE"), &bytes);
+            }
+        }
+    }
+    let rpm_script = fs::read_to_string(root.join("scripts/build-rpm.sh")).unwrap();
+    assert!(rpm_script.contains(
+        "install -m644 LICENSE README.md packaging/brassmc.desktop packaging/zincmc.desktop packaging/mc-server-manager.desktop packaging/dev.mcsm.manager.desktop \"$stage/payload/\""
+    ));
+    let spec = fs::read_to_string(root.join("packaging/mc-server-manager.spec")).unwrap();
+    assert!(spec.contains("install -Dm644 %{mcsm_payload}/LICENSE %{buildroot}%{_datadir}/licenses/mc-server-manager/LICENSE"));
+    assert!(spec.contains("%license %{_datadir}/licenses/mc-server-manager/LICENSE"));
+    stage_license(
+        &license_path,
+        &staged.path().join("rpm-stage/payload/LICENSE"),
+        &bytes,
+    );
+    stage_license(
+        &staged.path().join("rpm-stage/payload/LICENSE"),
+        &staged
+            .path()
+            .join("rpm/usr/share/licenses/mc-server-manager/LICENSE"),
+        &bytes,
+    );
+    let nix = fs::read_to_string(root.join("flake.nix")).unwrap();
+    assert!(
+        nix.contains("install -Dm644 ${./LICENSE} $out/share/licenses/mc-server-manager/LICENSE")
+    );
+    stage_license(
+        &license_path,
+        &staged
+            .path()
+            .join("nix/share/licenses/mc-server-manager/LICENSE"),
+        &bytes,
+    );
+
+    // Existing extraction gates remain mandatory byte/SHA checks of the SAME
+    // root file, not a separate stale notice or a cargo-packager MIT alias.
+    let linux_inspect = fs::read_to_string(root.join("scripts/inspect-linux-packages.sh")).unwrap();
+    assert!(linux_inspect
+        .contains("cmp LICENSE \"$payload/usr/share/licenses/mc-server-manager/LICENSE\""));
+    let win_inspect =
+        fs::read_to_string(root.join("scripts/inspect-windows-packages.ps1")).unwrap();
+    assert!(win_inspect.contains("@('LICENSE', 'README.md', 'LICENSE_MIT', 'icon.ico')"));
+    assert!(win_inspect
+        .contains("$expected = (Get-FileHash (Join-Path $root $source) -Algorithm SHA256).Hash"));
+    assert!(win_inspect.contains(
+        "if ((Get-FileHash $file.FullName -Algorithm SHA256).Hash -ne $expected) { throw"
+    ));
+
+    // Exercise the real existing collector with the actual notice-bearing
+    // LICENSE, while all installer bodies are explicitly inert fixture bytes.
+    for platform in ["linux", "windows"] {
+        let fixture = fixture();
+        fs::copy(&license_path, fixture.path().join("LICENSE")).unwrap();
+        let input = fixture.path().join(format!("target/packages/{platform}"));
+        fs::create_dir_all(&input).unwrap();
+        let names: &[&str] = if platform == "linux" {
+            &[
+                "mc_1.1.7_amd64.AppImage",
+                "mc_1.1.7_amd64.deb",
+                "mc-1.1.7-1.x86_64.rpm",
+            ]
+        } else {
+            &[
+                "mc_1.1.7_x64-setup.exe",
+                "mc_1.1.7_x64_en-US.msi",
+                "mc_1.1.7_x64_ru-RU.msi",
+            ]
+        };
+        for name in names {
+            fs::write(
+                input.join(name),
+                b"Inert packaging-helper test fixture, not a native installer",
+            )
+            .unwrap();
+        }
+        let output = tools::collect(fixture.path(), platform).unwrap();
+        assert_eq!(
+            Sha256::digest(fs::read(output.join("LICENSE")).unwrap()),
+            Sha256::digest(&bytes)
+        );
+        assert_eq!(fs::read(output.join("LICENSE")).unwrap(), bytes);
+    }
+}
+
 #[test]
 fn workspace_layout_license_and_no_legacy_framework() {
     let root = root();
@@ -63,7 +495,10 @@ fn workspace_layout_license_and_no_legacy_framework() {
                 | "javascriptcore-rs"
         ));
     }
-    let license = fs::read_to_string(root.join("LICENSE")).unwrap();
+    let license = String::from_utf8(normalize_notice_newlines(
+        &fs::read(root.join("LICENSE")).unwrap(),
+    ))
+    .unwrap();
     assert!(license.starts_with("GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007"));
     assert!(license.len() > 34_000 && license.contains("END OF TERMS AND CONDITIONS"));
 }
@@ -95,8 +530,27 @@ fn packager_paths_resources_and_runtime_dependencies_are_explicit() {
         let config = tools::config(&root, platform).unwrap();
         assert_eq!(config["version"], tools::workspace_version(&root).unwrap());
         assert_eq!(config["identifier"], "dev.mcsm.manager");
-        assert_eq!(config["binaries"][0]["path"], "mc-server-manager");
+        assert_eq!(config["productName"], "BrassMC");
+        assert_eq!(config["name"], "brassmc");
+        assert_eq!(
+            config["binaries"][0]["path"],
+            if platform == "windows" {
+                "mc-server-manager"
+            } else {
+                "brassmc"
+            }
+        );
+        assert_eq!(
+            config["binaries"][1]["path"],
+            if platform == "windows" {
+                "brassmc"
+            } else {
+                "mc-server-manager"
+            }
+        );
         assert_eq!(config["binaries"][0]["main"], true);
+        assert_eq!(config["binaries"][2]["path"], "zincmc");
+        assert_eq!(config["binaries"][2]["main"], false);
         for icon in config["icons"].as_array().unwrap() {
             assert!(Path::new(icon.as_str().unwrap()).is_file());
         }
@@ -159,6 +613,7 @@ fn packager_paths_resources_and_runtime_dependencies_are_explicit() {
                 .get("English")
                 .is_none());
             for path in [
+                &config["nsis"]["installerIcon"],
                 &config["nsis"]["template"],
                 &config["nsis"]["customLanguageFiles"]["Russian"],
             ] {
@@ -228,7 +683,15 @@ fn artifact_collection_requires_all_formats_and_refuses_overwrites() {
     let out = tools::collect(dir.path(), "linux").unwrap();
     assert_eq!(
         fs::read(out.join("mc-server-manager_amd64.AppImage")).unwrap(),
-        fs::read(out.join("MC-Server-Manager_1.1.7_amd64.AppImage")).unwrap()
+        fs::read(out.join("brassmc_1.1.7_amd64.AppImage")).unwrap()
+    );
+    assert_eq!(
+        fs::read(out.join("zincmc_amd64.AppImage")).unwrap(),
+        fs::read(out.join("mc-server-manager_amd64.AppImage")).unwrap()
+    );
+    assert_eq!(
+        fs::read(out.join("brassmc_amd64.AppImage")).unwrap(),
+        fs::read(out.join("mc-server-manager_amd64.AppImage")).unwrap()
     );
     assert_eq!(fs::read(out.join("LICENSE")).unwrap(), b"license fixture");
     assert!(tools::collect(dir.path(), "linux").is_err());
@@ -276,6 +739,12 @@ fn windows_fixture() -> tempfile::TempDir {
         )
         .unwrap();
     }
+    fs::create_dir_all(dir.path().join("app/icons")).unwrap();
+    fs::copy(
+        root().join("app/icons/icon.ico"),
+        dir.path().join("app/icons/icon.ico"),
+    )
+    .unwrap();
     dir
 }
 
@@ -287,6 +756,13 @@ fn generated_config_is_owned_new_and_root_relative() {
     // cwd, not this fixture). Relative paths would resolve to the wrong tree.
     let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(value["version"], "1.1.7");
+    let icon = Path::new(value["nsis"]["installerIcon"].as_str().unwrap());
+    assert!(icon.is_absolute());
+    assert_eq!(icon, dir.path().join("app/icons/icon.ico"));
+    assert_eq!(
+        fs::read(icon).unwrap(),
+        fs::read(root().join("app/icons/icon.ico")).unwrap()
+    );
     let license = value["resources"]
         .as_array()
         .unwrap()
@@ -401,7 +877,7 @@ fn windows_collection_requires_both_localized_installers() {
     )
     .unwrap();
     let out = tools::collect(dir.path(), "windows").unwrap();
-    assert!(out.join("mc-server-manager_1.1.7_x64_ru-RU.msi").is_file());
+    assert!(out.join("brassmc_1.1.7_x64_ru-RU.msi").is_file());
     assert_eq!(
         fs::read(out.join("cargo-packager-LICENSE_MIT")).unwrap(),
         b"third-party license fixture"
@@ -499,6 +975,11 @@ fn nsis_guard_is_used_by_production_and_native_harness_without_msi_flags_or_dele
         .split_once("FunctionEnd")
         .unwrap()
         .0;
+    assert!(resolver.contains("StrCmp $0 \"${PRODUCTNAME}\" mcsm_display_owned"));
+    assert!(resolver.contains("StrCmp $0 \"${LEGACYPRODUCTNAME}\" 0 mcsm_resolve_done"));
+    assert!(template.contains("!define UNINSTKEY \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${LEGACYPRODUCTNAME}\""));
+    assert!(template
+        .contains("!define MANUPRODUCTKEY \"Software\\${MANUFACTURER}\\${LEGACYPRODUCTNAME}\""));
     // The executable path itself may normalize successfully at a drive root.
     // Its DERIVED parent must be normalized and rejected if empty, before any
     // existence checks, registry-root comparisons or valid/fallback assignment.

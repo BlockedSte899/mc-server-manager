@@ -1,0 +1,145 @@
+// Scoped Files controls: compact desktop geometry, no change to shared buttons.
+import { Theme } from "theme.slint";
+import { Icons, UiIcon, IconHint, IconColors } from "icons.slint";
+import { TestProbe } from "widgets.slint";
+import { ButtonInput } from "button-input.slint";
+
+export component FileAction inherits Rectangle {
+    private property <int> focus-serial;
+    private property <bool> keyboard-armed: true;
+    private property <bool> keyboard-focus: focus.has-focus && root.keyboard-armed && root.focus-serial == ButtonInput.pointer-serial;
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> icon-only;
+    in property <bool> enabled: true;
+    in property <bool> selected;
+    in property <bool> checkable;
+    in property <bool> danger;
+    in property <bool> primary: false; // editor Save opts in; Files defaults unchanged
+    in property <bool> focus-on-activate: true;
+    in property <string> hint;
+    // Console opts into a parent-bounded overlay; other callers keep Tooltip.
+    in property <bool> external-hint: false;
+    out property <bool> hint-hovered: root.enabled && area.has-hover;
+    out property <bool> hint-active: root.external-hint && root.enabled && !root.hint-dismissed && (area.has-hover || root.keyboard-focus);
+    out property <string> hint-text: root.hint == "" ? root.label : root.hint;
+    private property <bool> hint-dismissed;
+    // Consume a real hover entry once; disabling/re-enabling under a stationary
+    // pointer is not a new discovery cycle.
+    private property <bool> hint-pointer-left: true;
+    changed enabled => { if !root.enabled { root.hint-dismissed = true; } }
+    in property <length> control-height: 28px;
+    in property <length> icon-size: 14px;
+    in property <length> corner-radius: 5px;
+    callback focused();
+    // Immediate notification for owners that must move focus before removing a button.
+    callback focus-state-changed(bool);
+    callback clicked();
+    // One activation path. A programmatic focus notification may be deferred
+    // until after clicked (Copy briefly focuses its native clipboard bridge).
+    // It must not re-arm the hint for this same interaction.
+    function activate(pointer: bool) {
+        if root.enabled {
+            root.hint-dismissed = true;
+            // Keyboard/accessibility activation may happen with the pointer
+            // already outside. There will be no subsequent has-hover=false
+            // edge in that case: the NEXT real entry must still re-arm.
+            root.hint-pointer-left = !area.has-hover;
+            if pointer { ButtonInput.pointer-activated(); root.keyboard-armed = false; }
+            else { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; }
+            if root.focus-on-activate { focus.focus(); }
+            if pointer { root.keyboard-armed = false; }
+            root.clicked();
+            if pointer { root.keyboard-armed = false; }
+            root.hint-dismissed = true;
+        }
+    }
+    min-height: root.control-height; max-height: root.control-height; vertical-stretch: 0; horizontal-stretch: 0;
+    min-width: root.icon-only ? root.control-height : caption.preferred-width + (root.icon.width > 0 ? 35px : 16px);
+    preferred-width: self.min-width; max-width: self.min-width;
+    private property <bool> active-hover: root.enabled && area.has-hover;
+    private property <color> primary-fill: root.active-hover ? Theme.accent.mix(#000000,0.85) : Theme.accent;
+    background: root.primary ? root.primary-fill : root.active-hover ? Theme.surface3 : root.selected ? Theme.accent.mix(Theme.surface2,0.18) : Theme.surface2.with-alpha(0.5);
+    border-radius: root.corner-radius; border-width: (root.enabled && root.keyboard-focus) || root.selected ? 1px : 0px;
+    border-color: Theme.accent; opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button; accessible-label: root.label; accessible-description: root.hint == "" ? root.label : root.hint; accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable; accessible-checked: root.selected;
+    accessible-action-default => { root.activate(false); }
+    forward-focus: focus;
+    probe-focus := TestProbe { x: 0px; y: 0px; value: root.keyboard-focus ? "focused" : "unfocused"; }
+    // External-hint controls observe genuine pointer exits even while disabled.
+    // Slint's disabled TouchArea synthesizes has-hover=false and ignores later
+    // motion; it cannot distinguish re-enabling from a real hover entry. Clicks
+    // still go through activate's enabled guard. Files/editor routing is unchanged.
+    area := TouchArea { enabled: root.enabled || root.external-hint; mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        changed has-hover => {
+            if root.external-hint {
+                if !self.has-hover { root.hint-pointer-left = true; }
+                else if root.enabled && root.hint-pointer-left { root.hint-dismissed = false; root.hint-pointer-left = false; }
+            } else if self.has-hover { root.hint-dismissed = false; }
+        }
+        clicked => { root.activate(true); }
+    }
+    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        changed has-focus => { if self.has-focus && root.enabled { if root.keyboard-armed { root.focus-serial = ButtonInput.pointer-serial; } root.focused(); } }
+        focus-changed-event(reason) => {
+            if self.has-focus && (reason == FocusReason.tab-navigation || reason == FocusReason.programmatic) { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; root.hint-dismissed = false; }
+            // Window activation does not change which item owns logical focus.
+            if reason != FocusReason.window-activation { root.focus-state-changed(self.has-focus); }
+        }
+        key-pressed(event) => {
+            if root.external-hint && root.enabled && event.text == Key.Escape { root.hint-dismissed = true; return accept; }
+            if root.enabled && root.keyboard-focus && (event.text == Key.Return || event.text == " ") { root.activate(false); return accept; } reject
+        }
+    }
+    private property <color> ink: root.primary ? IconColors.ink(root.primary-fill) : root.danger ? (Theme.surface0.red + Theme.surface0.green + Theme.surface0.blue > 384 ? #b91c1c : #f87171) : Theme.fg;
+    glyph := UiIcon { x: root.icon-only ? (root.width - self.width)/2 : 8px; y: (root.height - self.height)/2; width: root.icon-size; height: root.icon-size; source: root.icon; ink: root.ink; }
+    caption := Text { x: root.icon-only ? 0px : root.icon.width > 0 ? 27px : 8px; y: 0px; height: root.control-height; width: root.icon-only ? 0px : max(0px,parent.width - self.x - 8px); text: root.icon-only ? "" : root.label; color: root.ink; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+    if root.enabled && !root.external-hint && !root.hint-dismissed : Tooltip { IconHint { text: root.hint-text; } }
+}
+
+// Controlled selector: keyboard/options report intent, never rebind sort state.
+export component FileSort inherits Rectangle {
+    in property <[string]> model;
+    in property <int> current-index;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback selected(int);
+    min-height: 28px; max-height: 28px; min-width: 120px; max-width: 120px;
+    vertical-stretch: 0; horizontal-stretch: 0;
+    background: Theme.surface2; border-radius: 5px; border-width: 1px;
+    border-color: root.enabled && focus.has-focus ? Theme.accent : Theme.control-border;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: combobox; accessible-label: root.label; accessible-value: root.model[root.current-index]; accessible-enabled: root.enabled;
+    accessible-expandable: true; accessible-action-expand => { if root.enabled { popup.show(); } }
+    forward-focus: focus;
+    changed enabled => { if !root.enabled { popup.close(); } }
+    function choose(index: int) { if root.enabled && index >= 0 && index < root.model.length { root.selected(index); } }
+    function key(event: KeyEvent) -> EventResult {
+        if !root.enabled { return reject; }
+        if event.text == Key.Home { root.choose(0); return accept; }
+        if event.text == Key.End { root.choose(root.model.length - 1); return accept; }
+        if event.text == Key.DownArrow { root.choose(min(root.current-index + 1,root.model.length - 1)); return accept; }
+        if event.text == Key.UpArrow { root.choose(max(root.current-index - 1,0)); return accept; }
+        if event.text == Key.Escape { popup.close(); return accept; }
+        reject
+    }
+    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => { if root.enabled && (event.text == Key.Return || event.text == " ") { popup.show(); return accept; } return root.key(event); }
+    }
+    caption := Text { x: 8px; y: 0px; width: parent.width - 32px; height: 28px; text: root.model[root.current-index]; font-size: 12px; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
+    UiIcon { x: parent.width - 22px; y: 7px; width: 14px; height: 14px; source: Icons.chevron-down; }
+    TouchArea { enabled: root.enabled; clicked => { focus.focus(); popup.show(); } }
+    popup := PopupWindow { y: root.height; width: root.width; height: root.model.length * 28px; close-policy: close-on-click-outside;
+        forward-focus: keys;
+        keys := FocusScope { key-pressed(event) => { if event.text == Key.Return || event.text == " " { popup.close(); return accept; } return root.key(event); } }
+        Rectangle { background: Theme.surface1; border-width: 1px; border-color: Theme.control-border; border-radius: 5px; }
+        for option[index] in root.model : Rectangle { x: 1px; y: index*28px; width: parent.width - 2px; height: 28px;
+            background: index == root.current-index || area.has-hover ? Theme.surface3 : transparent;
+            accessible-role: button; accessible-label: option; accessible-enabled: root.enabled;
+            accessible-action-default => { root.choose(index); popup.close(); }
+            Text { x: 8px; y: 0px; width: parent.width - 16px; height: 28px; text: option; font-size: 12px; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
+            area := TouchArea { enabled: root.enabled; clicked => { root.choose(index); popup.close(); focus.focus(); } }
+        }
+    }
+}

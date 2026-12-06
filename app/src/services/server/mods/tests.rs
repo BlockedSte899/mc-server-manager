@@ -35,6 +35,35 @@ fn file(path: &Path, name: &str) -> VersionFile {
         .files
         .remove(0)
 }
+fn delete(id: &Identity, name: &str) -> Result<(), String> {
+    super::delete(id, &Installed::read(id, name)?)
+}
+fn toggle(id: &Identity, name: &str, enabled: bool) -> Result<String, String> {
+    super::toggle(id, &Installed::read(id, name)?, enabled)
+}
+fn original(id: &Identity, name: &str) -> Result<Original, String> {
+    super::original(id, &Installed::read(id, name)?)
+}
+
+#[test]
+fn unavailable_file_identity_cannot_authorize_existing_target_mutations() {
+    let (_temp, _, id, _) = fixture("fabric");
+    let folder = id.root.join(id.folder());
+    fs::create_dir(&folder).unwrap();
+    let name = "unknown.jar";
+    fs::write(folder.join(name), b"preserve").unwrap();
+    let verified = Installed::read(&id, name).unwrap();
+    let mut unknown = verified.clone();
+    unknown.file_id = None;
+    assert!(!unknown.matches_verified(&unknown));
+    assert!(!verified.matches_verified(&unknown));
+    let expected = "Cannot verify installed file identity; refresh and retry";
+    assert_eq!(super::delete(&id, &unknown).unwrap_err(), expected);
+    assert_eq!(super::toggle(&id, &unknown, false).unwrap_err(), expected);
+    assert_eq!(super::original(&id, &unknown).unwrap_err(), expected);
+    assert_eq!(fs::read(folder.join(name)).unwrap(), b"preserve");
+    assert!(!folder.join("unknown.jar.disabled").exists());
+}
 #[test]
 fn core_capabilities() {
     for core in ["paper", "purpur", "spigot", "bukkit", "folia"] {

@@ -1,0 +1,14 @@
+export global ExampleTheme {
+    in-out property <bool> dark: true;
+    out property <color> surface: root.dark ? #1e2127 : #f6f6f4;
+    out property <color> raised: root.dark ? #272b33 : #ffffff;
+    out property <color> hover: root.dark ? #363d49 : #e6edf8;
+    out property <color> pressed: root.dark ? #414c61 : #d7e4f8;
+    out property <color> border: root.dark ? #727e91 : #768093;
+    out property <color> fg: root.dark ? #e8eaed : #202124;
+    out property <color> muted: root.dark ? #b1b7c2 : #505764;
+    out property <color> accent: root.dark ? #a9c7ff : #285bb5;
+    out property <color> on-accent: root.dark ? #142b4d : #ffffff;
+    out property <length> control: 32px;
+    out property <length> gutter: 12px;
+}

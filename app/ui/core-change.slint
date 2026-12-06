@@ -1,0 +1,86 @@
+import { CheckBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ModalFrame, Hint, SectionTitle } from "desktop.slint";
+import { FileAction } from "file-controls.slint";
+export global CoreChangeModel {
+    in-out property <bool> open;
+    in-out property <bool> loading;
+    in-out property <bool> busy;
+    in-out property <bool> applied;
+    in-out property <bool> uncertain;
+    in-out property <bool> cancellation-late;
+    in-out property <bool> can-restore;
+    in-out property <bool> restoring;
+    in-out property <bool> acknowledged;
+    in-out property <bool> external-acknowledged;
+    in-out property <string> current;
+    in-out property <string> target;
+    in-out property <string> minecraft;
+    in-out property <string> error;
+    in-out property <string> generation;
+    in-out property <string> details;
+    callback show();
+    callback select-core(string);
+    callback restore();
+    callback confirm();
+    callback cancel();
+}
+export component CoreChangeDialog inherits FocusScope {
+    accessible-role: groupbox; accessible-label: @tr("Change core type");
+    key-pressed(event) => { if event.text == Key.Escape { CoreChangeModel.cancel(); return accept; } reject }
+    Rectangle { width: 100%; height: 100%; background: Theme.surface0.with-alpha(0.9); }
+    TouchArea { width: 100%; height: 100%; scroll-event(event) => { return accept; } }
+    private property <bool> inspecting: CoreChangeModel.loading;
+    private property <bool> submitted: CoreChangeModel.applied;
+    changed inspecting => { if !self.inspecting && CoreChangeModel.current != "" { paper.focus(); } }
+    changed submitted => { if self.submitted { cancel.focus(); } }
+    ModalFrame {
+        width: min(parent.width - 40px,700px); height: min(parent.height - 40px,500px);
+        focus-first => {
+            if CoreChangeModel.loading || CoreChangeModel.busy || CoreChangeModel.applied || CoreChangeModel.current == "" { cancel.focus(); }
+            else if CoreChangeModel.restoring { compatibility.focus(); }
+            else { paper.focus(); }
+        }
+        focus-last => { cancel.focus(); }
+        VerticalLayout { padding: 16px; spacing: 10px;
+            SectionTitle { text: @tr("Change core type"); }
+            scroll := ScrollView { vertical-stretch: 1; content-width: self.visible-width;
+                VerticalLayout { spacing: 10px; padding-right: 16px; alignment: start;
+                    if CoreChangeModel.loading : Hint { text: @tr("Checking server metadata…"); }
+                    if !CoreChangeModel.loading : Hint { text: @tr("Linux: Paper ↔ Purpur, same Minecraft version only. Other cores, loaders and proxy transitions are not supported here."); }
+                    if CoreChangeModel.current != "" : Hint { text: @tr("Confirmed source: {0} · Minecraft {1}",CoreChangeModel.current,CoreChangeModel.minecraft); }
+                    if CoreChangeModel.target != "" : Hint { text: @tr("Target core: {0}",CoreChangeModel.target); }
+                    HorizontalLayout { spacing: 8px;
+                        paper := FileAction { label: "Paper"; checkable: true; selected: CoreChangeModel.target == "paper"; enabled: !CoreChangeModel.loading && !CoreChangeModel.applied && CoreChangeModel.current != "" && !CoreChangeModel.busy && !CoreChangeModel.restoring; clicked => { CoreChangeModel.select-core("paper"); } }
+                        purpur := FileAction { label: "Purpur"; checkable: true; selected: CoreChangeModel.target == "purpur"; enabled: !CoreChangeModel.loading && !CoreChangeModel.applied && CoreChangeModel.current != "" && !CoreChangeModel.busy && !CoreChangeModel.restoring; clicked => { CoreChangeModel.select-core("purpur"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Hint { text: @tr("Minecraft stays unchanged; no loader is used. Use Change version separately for current-core version updates."); }
+                    Hint { text: @tr("Worlds, configs, mods, plugins and EULA are not changed. Compatibility is NOT guaranteed. No automatic world backup is made; restoring the runtime cannot undo world changes after a server start."); }
+                    Hint { text: @tr("Do not edit server files with other programs during this operation. App operations are reserved, but a small external-writer race remains between the final check and publication."); }
+                    compatibility := CheckBox {
+                        text: @tr("I accept compatibility risk; I will make my own backup.");
+                        checked <=> CoreChangeModel.acknowledged; enabled: !CoreChangeModel.busy && !CoreChangeModel.loading && !CoreChangeModel.applied;
+                    }
+                    external := CheckBox {
+                        text: @tr("External editors and file-changing programs are stopped.");
+                        checked <=> CoreChangeModel.external-acknowledged; enabled: !CoreChangeModel.busy && !CoreChangeModel.loading && !CoreChangeModel.applied;
+                    }
+                    if CoreChangeModel.restoring : Hint { text: @tr("Restore the retained previous runtime. User files will not be restored or rolled back."); }
+                    if CoreChangeModel.busy : Hint { text: @tr("Preparing an isolated runtime… Cancellation is only guaranteed before publication."); }
+                    if CoreChangeModel.cancellation-late : Hint { text: @tr("Publication has begun; cancellation cannot undo it."); }
+                    if CoreChangeModel.error != "" : Hint { text: @tr("Not applied: {0}",CoreChangeModel.error); }
+                    if CoreChangeModel.applied : Hint { text: CoreChangeModel.uncertain ? @tr("Publication outcome, durability or target identity is uncertain. Check the retained history and metadata before starting.") : @tr("Core type changed. The previous runtime and metadata are retained for recovery. The server was not started."); }
+                    if CoreChangeModel.details != "" : Hint { text: CoreChangeModel.details; }
+                    if CoreChangeModel.generation != "" : Hint { text: @tr("Retained runtime history: {0}",CoreChangeModel.generation); }
+                }
+            }
+            HorizontalLayout { spacing: 8px;
+                restore := FileAction { label: @tr("Restore previous runtime"); enabled: CoreChangeModel.can-restore && !CoreChangeModel.busy && !CoreChangeModel.applied; clicked => { CoreChangeModel.restore(); } }
+                Rectangle { horizontal-stretch: 1; }
+                apply := FileAction { label: @tr("Confirm core change"); primary: true; enabled: !CoreChangeModel.loading && !CoreChangeModel.busy && !CoreChangeModel.applied && CoreChangeModel.target != "" && CoreChangeModel.target != CoreChangeModel.current && CoreChangeModel.acknowledged && CoreChangeModel.external-acknowledged; clicked => { CoreChangeModel.confirm(); } }
+                cancel := FileAction { label: CoreChangeModel.busy ? @tr("Cancel preparation") : @tr("Close"); clicked => { CoreChangeModel.cancel(); } }
+            }
+        }
+    }
+}

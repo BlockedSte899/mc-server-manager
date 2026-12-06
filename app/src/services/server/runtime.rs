@@ -3,9 +3,13 @@
 use super::{
     manager::{self, ScheduleRule, ServerMeta},
     process::ProcessManager,
+    worlds::{directory_id, link_like, DirectoryId},
 };
 use crate::services::{catalog::Job, events::SharedSink, settings::Settings};
-use std::sync::Arc;
+use std::{fs, path::PathBuf, sync::Arc};
+
+#[cfg(target_os = "linux")]
+mod delete_linux;
 
 #[derive(Clone, Debug)]
 pub struct RuntimeDraft {
@@ -93,6 +97,109 @@ pub fn check_directory(
 pub struct Reservation {
     pm: ProcessManager,
     id: String,
+    directory: ExactDirectory,
+    #[cfg(target_os = "linux")]
+    stopped: bool,
+}
+impl Reservation {
+    pub(crate) fn directory(&self) -> &ExactDirectory {
+        &self.directory
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn authorizes_replacement(&self, id: &str) -> bool {
+        self.stopped && self.id == id
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn retire_replaced_console(&self) {
+        self.pm.forget_console(&self.id);
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ExactDirectory {
+    path: PathBuf,
+    base: DirectoryId,
+    leaf: DirectoryId,
+}
+impl ExactDirectory {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn handle(&self) -> &std::fs::File {
+        self.leaf.handle()
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn parent_handle(&self) -> &std::fs::File {
+        self.base.handle()
+    }
+    pub(crate) fn is_leaf(&self, root: &std::path::Path, leaf: &DirectoryId) -> bool {
+        self.path == root && self.leaf == *leaf
+    }
+
+    pub(crate) fn open(settings: &Settings, id: &str) -> Result<Self, String> {
+        valid_id(id)?;
+        let invalid = || "Invalid server directory".to_owned();
+        let base = settings
+            .servers_dir()
+            .canonicalize()
+            .map_err(|_| invalid())?;
+        let base_meta = fs::symlink_metadata(&base).map_err(|_| invalid())?;
+        let base_id = directory_id(&base, &base_meta)?;
+        let path = base.join(id);
+        let leaf_meta = fs::symlink_metadata(&path).map_err(|_| invalid())?;
+        if !leaf_meta.is_dir()
+            || link_like(&leaf_meta)
+            || settings.server_folder(id).canonicalize().ok().as_ref() != Some(&path)
+        {
+            return Err(invalid());
+        }
+        let leaf = directory_id(&path, &leaf_meta)?;
+        // Case/short-path aliases on Windows and sibling links on Unix must
+        // not turn the operation key for one ID into a lease for another.
+        let fresh_base = fs::symlink_metadata(&base).map_err(|_| invalid())?;
+        if directory_id(&base, &fresh_base)? != base_id {
+            return Err(invalid());
+        }
+        Ok(Self {
+            path,
+            base: base_id,
+            leaf,
+        })
+    }
+
+    fn reopen(&self, settings: &Settings, id: &str) -> Result<Self, String> {
+        Self::open(settings, id)
+            .ok()
+            .filter(|fresh| fresh == self)
+            .ok_or_else(|| "Server directory changed; retry".into())
+    }
+
+    pub(crate) fn recheck(&self, settings: &Settings, id: &str) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        return delete_linux::recheck(self, settings, id, &super::backups::mount_id).map(|_| ());
+        #[cfg(not(target_os = "linux"))]
+        return self.reopen(settings, id).map(|_| ());
+    }
+
+    pub(crate) fn delete_meta(&self) -> Result<Option<ServerMeta>, String> {
+        #[cfg(target_os = "linux")]
+        return delete_linux::read_meta(self).map_err(|e| e.to_string());
+        #[cfg(not(target_os = "linux"))]
+        {
+            let is_regular = fs::symlink_metadata(manager::meta_path(&self.path))
+                .is_ok_and(|m| m.is_file() && !link_like(&m));
+            Ok(is_regular.then(|| manager::load_meta(&self.path)).flatten())
+        }
+    }
+
+    pub(crate) fn remove(&self, settings: &Settings, id: &str) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        return delete_linux::remove_with(self, settings, id, &super::backups::mount_id);
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.recheck(settings, id)?;
+            fs::remove_dir_all(&self.path).map_err(|e| e.to_string())
+        }
+    }
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -119,18 +226,7 @@ pub async fn reserve(
     if stopped && pm.running.lock().await.contains_key(id) {
         return Err("Stop the server before this operation".into());
     }
-    // Reject symlink/path aliases outside the configured root before I/O.
-    let root = settings
-        .servers_dir()
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    let dir = settings
-        .server_folder(id)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if dir.parent() != Some(root.as_path()) {
-        return Err("Invalid server directory".into());
-    }
+    let directory = ExactDirectory::open(settings, id)?;
     pm.operations
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -138,6 +234,9 @@ pub async fn reserve(
     Ok(Reservation {
         pm: pm.clone(),
         id: id.into(),
+        directory,
+        #[cfg(target_os = "linux")]
+        stopped,
     })
 }
 pub async fn save(
@@ -406,8 +505,9 @@ mod tests {
                     "beta".into(),
                     super::super::process::RunningServer {
                         pid: child.id().unwrap(),
-                        child,
-                        stdin,
+                        child: Arc::new(tokio::sync::Mutex::new(child)),
+                        stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
+                        stop_requested: Arc::new(AtomicBool::new(false)),
                         console: Arc::new(std::sync::Mutex::new(
                             crate::services::utils::RingBuffer::new(2),
                         )),
@@ -464,7 +564,7 @@ mod tests {
             assert!(!core.process.busy("alpha"));
             drop(reservation);
             if running {
-                let mut child = core
+                let child = core
                     .process
                     .running
                     .lock()
@@ -472,8 +572,8 @@ mod tests {
                     .remove("beta")
                     .unwrap()
                     .child;
-                child.kill().await.unwrap();
-                child.wait().await.unwrap();
+                child.lock().await.kill().await.unwrap();
+                child.lock().await.wait().await.unwrap();
             }
         }
     }
@@ -605,8 +705,9 @@ mod tests {
             "alpha".into(),
             super::super::process::RunningServer {
                 pid: 0,
-                child,
-                stdin: None,
+                child: Arc::new(tokio::sync::Mutex::new(child)),
+                stdin: Arc::new(tokio::sync::Mutex::new(None)),
+                stop_requested: Arc::new(AtomicBool::new(false)),
                 console: Arc::new(std::sync::Mutex::new(
                     crate::services::utils::RingBuffer::new(2),
                 )),
@@ -631,8 +732,8 @@ mod tests {
         .contains("Stop the server"));
         assert!(save(&pm, &settings, "../alpha", &draft()).await.is_err());
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
-        for (_, mut process) in pm.running.lock().await.drain() {
-            let _ = process.child.wait().await;
+        for (_, process) in pm.running.lock().await.drain() {
+            let _ = process.child.lock().await.wait().await;
         }
     }
 }

@@ -74,6 +74,8 @@ pub struct ConsoleState {
     pub booted: bool,
     pub query: String,
     pub lines: VecDeque<String>,
+    pub row_ids: VecDeque<u64>,
+    next_row_id: u64,
     watermark: u64,
     pending: BTreeMap<u64, String>,
     markers: Vec<String>,
@@ -91,6 +93,7 @@ impl ConsoleState {
     }
     fn reset(&mut self) {
         self.lines.clear();
+        self.row_ids.clear();
         self.pending.clear();
         self.markers.clear();
         self.loading = true;
@@ -108,9 +111,14 @@ impl ConsoleState {
         self.loading = false;
     }
     pub fn append(&mut self, raw: &str) {
-        self.lines.extend(clean(raw));
+        for line in clean(raw) {
+            self.lines.push_back(line);
+            self.row_ids.push_back(self.next_row_id);
+            self.next_row_id = self.next_row_id.wrapping_add(1);
+        }
         while self.lines.len() > CAPACITY {
             self.lines.pop_front();
+            self.row_ids.pop_front();
         }
     }
     pub fn live(&mut self, server: &str, sequence: u64, line: String) {
@@ -132,6 +140,7 @@ impl ConsoleState {
             return false;
         }
         self.lines.clear();
+        self.row_ids.clear();
         self.watermark = snapshot.watermark;
         for (_, line) in snapshot.lines {
             self.append(&line);
@@ -292,6 +301,8 @@ mod tests {
         c.query.clear();
         assert_eq!(c.visible().count(), CAPACITY);
         assert_eq!(c.lines.front().unwrap(), "Привет 1000");
+        assert_eq!(c.row_ids.len(), CAPACITY);
+        assert_eq!(c.row_ids.front(), Some(&1000));
     }
     #[test]
     fn snapshot_live_overlap_no_text_dedup() {
@@ -309,6 +320,7 @@ mod tests {
             c.lines.iter().cloned().collect::<Vec<_>>(),
             ["same", "same"]
         );
+        assert_ne!(c.row_ids[0], c.row_ids[1]);
     }
     #[test]
     fn stale_aba_back_clear_and_delayed_events() {

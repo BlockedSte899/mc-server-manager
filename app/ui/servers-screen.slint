@@ -1,435 +1,217 @@
-import { Theme } from "theme.slint";
-// Servers screen for the Slint migration (stage 2).
-//
-// Header bar with counters and stage-5e placeholder buttons, a scrollable
-// card grid of ServerCard tiles (empty state when there are no servers),
-// and the delete/restart confirmation dialogs. All state comes from the
-// ServersModel / Nav globals; actions go back through their callbacks.
-//
-// Note: std-widgets has no GridView widget, so the wrapping card grid is
-// built from a ScrollView with index-based positioning (columns adapt to
-// the visible width).
-
 import { ScrollView } from "std-widgets.slint";
-import { ConfirmDialog, Nav, ServerItem, ServersModel, TestProbe } from "widgets.slint";
+import { Theme } from "theme.slint";
+import { ConfirmDialog, ServerItem, ServersModel, TestProbe, Nav } from "widgets.slint";
 import { SettingsModel } from "settings-model.slint";
-import { WizardModel, ImportModel } from "provision-models.slint";
+import { ServerBackupsModel } from "backups-model.slint";
+import { WizardModel } from "provision-models.slint";
+import { Icons, UiIcon, IconButton, IconHint, IconColors } from "icons.slint";
+import { ModalFrame, Hint, Notice, SectionTitle } from "desktop.slint";
+import { ThemedLineEdit } from "themed-widgets.slint";
+import { FileAction } from "file-controls.slint";
+import { ButtonInput } from "button-input.slint";
 
-// ─── Flat button for the header bar and empty state ───
-
-component BarButton inherits Rectangle {
+component Metric inherits Rectangle {
+    in property <image> icon;
+    in property <string> value;
     in property <string> label;
-    in property <bool> primary: false;
-    callback clicked();
-
-    height: 32px;
-    min-width: 96px;
-    border-radius: 8px;
-    border-width: root.primary ? 0px : 1px;
-    border-color: bar-ta.has-hover ? Theme.accent : Theme.edge;
-    background: root.primary ? Theme.accent : bar-ta.has-hover ? Theme.surface2 : transparent;
-    accessible-role: button;
-    accessible-label: root.label;
-
-    bar-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    Text {
-        width: 100%;
-        height: 100%;
-        text: root.label;
-        font-size: 13px;
-        font-weight: 600;
-        color: root.primary ? Theme.surface0 : Theme.fg;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        // The wrapped button already carries the label; do not duplicate
-        // it in the accessibility tree.
-        accessible-role: none;
-    }
+    height: 18px; min-width: 36px; preferred-width: caption.preferred-width + 19px; max-width: 190px;
+    horizontal-stretch: 0;
+    accessible-role: text; accessible-label: root.label; accessible-value: root.value;
+    UiIcon { x: 0px; y: (parent.height - self.height)/2; source: root.icon; width: 13px; height: 13px; }
+    caption := Text { x: 19px; y: 0px; width: max(0px,parent.width - 19px); height: parent.height; text: root.value; color: Theme.fg-dim; font-size: 12px; overflow: elide; vertical-alignment: center; accessible-role: none; }
+    Tooltip { IconHint { text: root.label + ": " + root.value; } }
 }
-
-// ─── Small inline button for the card action row ───
-
-component CardButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> danger: false;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    height: 26px;
-    border-radius: 6px;
-    border-width: 1px;
-    border-color: !root.enabled ? Theme.edge.with-alpha(0.4)
-        : root.danger ? (btn-ta.has-hover ? #f38ba8 : Theme.edge)
-        : (btn-ta.has-hover ? Theme.accent : Theme.edge);
-    background: !root.enabled ? transparent
-        : root.danger ? (btn-ta.has-hover ? #f38ba833 : transparent)
-        : (btn-ta.has-hover ? Theme.surface2 : transparent);
-    opacity: root.enabled ? 1.0 : 0.45;
-    accessible-role: button;
-    accessible-label: root.label;
-
-    btn-ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    Text {
-        width: 100%;
-        height: 100%;
-        text: root.label;
-        font-size: 11px;
-        font-weight: 600;
-        color: root.danger ? #f38ba8 : Theme.fg;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        // The wrapped button already carries the label; do not duplicate
-        // it in the accessibility tree.
-        accessible-role: none;
-    }
-}
-
-// ─── Server card ───
 
 component ServerCard inherits Rectangle {
+    private property <int> focus-serial;
+    private property <bool> keyboard-armed: true;
+    private property <bool> keyboard-focus: focus.has-focus && root.keyboard-armed && root.focus-serial == ButtonInput.pointer-serial;
     in property <ServerItem> server;
-    callback request-delete();
-    callback request-restart();
-
-    background: Theme.surface1;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: card-ta.has-hover ? Theme.accent : Theme.edge;
-    clip: true;
-    // The card itself opens the server screen.
-    accessible-role: button;
-    accessible-label: @tr("Open server {0}", root.server.name);
-
-    function status-color(status: string) -> color {
-        if (status == "running") { return #a6e3a1; }
-        if (status == "starting" || status == "stopping") { return #f9e2af; }
-        return Theme.fg-dim;
+    in property <bool> enabled: true;
+    callback request-delete(); callback request-restart();
+    private property <bool> editing-name: ServersModel.rename-open && ServersModel.rename-id == root.server.id;
+    changed editing-name => { if !root.editing-name && root.enabled && Nav.current-screen == "servers" { edit-name.focus(); } }
+    private property <bool> light: Theme.surface0.red + Theme.surface0.green + Theme.surface0.blue > 384;
+    private property <bool> running: root.server.status == "running";
+    private property <bool> transition: root.server.status == "starting" || root.server.status == "stopping";
+    private property <color> footer-color: Theme.surface1.mix(Theme.surface2, 0.5);
+    private property <color> avatar-fill: Theme.surface2.mix(Theme.accent,0.88);
+    private property <color> avatar-ink: IconColors.accent-ink(root.avatar-fill,Theme.accent);
+    private property <color> hover-edge: hover.has-hover ? Theme.accent.mix(Theme.edge,0.55) : Theme.edge;
+    animate hover-edge { duration: 180ms; easing: ease-in-out; }
+    private property <string> metadata: (root.server.is-proxy ? "velocity" : root.server.mc-version == "" ? root.server.core : "mc " + root.server.mc-version) + (root.server.loader-version == "" ? "" : " · " + root.server.loader-version);
+    private property <string> status-label: root.running ? @tr("Running") : root.server.status == "starting" ? @tr("Starting…") : root.server.status == "stopping" ? @tr("Stopping…") : @tr("Stopped");
+    background: Theme.surface1; border-radius: 12px; border-width: 1px;
+    border-color: root.keyboard-focus ? Theme.accent : root.hover-edge;
+    accessible-role: button; accessible-label: @tr("Open server {0}", root.server.name); accessible-description: root.metadata; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { ServersModel.open-server(root.server.id); } }
+    forward-focus: focus;
+    function fmt-tenth(value: float) -> string {
+        let tenths = round(value * 10);
+        return "\{floor(tenths / 10)}.\{mod(tenths, 10)}";
     }
-
-    // Values arrive in MiB (Slint `int` is i32 — raw bytes overflow above 2 GB).
     function fmt-mib(mib: int) -> string {
-        if (mib <= 0) { return "0 MB"; }
-        if (mib < 1024) { return "\{mib} MB"; }
-        return "\{floor(mib / 1024)}.\{min(round(mod(mib, 1024) / 102.4), 9)} GB";
+        if mib < 1024 { return root.fmt-tenth(mib) + " MB"; }
+        if mib >= 1048576 { return root.fmt-tenth(mib / 1048576) + " TB"; }
+        // Round the complete quotient, not just its fractional part (1023MiB
+        // rounding must never produce the previous impossible .9 remainder).
+        return root.fmt-tenth(mib / 1024) + " GB";
     }
-
-    // Clicking the card outside of the buttons opens the server screen.
-    card-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { ServersModel.open-server(root.server.id); }
-    }
-
-    VerticalLayout {
-        padding: 14px;
-        spacing: 8px;
-
-        // Header: icon, name, core/version, proxy badge.
-        HorizontalLayout {
-            spacing: 10px;
-            if root.server.icon.width > 0 : Image {
-                width: 44px;
-                height: 44px;
-                source: root.server.icon;
-                image-fit: contain;
+    // Parent observer, not an overlaid click target: pinned TouchArea forwards
+    // events to its children. Body100 and footer actions keep separate dispatch.
+    hover := TouchArea { x: 0px; y: 0px; width: 100%; height: 100%; enabled: root.enabled;
+    body := Rectangle { x: 0px; y: 0px; height: 100px; width: 100%;
+        area := TouchArea { x: 0px; y: 0px; width: 100%; height: 100%; enabled: root.enabled; mouse-cursor: pointer; clicked => { ButtonInput.pointer-activated(); root.keyboard-armed = false; focus.focus(); ServersModel.open-server(root.server.id); root.keyboard-armed = false; } }
+        focus := FocusScope { x: 0px; y: 0px; width: 100%; height: root.height; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+            changed has-focus => { if self.has-focus && root.keyboard-armed { root.focus-serial = ButtonInput.pointer-serial; } }
+            focus-changed-event(reason) => { if self.has-focus && reason == FocusReason.tab-navigation { root.keyboard-armed = true; root.focus-serial = ButtonInput.pointer-serial; } }
+            key-pressed(event) => { if root.enabled && root.keyboard-focus && (event.text == Key.Return || event.text == " ") { ServersModel.open-server(root.server.id); return accept; } reject }
+        }
+        identity := HorizontalLayout { x: 16px; y: 16px; width: parent.width - 32px; height: 36px; spacing: 12px;
+            avatar := Rectangle { width: 36px; height: 36px; border-radius: 8px; clip: true; border-width: 1px; border-color: root.server.icon.width > 0 ? Theme.brand.with-alpha(0.2) : Theme.accent.mix(Theme.edge,0.35); background: root.server.icon.width > 0 ? Theme.brand.with-alpha(0.1) : root.avatar-fill;
+                if root.server.icon.width > 0 : Image { x: 0px; y: 0px; width: 100%; height: 100%; source: root.server.icon; image-fit: contain; }
+                if root.server.icon.width <= 0 : initial := Text { x: 0px; y: 0px; width: 100%; height: 100%; text: root.server.name-initial == "" ? "?" : root.server.name-initial; color: root.avatar-ink; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; accessible-label: self.text; }
             }
-            if root.server.icon.width <= 0 : Rectangle {
-                width: 44px;
-                height: 44px;
-                border-radius: 8px;
-                background: Theme.surface2;
-                Text {
-                    text: "M";
-                    font-size: 20px;
-                    font-weight: 700;
-                    color: Theme.fg-dim;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+            VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 2px;
+                name := Text { text: root.server.name; font-size: 16px; font-weight: 600; color: root.light ? Theme.fg : #f1f5f9; overflow: elide; min-width: 0px; accessible-label: self.text;
+                    Tooltip { IconHint { text: root.server.name; } }
+                }
+                metadata := Text { text: root.metadata; font-size: 12px; color: Theme.fg-dim; overflow: elide; min-width: 0px; accessible-label: self.text;
+                    Tooltip { IconHint { text: root.metadata; } }
                 }
             }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 2px;
-                alignment: center;
-                Text {
-                    text: root.server.name;
-                    font-size: 15px;
-                    font-weight: 700;
-                    color: Theme.fg;
-                    overflow: elide;
-                }
-                Text {
-                    text: root.server.core + " · " + root.server.mc-version;
-                    font-size: 12px;
-                    color: Theme.fg-dim;
-                    overflow: elide;
-                }
-            }
-            if root.server.is-proxy : Rectangle {
-                width: 48px;
-                height: 44px;
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        height: 18px;
-                        border-radius: 9px;
-                        background: Theme.surface2;
-                        border-width: 1px;
-                        border-color: Theme.edge;
-                        Text {
-                            text: "proxy";
-                            font-size: 10px;
-                            font-weight: 600;
-                            color: Theme.accent;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
+            status := Rectangle { width: status-text.preferred-width + 14px; height: 36px; horizontal-stretch: 0;
+                dot := Rectangle { x: 0px; y: 14px; width: 8px; height: 8px; border-radius: 4px; background: root.running ? #10b981 : root.server.status == "starting" ? Theme.brand : root.server.status == "stopping" ? #fbbf24 : #475569; }
+                status-text := Text { x: 14px; y: 0px; width: parent.width - 14px; height: 36px; text: root.status-label; color: Theme.fg-dim; font-size: 12px; vertical-alignment: center; }
             }
         }
-
-        // Status line: colored dot + status text.
-        HorizontalLayout {
-            spacing: 6px;
-            Rectangle {
-                width: 10px;
-                height: 18px;
-                Rectangle {
-                    x: 1px;
-                    y: 5px;
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: root.status-color(root.server.status);
-                }
-            }
-            Text {
-                height: 18px;
-                text: root.server.status == "running" ? @tr("Running") : root.server.status == "starting" ? @tr("Starting…") : root.server.status == "stopping" ? @tr("Stopping…") : @tr("Stopped");
-                font-size: 12px;
-                font-weight: 600;
-                color: root.status-color(root.server.status);
-                vertical-alignment: center;
-            }
-        }
-
-        // Live stats, only while the server is running.
-        if root.server.status == "running" : VerticalLayout {
-            spacing: 4px;
-            if root.server.players-online >= 0 : Text {
-                text: @tr("{0} online", root.server.players-online);
-                font-size: 12px;
-                color: Theme.fg-dim;
-            }
-            if root.server.cpu-percent >= 0.0 : Text {
-                text: "CPU \{round(root.server.cpu-percent)}%";
-                font-size: 12px;
-                color: Theme.fg-dim;
-            }
-            if root.server.mem-max-mib > 0 : Text {
-                text: "RAM \{root.fmt-mib(root.server.mem-used-mib)} / \{root.fmt-mib(root.server.mem-max-mib)}";
-                font-size: 12px;
-                color: Theme.fg-dim;
-            }
-        }
-
-        Rectangle { vertical-stretch: 1; }
-
-        // Action row.
-        HorizontalLayout {
-            spacing: 6px;
-            CardButton {
-                label: root.server.status == "running" ? @tr("Stop") : @tr("Start");
-                enabled: root.server.status == "running" || root.server.status == "stopped";
-                clicked => {
-                    if (root.server.status == "running") {
-                        ServersModel.stop(root.server.id);
-                    } else {
-                        ServersModel.start(root.server.id);
-                    }
-                }
-            }
-            CardButton {
-                label: @tr("Restart");
-                enabled: !(root.server.status == "starting" || root.server.status == "stopping");
-                clicked => { root.request-restart(); }
-            }
-            CardButton {
-                label: @tr("Console");
-                clicked => { ServersModel.open-server(root.server.id); }
-            }
-            CardButton {
-                label: @tr("Manage");
-                clicked => { ServersModel.open-server(root.server.id); }
-            }
-            CardButton {
-                label: @tr("Delete");
-                danger: true;
-                clicked => { root.request-delete(); }
-            }
+        stats := HorizontalLayout { x: 16px; y: 64px; width: parent.width - 32px; height: 18px; spacing: 16px;
+            players := Metric { icon: Icons.users; label: @tr("Players online"); value: root.running ? (root.server.players-online < 0 ? "—" : @tr("{0} online",root.server.players-online)) : @tr("{0} online",0); }
+            cpu := Metric { icon: Icons.cpu; label: @tr("Server process CPU"); value: root.running && root.server.cpu-percent >= 0 ? root.fmt-tenth(root.server.cpu-percent) + "%" : "—"; }
+            memory := Metric { icon: Icons.memory; label: @tr("Server process RAM"); value: root.running && root.server.mem-used-mib > 0 ? root.fmt-mib(root.server.mem-used-mib) + " / " + (root.server.mem-max-mib > 0 ? root.fmt-mib(root.server.mem-max-mib) : "—") : "—"; }
+            Rectangle { horizontal-stretch: 1; }
         }
     }
+    footer := Rectangle { x: 0px; y: 100px; height: 50px; width: 100%;
+        footer-background := Rectangle { x: 1px; y: 0px; width: parent.width - 2px; height: parent.height - 1px; border-radius: 11px; background: root.footer-color; }
+        footer-cap := Rectangle { x: 1px; y: 0px; width: parent.width - 2px; height: 12px; background: root.footer-color; }
+        footer-divider := Rectangle { x: 1px; y: 0px; width: parent.width - 2px; height: 1px; background: Theme.edge; }
+        HorizontalLayout { x: 0px; y: 0px; width: 100%; height: 100%; padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px; spacing: 4px;
+            start-stop := IconButton { label: root.server.status == "stopping" ? @tr("Stopping…") : root.server.status == "starting" ? @tr("Starting…") : root.running ? @tr("Stop") : @tr("Start"); display-label: self.label; context: root.server.name; icon: root.running || root.server.status == "stopping" ? Icons.stop : Icons.play; icon-size: 13px; variant: root.running || root.transition ? "subtle" : "primary"; primary-color: Theme.accent; contrast-on-fill: true; enabled: root.enabled && (root.running || root.server.status == "stopped"); clicked => { if root.running { ServersModel.stop(root.server.id); } else if root.server.status == "stopped" { ServersModel.start(root.server.id); } } }
+            if root.running : restart := IconButton { label: @tr("Restart"); context: root.server.name; icon: Icons.restart; icon-size: 14px; enabled: root.enabled; clicked => { root.request-restart(); } }
+            Rectangle { horizontal-stretch: 1; }
+            edit-name := IconButton { label: @tr("Edit display name"); context: root.server.name; icon: Icons.pencil; enabled: root.enabled; hint-right: true; clicked => { ServersModel.rename(root.server.id); } }
+            manage := IconButton { label: root.server.is-proxy ? @tr("Velocity settings") : @tr("Server configuration"); context: root.server.name; icon: Icons.settings; enabled: root.enabled; hint-right: true; clicked => { ServersModel.open-server-settings(root.server.id); } }
+            delete := IconButton { label: @tr("Delete"); context: root.server.name; icon: Icons.trash; icon-size: 14px; danger: true; enabled: root.enabled; hint-right: true; clicked => { root.request-delete(); } }
+        }
+    }
+    }
+    // Read-only structural probes use the actual animated/style bindings, not
+    // duplicated test math or production setters. No geometry/input impact.
+    probe-outline := TestProbe { value: "\{root.border-color.red},\{root.border-color.green},\{root.border-color.blue}"; }
+    probe-paints := TestProbe { value: "\{start-stop.fill.red},\{start-stop.fill.green},\{start-stop.fill.blue};\{start-stop.content-ink.red},\{start-stop.content-ink.green},\{start-stop.content-ink.blue};\{root.avatar-fill.red},\{root.avatar-fill.green},\{root.avatar-fill.blue};\{root.avatar-ink.red},\{root.avatar-ink.green},\{root.avatar-ink.blue}"; }
 }
 
-// ─── Screen root ───
-
 export component ServersScreen inherits Rectangle {
-    // Confirmation state (delete / restart flow).
-    in-out property <bool> confirm-delete: false;
-    in-out property <bool> confirm-restart: false;
+    private property <length> brand-logo-size: 40px;
+    in-out property <bool> confirm-delete <=> ServersModel.list-confirm-delete;
+    in-out property <bool> confirm-restart <=> ServersModel.list-confirm-restart;
+    private property <bool> available: !root.confirm-delete && !root.confirm-restart && !ServersModel.rename-open && ServerBackupsModel.restore-warning == "";
     private property <string> pending-id;
     private property <string> pending-name;
     private property <int> server-count: ServersModel.items.length;
-
-    VerticalLayout {
-        // Header bar.
-        HorizontalLayout {
-            padding-left: 24px;
-            padding-right: 24px;
-            padding-top: 20px;
-            padding-bottom: 16px;
-            spacing: 10px;
-            VerticalLayout {
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: @tr("Servers");
-                    font-size: 22px;
-                    font-weight: 700;
-                    color: Theme.fg;
+    private property <bool> light: Theme.surface0.red + Theme.surface0.green + Theme.surface0.blue > 384;
+    VerticalLayout { padding-left: 20px; padding-right: 20px; padding-top: 24px; padding-bottom: 24px; spacing: 20px;
+        header := HorizontalLayout { min-height: 48px; max-height: 48px; vertical-stretch: 0; spacing: 8px;
+            brand-card := Rectangle {
+                min-width: brand-content.preferred-width; max-width: self.min-width; height: 48px; horizontal-stretch: 0;
+                background: Theme.surface1; border-width: 1px; border-color: Theme.edge; border-radius: 8px;
+                brand-content := HorizontalLayout { y: 0px; height: parent.height; padding-left: 8px; padding-right: 12px; spacing: 8px;
+                    brand-logo := Image { width: root.brand-logo-size; height: root.brand-logo-size; horizontal-stretch: 0; vertical-stretch: 0; source: @image-url("../icons/icon.svg"); image-fit: contain; image-rendering: pixelated; accessible-role: image; accessible-label: @tr("BrassMC logo"); }
+                    brand-name := Text { text: "BrassMC"; font-size: 20px; font-weight: 700; color: Theme.accent; horizontal-stretch: 0; vertical-alignment: center; accessible-role: text; accessible-label: self.text; }
                 }
-                Text {
-                    text: @tr("{n} server" | "{n} servers" % root.server-count);
-                    font-size: 12px;
-                    color: Theme.fg-dim;
+            }
+            VerticalLayout { spacing: 2px;
+                heading := Text { text: @tr("Servers"); font-size: 20px; font-weight: 700; color: root.light ? Theme.fg : #f8fafc; }
+                HorizontalLayout { spacing: 6px;
+                    UiIcon { source: Icons.server; width: 13px; height: 13px; }
+                    count := Text { text: @tr("{n} server" | "{n} servers" % root.server-count); font-size: 14px; color: Theme.fg-dim; }
                 }
             }
             Rectangle { horizontal-stretch: 1; }
-            VerticalLayout {
-                alignment: center;
-                settings := BarButton {
-                    label: @tr("Settings");
-                    clicked => { SettingsModel.open(); }
-                }
+            Rectangle { width: settings.preferred-width; height: 48px; horizontal-stretch: 0;
+                settings := IconButton { x: 0px; y: 7px; label: @tr("Settings"); icon: Icons.settings; hint-below: true; enabled: root.available; clicked => { SettingsModel.open(); } }
             }
-            VerticalLayout {
-                alignment: center;
-                new-server := BarButton {
-                    label: @tr("New Server");
-                    primary: true;
-                    clicked => { WizardModel.open("paper"); }
-                }
+            Rectangle { width: new-server.preferred-width; height: 48px; horizontal-stretch: 0;
+                new-server := IconButton { x: 0px; y: 5px; label: @tr("New Server"); display-label: self.label; icon: Icons.plus; icon-size: 16px; variant: "primary"; primary-color: Theme.accent; contrast-on-fill: true; large: true; hint-below: true; enabled: root.available; clicked => { WizardModel.open("paper"); } }
             }
-            VerticalLayout {
-                alignment: center;
-                new-proxy := BarButton {
-                    label: @tr("Velocity Proxy");
-                    clicked => { WizardModel.open("velocity"); }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                import := BarButton {
-                    label: @tr("Import");
-                    clicked => { ImportModel.open(); }
+        }
+        if root.server-count == 0 : empty := Rectangle { height: 184px; vertical-stretch: 0; background: Theme.surface1; border-width: 1px; border-color: Theme.edge; border-radius: 12px;
+            VerticalLayout { alignment: center; spacing: 12px; padding: 48px;
+                Text { text: @tr("No servers yet"); color: Theme.fg-dim; font-size: 14px; horizontal-alignment: center; vertical-stretch: 0; }
+                Text { text: @tr("Create your first Minecraft server to get started."); color: Theme.fg-dim; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; vertical-stretch: 0; }
+                HorizontalLayout { alignment: center; vertical-stretch: 0;
+                    empty-new-server := IconButton { label: @tr("New Server"); display-label: self.label; icon: Icons.plus; variant: "outline"; enabled: root.available; clicked => { WizardModel.open("paper"); } }
                 }
             }
         }
-
-        // Empty state.
-        if root.server-count == 0 : VerticalLayout {
-            alignment: center;
-            spacing: 8px;
-            Text {
-                text: @tr("No servers yet");
-                font-size: 20px;
-                font-weight: 700;
-                color: Theme.fg;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: @tr("Create your first Minecraft server to get started.");
-                font-size: 13px;
-                color: Theme.fg-dim;
-                horizontal-alignment: center;
-            }
-            Rectangle { height: 8px; }
-            HorizontalLayout {
-                alignment: center;
-                empty-new-server := BarButton {
-                    label: @tr("New Server");
-                    primary: true;
-                    clicked => { WizardModel.open("paper"); }
-                }
-            }
-        }
-
-        // Card grid: ScrollView with index-based wrapping columns
-        // (std-widgets has no GridView, so columns adapt to visible width).
-        if root.server-count > 0 : grid := ScrollView {
-            private property <length> tile-w: 372px;
-            private property <length> tile-h: 202px;
-            private property <int> cols: max(1, floor(self.visible-width / self.tile-w));
-            private property <int> rows: ceil(root.server-count / self.cols);
+        if root.server-count == 0 : Rectangle { vertical-stretch: 1; }
+        if root.server-count > 0 : Rectangle { vertical-stretch: 1; min-height: 50px;
+        grid := ScrollView {
+            // Put the scrollbar in the existing20px page margin, like the web
+            // page scroller. Cards retain the FULL legacy grid width.
+            x: 0px; y: 0px; width: parent.width + 10px; height: parent.height;
+            vertical-stretch: 1;
+            // Breakpoints are the old page/client widths, not a card-width
+            // heuristic: xl1280 must actually produce3 columns.
+            private property <int> cols: root.width >= 1536px ? 4 : root.width >= 1280px ? 3 : 2;
+            private property <length> usable-width: self.visible-width - 10px;
+            private property <length> tile-w: (self.usable-width - (self.cols - 1)*16px) / self.cols;
             content-width: self.visible-width;
-            content-height: self.rows * self.tile-h;
-            for s[i] in ServersModel.items : Rectangle {
-                width: grid.tile-w;
-                height: grid.tile-h;
-                x: mod(i, grid.cols) * grid.tile-w;
-                y: floor(i / grid.cols) * grid.tile-h;
-                ServerCard {
-                    x: 6px;
-                    y: 6px;
-                    width: 360px;
-                    height: 190px;
-                    server: s;
-                    request-delete => {
-                        root.pending-id = s.id;
-                        root.pending-name = s.name;
-                        root.confirm-delete = true;
-                    }
-                    request-restart => {
-                        root.pending-id = s.id;
-                        root.pending-name = s.name;
-                        root.confirm-restart = true;
-                    }
-                }
+            content-height: ceil(root.server-count / self.cols) * 166px - 16px;
+            for s[i] in ServersModel.items : card := ServerCard {
+                x: mod(i,grid.cols) * (grid.tile-w + 16px); y: floor(i / grid.cols) * 166px;
+                width: grid.tile-w; height: 150px; server: s; enabled: root.available;
+                request-delete => { if root.available { root.pending-id = s.id; root.pending-name = s.name; ServersModel.begin-list-confirmation("delete"); } }
+                request-restart => { if root.available && s.status == "running" { root.pending-id = s.id; root.pending-name = s.name; ServersModel.begin-list-confirmation("restart"); } }
             }
+        }
         }
     }
-
-    ConfirmDialog {
-        dlg-title: @tr("Delete server");
-        message: @tr("Are you sure you want to delete \"{0}\"? The server directory will be removed. This action cannot be undone.", root.pending-name);
-        confirm-label: @tr("Delete");
-        danger: true;
-        open <=> root.confirm-delete;
+    ConfirmDialog { with-icons: true;
+        dlg-title: @tr("Delete server"); message: @tr("Are you sure you want to delete \"{0}\"? The server directory will be removed. This action cannot be undone.",root.pending-name);
+        confirm-label: @tr("Delete"); danger: true; open <=> root.confirm-delete;
         confirmed => { ServersModel.delete(root.pending-id); }
     }
-
-    ConfirmDialog {
-        dlg-title: @tr("Restart server");
-        message: @tr("Are you sure you want to restart \"{0}\"? The server will be stopped and started again.", root.pending-name);
-        confirm-label: @tr("Restart");
-        open <=> root.confirm-restart;
+    if ServersModel.rename-open : name-overlay := Rectangle {
+        private property <bool> editable: ServersModel.rename-ready && !ServersModel.rename-loading && !ServersModel.rename-saving;
+        changed editable => { if self.editable { name-input.focus(); } }
+        width: 100%; height: 100%; background: Theme.surface0.with-alpha(0.85);
+        TouchArea { scroll-event(event) => { return accept; } }
+        ModalFrame {
+            width: min(parent.width - 40px, 520px); height: name-layout.preferred-height;
+            accessible-role: groupbox; accessible-label: @tr("Edit display name");
+            focus-first => { if name-input.enabled { name-input.focus(); } else { cancel-name.focus(); } }
+            focus-last => { if save-name.enabled { save-name.focus(); } else { cancel-name.focus(); } }
+            key-pressed(event) => { if event.text == Key.Escape && !ServersModel.rename-saving { ServersModel.cancel-name(); return accept; } reject }
+            name-layout := VerticalLayout { padding: 16px; spacing: 10px; alignment: start;
+                SectionTitle { text: @tr("Edit display name"); }
+                Hint { text: @tr("Only the display name changes. The server ID, directory and world files stay unchanged."); }
+                name-input := ThemedLineEdit { accessible-label: @tr("Server display name"); text <=> ServersModel.rename-draft; enabled: ServersModel.rename-ready && !ServersModel.rename-loading && !ServersModel.rename-saving; }
+                if ServersModel.rename-loading : Hint { text: @tr("Loading…"); }
+                if ServersModel.rename-error != "" : Notice { text: ServersModel.rename-error; limit: 48px; }
+                HorizontalLayout { spacing: 8px; alignment: end;
+                    cancel-name := FileAction { label: @tr("Cancel"); icon: Icons.close; control-height: 34px; enabled: !ServersModel.rename-saving; clicked => { ServersModel.cancel-name(); } }
+                    save-name := FileAction { label: ServersModel.rename-saving ? @tr("Saving…") : @tr("Save"); icon: Icons.save; primary: true; control-height: 34px; enabled: ServersModel.rename-ready && !ServersModel.rename-loading && !ServersModel.rename-saving; clicked => { ServersModel.save-name(); } }
+                }
+            }
+        }
+    }
+    ConfirmDialog { with-icons: true;
+        dlg-title: @tr("Restart server"); message: @tr("Are you sure you want to restart \"{0}\"? The server will be stopped and started again.",root.pending-name);
+        confirm-label: @tr("Restart"); open <=> root.confirm-restart;
         confirmed => { ServersModel.restart(root.pending-id); }
     }
-
-    // Test probe: confirm-dialog lifecycle, mirrored for the testing
-    // backend / Slint MCP (addressed as "ServersScreen::probe-confirm-dialog").
-    // Lives with this screen — dialogs can only open while it is active;
-    // values: "closed" | "delete" | "restart".
-    probe-confirm-dialog := TestProbe {
-        value: root.confirm-delete ? "delete" : (root.confirm-restart ? "restart" : "closed");
-    }
+    probe-confirm-dialog := TestProbe { value: root.confirm-delete ? "delete" : root.confirm-restart ? "restart" : "closed"; }
+    probe-new-server-paints := TestProbe { value: "\{new-server.fill.red},\{new-server.fill.green},\{new-server.fill.blue};\{new-server.content-ink.red},\{new-server.content-ink.green},\{new-server.content-ink.blue}"; }
 }

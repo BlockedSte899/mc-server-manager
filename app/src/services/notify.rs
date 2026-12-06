@@ -54,7 +54,7 @@ pub fn message(s: &Settings, name: &str, event: Event) -> Option<Message> {
         (Event::Test, true) => "Проверка уведомлений",
     };
     let name = if event == Event::Test {
-        "MC Server Manager"
+        "BrassMC"
     } else {
         name
     };
@@ -137,7 +137,7 @@ impl Backend for Native {
                 "org.freedesktop.Notifications",
                 "Notify",
                 (
-                    "MC Server Manager",
+                    "BrassMC",
                     0u32,
                     "",
                     m.title,
@@ -156,7 +156,7 @@ impl Backend for Native {
             notify_rust::Notification::new()
                 .summary(&m.title)
                 .body(&m.body)
-                .appname("MC Server Manager")
+                .appname("BrassMC")
                 .show()
                 .map(|_| ())
                 .map_err(|_| "Notification delivery failed".into())

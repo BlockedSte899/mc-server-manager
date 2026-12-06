@@ -2,6 +2,7 @@
 //! bounded avatar batch. Online events invalidate older filesystem snapshots.
 use crate::{
     app_core::CoreState,
+    players_presentation as presentation,
     services::{
         catalog::Job,
         events::SinkEvent,
@@ -19,11 +20,13 @@ type Avatar = Arc<dyn Fn(String) -> Job<Result<Vec<u8>, String>> + Send + Sync>;
 pub(crate) struct Dependencies {
     pub avatar: Avatar,
     pub after_snapshot: Arc<dyn Fn() + Send + Sync>,
+    pub before_recovery: Arc<dyn Fn() + Send + Sync>,
 }
 impl Default for Dependencies {
     fn default() -> Self {
         Self {
             after_snapshot: Arc::new(|| {}),
+            before_recovery: Arc::new(|| {}),
             avatar: Arc::new(|name| {
                 Box::pin(async move {
                     let url = format!("https://mc-heads.net/avatar/{name}/16");
@@ -50,12 +53,14 @@ struct Scope {
     epoch: u64,
     generation: u64,
     instance: Option<Instant>,
+    bans: Arc<players::IpBans>,
 }
 #[derive(Default)]
 struct Session {
     input_revision: u64,
     generation: u64,
     event: u64,
+    bans_revision: u64,
     inflight: bool,
     pending: bool,
     pending_list: bool,
@@ -103,6 +108,7 @@ impl PlayersController {
         d.inflight = false;
         d.pending = false;
         d.names.clear();
+        d.avatar_revision += 1;
         if let Some(t) = d.avatar_task.take() {
             t.abort();
         }
@@ -114,6 +120,23 @@ impl PlayersController {
         m.set_ready(false);
         m.set_server_id("".into());
         m.set_online(ModelRc::default());
+        m.set_whitelist(ModelRc::default());
+        m.set_ops(ModelRc::default());
+        m.set_banned(ModelRc::default());
+        m.set_banned_ips(ModelRc::default());
+        m.set_usercache(ModelRc::default());
+        m.set_active_page("online".into());
+        m.set_page_rows(ModelRc::default());
+        m.set_page_index(0);
+        m.set_page_count(1);
+        m.set_entry_count(0);
+        m.set_picker_open(false);
+        m.set_picker_query("".into());
+        m.set_picker_rows(ModelRc::default());
+        m.set_picker_index(0);
+        m.set_picker_pages(1);
+        m.set_picker_count(0);
+        m.set_ip_target("".into());
     }
     fn open(&self, app: &AppWindow, id: &str) {
         if !self.visible(app) || app.global::<ServerView>().get_server_id() != id {
@@ -147,6 +170,7 @@ impl PlayersController {
         }
         let generation = self.state().generation;
         let event = self.state().event;
+        let bans_revision = self.state().bans_revision;
         self.state().inflight = true;
         let epoch = self.core.directory_epoch.load(Ordering::Acquire);
         let id = app.global::<PlayersModel>().get_server_id().to_string();
@@ -206,17 +230,20 @@ impl PlayersController {
                 } else {
                     (vec![], 0)
                 };
+                let read_identity = identity.clone();
+                let (mut view, bans) = tokio::task::spawn_blocking(move || {
+                    players::read_checked_snapshot(&read_identity.root)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
                 let scope = Scope {
-                    id: identity.clone(),
+                    id: identity,
                     settings: settings.clone(),
                     epoch,
                     generation,
                     instance,
+                    bans: Arc::new(bans),
                 };
-                let mut view =
-                    tokio::task::spawn_blocking(move || players::read_checked(&identity.root))
-                        .await
-                        .map_err(|e| e.to_string())??;
                 view.online = online
                     .0
                     .into_iter()
@@ -244,6 +271,12 @@ impl PlayersController {
                 if !unchanged || this.core.directory_epoch.load(Ordering::Acquire) != epoch {
                     m.set_ready(false);
                     m.set_error("Server directory changed; reopen Players".into());
+                    return;
+                }
+                // A disk snapshot started before an admitted/completed recovery
+                // must not resurrect the removed row or replace its baseline.
+                if this.state().bans_revision != bans_revision {
+                    this.refresh(&app, false);
                     return;
                 }
                 match result {
@@ -290,6 +323,8 @@ impl PlayersController {
                                     vec![]
                                 },
                             );
+                        } else {
+                            this.project(&app, &scope);
                         }
                         if request_list && scope.instance.is_some() {
                             this.command(&app, "list", "");
@@ -313,20 +348,13 @@ impl PlayersController {
         });
     }
     fn online(&self, app: &AppWindow, scope: &Scope, names: Vec<String>) {
-        let names: Vec<_> = names
-            .into_iter()
-            .filter(|n| players::is_valid_name(n))
-            .take(256)
-            .collect();
-        let changed = self.state().names != names;
-        if changed {
-            let mut d = self.state();
-            if let Some(t) = d.avatar_task.take() {
-                t.abort();
-            }
-            d.avatar_revision += 1;
-        }
-        self.state().names = names.clone();
+        let names = presentation::sorted_names(
+            names
+                .into_iter()
+                .filter(|n| players::is_valid_name(n))
+                .take(256)
+                .collect::<Vec<_>>(),
+        );
         let m = app.global::<PlayersModel>();
         let rows = names
             .iter()
@@ -340,6 +368,25 @@ impl PlayersController {
             })
             .collect::<Vec<_>>();
         sync_online(m.get_online(), rows, |r| m.set_online(r));
+        self.project(app, scope);
+    }
+    fn project(&self, app: &AppWindow, scope: &Scope) {
+        if !self.accepted(app, scope) {
+            return;
+        }
+        let names = presentation::project(app, |name| {
+            self.cache.get(name).flatten().as_ref().map(image)
+        });
+        let changed = self.state().names != names;
+        if changed {
+            let mut d = self.state();
+            if let Some(t) = d.avatar_task.take() {
+                t.abort();
+            }
+            d.avatar_revision += 1;
+        }
+        self.state().names = names.clone();
+        let m = app.global::<PlayersModel>();
         m.set_cache_count(self.cache.len() as i32);
         if !changed && self.state().avatar_task.is_some() {
             return;
@@ -368,12 +415,12 @@ impl PlayersController {
                     async move {
                         let result = (deps.avatar)(name.clone()).await;
                         let decoded = match result {
-                            Ok(bytes) => tokio::task::spawn_blocking(move || {
-                                media::thumbnail(&bytes, "avatar.png", 32)
-                            })
-                            .await
-                            .ok()
-                            .and_then(Result::ok),
+                            Ok(bytes) => {
+                                tokio::task::spawn_blocking(move || presentation::avatar(&bytes))
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok)
+                            }
                             Err(_) => None,
                         };
                         (name, decoded)
@@ -381,7 +428,6 @@ impl PlayersController {
                 })
                 .buffer_unordered(4);
             while let Some((name, decoded)) = jobs.next().await {
-                this.cache.insert(name.clone(), decoded.clone());
                 let c = this.clone();
                 let s = scope.clone();
                 let weak = this.weak.clone();
@@ -389,16 +435,18 @@ impl PlayersController {
                     if !c.accepted(&app, &s) || c.state().avatar_revision != revision {
                         return;
                     }
+                    c.cache.insert(name.clone(), decoded.clone());
                     let m = app.global::<PlayersModel>();
-                    let model = m.get_online();
-                    if let Some(v) = model.as_any().downcast_ref::<VecModel<OnlinePlayer>>() {
-                        if let Some(index) = (0..v.row_count())
-                            .find(|&i| v.row_data(i).is_some_and(|r| r.name == name))
-                        {
-                            if let Some(mut row) = v.row_data(index) {
-                                row.placeholder = decoded.is_none();
-                                row.avatar = decoded.as_ref().map(image).unwrap_or_default();
-                                v.set_row_data(index, row);
+                    for model in [m.get_online(), m.get_page_rows(), m.get_picker_rows()] {
+                        if let Some(v) = model.as_any().downcast_ref::<VecModel<OnlinePlayer>>() {
+                            if let Some(index) = (0..v.row_count())
+                                .find(|&i| v.row_data(i).is_some_and(|r| r.name == name))
+                            {
+                                if let Some(mut row) = v.row_data(index) {
+                                    row.placeholder = decoded.is_none();
+                                    row.avatar = decoded.as_ref().map(image).unwrap_or_default();
+                                    v.set_row_data(index, row);
+                                }
                             }
                         }
                     }
@@ -416,14 +464,39 @@ impl PlayersController {
         self.state().avatar_task = Some(task.abort_handle());
     }
     fn command(&self, app: &AppWindow, kind: &str, target: &str) {
+        if kind == "recover-ip" {
+            self.recover_ip(app, target);
+            return;
+        }
         let Some(scope) = self.state().scope.clone() else {
             return;
         };
         if !self.accepted(app, &scope)
             || app.global::<PlayersModel>().get_busy()
+            || !app.global::<PlayersModel>().get_ready()
             || app.global::<ServerView>().get_status() != "running"
             || scope.instance.is_none()
         {
+            return;
+        }
+        if kind == "pardon-ip" && target.parse::<std::net::Ipv6Addr>().is_ok() {
+            app.global::<PlayersModel>().set_error(crate::translations::message(
+                "Stop the server, then use Unban on the selected IP entry. Vanilla's command parser cannot pardon IPv6.",
+                app.global::<crate::SettingsModel>().get_lang() == "ru",
+            ).into());
+            return;
+        }
+        // Only a current online identity can ask the SERVER to resolve an IP.
+        // Disk/usercache names and IP rows never imply an address association.
+        if kind == "ban-ip-player"
+            && !app
+                .global::<PlayersModel>()
+                .get_online()
+                .iter()
+                .any(|r| r.name == target)
+        {
+            app.global::<PlayersModel>()
+                .set_error("Choose a currently online player".into());
             return;
         }
         let kind = if kind == "ban-target" {
@@ -443,6 +516,18 @@ impl PlayersController {
             }
         };
         let m = app.global::<PlayersModel>();
+        let existing = match kind {
+            "op" => Some(m.get_ops()),
+            "whitelist-add" => Some(m.get_whitelist()),
+            "ban" => Some(m.get_banned()),
+            "ban-ip" => Some(m.get_banned_ips()),
+            _ => None,
+        };
+        if existing.is_some_and(|rows| rows.iter().any(|n| n.eq_ignore_ascii_case(target))) {
+            m.set_error("Player or address is already in this list".into());
+            return;
+        }
+        m.set_error("".into());
         m.set_busy(true);
         if kind == "list" {
             m.set_syncing(true);
@@ -455,8 +540,14 @@ impl PlayersController {
             _ => "",
         }
         .to_string();
+        let input = if kind == "ban-ip" && m.get_ip_target() == target {
+            "ip".to_string()
+        } else {
+            input
+        };
         let target = target.to_owned();
         let input_revision = self.state().input_revision;
+        let online_target = kind == "ban-ip-player";
         let this = self.clone();
         tokio::spawn(async move {
             let result = async {
@@ -477,6 +568,20 @@ impl PlayersController {
                 })
                 .await
                 .map_err(|e| e.to_string())??;
+                if online_target {
+                    let name = command.strip_prefix("ban-ip ").unwrap_or("");
+                    if name.parse::<std::net::IpAddr>().is_err()
+                        && !this
+                            .core
+                            .players
+                            .lock()
+                            .await
+                            .get(&scope.id.id)
+                            .is_some_and(|(names, _)| names.iter().any(|n| n == name))
+                    {
+                        return Err("Player is no longer online; refresh Players".into());
+                    }
+                }
                 let result = process::send_input_session(
                     &this.core.process,
                     &scope.id.id,
@@ -498,6 +603,9 @@ impl PlayersController {
                 m.set_syncing(false);
                 match result {
                     Ok(()) => {
+                        if online_target {
+                            m.set_picker_open(false);
+                        }
                         if this.state().input_revision == input_revision {
                             match input.as_str() {
                                 "command" if m.get_command() == target => {
@@ -511,6 +619,7 @@ impl PlayersController {
                                 "ban" if m.get_ban_target() == target => {
                                     m.set_ban_target("".into())
                                 }
+                                "ip" if m.get_ip_target() == target => m.set_ip_target("".into()),
                                 _ => {}
                             }
                         }
@@ -520,6 +629,99 @@ impl PlayersController {
                                 c.refresh(&app, false);
                             }
                         });
+                    }
+                    Err(e) => m.set_error(e.into()),
+                }
+            });
+        });
+    }
+    fn recover_ip(&self, app: &AppWindow, target: &str) {
+        let Some(scope) = self.state().scope.clone() else {
+            return;
+        };
+        let m = app.global::<PlayersModel>();
+        if !self.accepted(app, &scope) || !m.get_ready() || m.get_busy() || scope.id.proxy {
+            return;
+        }
+        if app.global::<ServerView>().get_status() != "stopped" {
+            m.set_error(
+                crate::translations::message(
+                    "Stop the server before removing a stored IP ban",
+                    app.global::<crate::SettingsModel>().get_lang() == "ru",
+                )
+                .into(),
+            );
+            return;
+        }
+        if target.parse::<std::net::IpAddr>().is_err()
+            || !scope.bans.addresses().iter().any(|ip| ip == target)
+        {
+            m.set_error("Select an exact stored IP ban and refresh Players".into());
+            return;
+        }
+        m.set_busy(true);
+        m.set_error("".into());
+        self.state().bans_revision += 1;
+        let this = self.clone();
+        let target = target.to_owned();
+        tokio::spawn(async move {
+            let result: Result<players::IpBans, String> = async {
+                let settings = this.core.settings.lock().await;
+                if settings.servers_dir() != scope.settings.servers_dir()
+                    || this.core.directory_epoch.load(Ordering::Acquire) != scope.epoch
+                {
+                    return Err("Server directory changed; refresh Players".into());
+                }
+                // configuration -> running admission closes the start race.
+                // This reservation is MOVED into the non-cancellable worker and
+                // prevents start, delete and root changes until the write ends.
+                let reservation =
+                    runtime::reserve(&this.core.process, &settings, &scope.id.id, true).await?;
+                drop(settings);
+                let s = scope.clone();
+                let c = this.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _reservation = reservation;
+                    (c.deps.before_recovery)();
+                    s.id.check(&s.settings)?;
+                    let d = c.state();
+                    if !d.active
+                        || d.generation != s.generation
+                        || c.core.directory_epoch.load(Ordering::Acquire) != s.epoch
+                    {
+                        return Err(
+                            "Players selection changed; refresh before removing a ban".into()
+                        );
+                    }
+                    drop(d);
+                    // No session mutex or UI-thread filesystem/stdin work spans
+                    // this bounded transaction. Admission owns the target root.
+                    s.bans.remove(&s.id.root, &target)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
+            .await;
+            let weak = this.weak.clone();
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if this.state().generation != scope.generation {
+                    return;
+                }
+                let m = app.global::<PlayersModel>();
+                m.set_busy(false);
+                this.state().bans_revision += 1;
+                if !this.accepted(&app, &scope) {
+                    return;
+                }
+                match result {
+                    Ok(bans) => {
+                        let addresses = bans.addresses();
+                        if let Some(current) = this.state().scope.as_mut() {
+                            current.bans = Arc::new(bans);
+                        }
+                        set_strings(m.get_banned_ips(), addresses, |r| m.set_banned_ips(r));
+                        this.project(&app, &scope);
+                        this.refresh(&app, false);
                     }
                     Err(e) => m.set_error(e.into()),
                 }
@@ -656,6 +858,73 @@ pub(crate) fn connect(
             a.global::<PlayersModel>().get_command().as_str(),
         );
     });
+    callback!(on_select_page, |b, a, page| {
+        if b.visible(&a) && presentation::select_page(&a, &page) {
+            let scope = b.state().scope.clone();
+            if let Some(scope) = scope {
+                b.project(&a, &scope);
+            }
+        }
+    });
+    callback!(on_navigate, |b, a, delta| {
+        let m = a.global::<PlayersModel>();
+        m.set_page_index(m.get_page_index().saturating_add(delta.clamp(-1, 1)));
+        let scope = b.state().scope.clone();
+        if let Some(scope) = scope {
+            b.project(&a, &scope);
+        }
+    });
+    callback!(on_toggle_picker, |b, a| {
+        let m = a.global::<PlayersModel>();
+        if m.get_busy()
+            || !m.get_ready()
+            || a.global::<ServerView>().get_status() != "running"
+            || m.get_is_proxy()
+        {
+            return;
+        }
+        m.set_picker_open(!m.get_picker_open());
+        m.set_picker_query("".into());
+        m.set_picker_index(0);
+        let scope = b.state().scope.clone();
+        if let Some(scope) = scope {
+            b.project(&a, &scope);
+        }
+    });
+    callback!(on_search_players, |b, a, query| {
+        let m = a.global::<PlayersModel>();
+        m.set_picker_query(query.chars().take(64).collect::<String>().into());
+        m.set_picker_index(0);
+        let scope = b.state().scope.clone();
+        if let Some(scope) = scope {
+            b.project(&a, &scope);
+        }
+    });
+    callback!(on_navigate_picker, |b, a, delta| {
+        let m = a.global::<PlayersModel>();
+        m.set_picker_index(m.get_picker_index().saturating_add(delta.clamp(-1, 1)));
+        let scope = b.state().scope.clone();
+        if let Some(scope) = scope {
+            b.project(&a, &scope);
+        }
+    });
+    callback!(on_choose_player, |b, a, name| {
+        let m = a.global::<PlayersModel>();
+        let scope = b.state().scope.clone();
+        if !scope.as_ref().is_some_and(|scope| b.accepted(&a, scope)) {
+            return;
+        }
+        if !m.get_busy()
+            && m.get_ready()
+            && a.global::<ServerView>().get_status() == "running"
+            && presentation::choose_player(&a, &name)
+        {
+            b.state().input_revision += 1;
+            if let Some(scope) = scope {
+                b.project(&a, &scope);
+            }
+        }
+    });
     callback!(on_input_edited, |b, a, field, text| {
         b.state().input_revision += 1;
         let m = a.global::<PlayersModel>();
@@ -667,6 +936,7 @@ pub(crate) fn connect(
             "op" => m.set_op_name(text),
             "whitelist" => m.set_whitelist_name(text),
             "ban" => m.set_ban_target(text),
+            "ip" => m.set_ip_target(text),
             _ => {}
         }
     });

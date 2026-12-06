@@ -96,6 +96,10 @@ fn unique(root: &Path, world: &str, base: &str) -> Result<PathBuf, String> {
     Err("Too many datapack collisions".into())
 }
 pub fn validate_pack_archive(path: &Path) -> Result<(), String> {
+    validate_pack_archive_while(path, || false)
+}
+fn validate_pack_archive_while(path: &Path, cancelled: impl Fn() -> bool) -> Result<(), String> {
+    check_cancelled(&cancelled)?;
     if fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_PACK_BYTES {
         return Err("Datapack exceeds 128 MiB download limit".into());
     }
@@ -117,6 +121,7 @@ pub fn validate_pack_archive(path: &Path) -> Result<(), String> {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let mut actual = 0u64;
         loop {
+            check_cancelled(&cancelled)?;
             let n = entry.read(&mut buffer).map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
@@ -334,31 +339,85 @@ pub fn install_download_checked(
     name: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<String, String> {
-    if cancelled() {
-        return Err("Operation cancelled".into());
-    }
+    check_cancelled(&cancelled)?;
+    let dir = download_dir(root, world, temp, name, || false)?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut staged = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+    copy_download(
+        &mut File::open(temp).map_err(|e| e.to_string())?,
+        &mut staged,
+    )?;
+    let dest = unique(root, world, name)?;
+    publish_download(staged, dest, cancelled)
+}
+
+pub(crate) fn install_catalog_download(
+    root: &Path,
+    world: &str,
+    temp: &Path,
+    name: &str,
+    cancelled: impl Fn() -> bool,
+    admit: impl FnOnce() -> Result<(), String>,
+    #[cfg(test)] after_directory_write: impl FnOnce(),
+) -> Result<String, String> {
+    check_cancelled(&cancelled)?;
+    let dir = download_dir(root, world, temp, name, cancelled)?;
+    let dest = unique(root, world, name)?;
+    let dest_name = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid datapack filename")?;
+    let mut source = File::open(temp).map_err(|e| e.to_string())?;
+    // First target-world write. Admission and the reservation outlive Hide;
+    // do not consult cancellation again, including during final publication.
+    admit()?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    after_directory_write();
+    let mut staged = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+    copy_download(&mut source, &mut staged)?;
+    // Repeat the confined path check after the copy, as the ordinary URL path
+    // does. Keep the preflight filename; a new conflict must not clobber it.
+    let dest = pack_path(root, world, dest_name, true)?;
+    publish_download(staged, dest, || false)
+}
+
+fn download_dir(
+    root: &Path,
+    world: &str,
+    temp: &Path,
+    name: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<PathBuf, String> {
     files::validate_name(name)?;
     if !name.to_ascii_lowercase().ends_with(".zip") {
         return Err("Datapack filename must end in .zip".into());
     }
-    validate_pack_archive(temp)?;
-    let dir = packs(root, world)?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut staged = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
-    std::io::copy(
-        &mut File::open(temp).map_err(|e| e.to_string())?,
-        staged.as_file_mut(),
-    )
-    .map_err(|e| e.to_string())?;
-    let dest = unique(root, world, name)?;
+    validate_pack_archive_while(temp, cancelled)?;
+    packs(root, world)
+}
+fn copy_download(source: &mut File, staged: &mut tempfile::NamedTempFile) -> Result<(), String> {
+    std::io::copy(source, staged.as_file_mut())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+fn check_cancelled(cancelled: impl Fn() -> bool) -> Result<(), String> {
+    if cancelled() {
+        return Err("Operation cancelled".into());
+    }
+    Ok(())
+}
+fn publish_download(
+    staged: tempfile::NamedTempFile,
+    dest: PathBuf,
+    cancelled: impl Fn() -> bool,
+) -> Result<String, String> {
     let name = dest
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("Invalid datapack filename")?
         .to_string();
-    if cancelled() {
-        return Err("Operation cancelled".into());
-    }
+    check_cancelled(cancelled)?;
     staged.persist_noclobber(dest).map_err(|e| e.to_string())?;
     Ok(name)
 }
@@ -375,9 +434,85 @@ pub async fn install_modrinth_datapack(
 ) -> Result<String, String> {
     let versions =
         crate::services::api::modrinth::project_versions(id, mc, Some("datapack")).await?;
-    let file = compatible_file(versions, mc)?;
-    let temp = fetch_temp(&file.url, MAX_PACK_BYTES).await?;
-    install_download(root, world, temp.path(), &file.filename)
+    let file = CatalogFile::from(compatible_file(versions, mc)?);
+    let temp = super::super::mods::media::fetch(&file.url, MAX_PACK_BYTES).await?;
+    verify_catalog_file(temp.path(), &file, || false)?;
+    install_download(root, world, temp.path(), &file.name)
+}
+
+pub(crate) struct CatalogFile {
+    pub url: String,
+    pub name: String,
+    pub size: Option<u64>,
+    pub hashes: Vec<(String, String)>,
+}
+
+impl From<crate::services::api::modrinth::VersionFile> for CatalogFile {
+    fn from(f: crate::services::api::modrinth::VersionFile) -> Self {
+        Self {
+            url: f.url,
+            name: f.filename,
+            size: u64::try_from(f.size).ok().filter(|&n| n != 0),
+            hashes: f.hashes.into_iter().collect(),
+        }
+    }
+}
+
+pub(crate) fn verify_catalog_file(
+    path: &Path,
+    file: &CatalogFile,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha512};
+    let mut input = File::open(path).map_err(|e| e.to_string())?;
+    let bytes = input.metadata().map_err(|e| e.to_string())?.len();
+    if bytes > MAX_PACK_BYTES || file.size.is_some_and(|size| size != bytes) {
+        return Err("Catalog datapack size does not match".into());
+    }
+    if file.hashes.is_empty() {
+        return Ok(());
+    }
+    let sha1 = file.hashes.iter().any(|(alg, _)| alg == "sha1");
+    let sha512 = file.hashes.iter().any(|(alg, _)| alg == "sha512");
+    // CurseForge currently supplies SHA1 and/or MD5. MD5 alone is not
+    // supported by the pinned digest dependencies: fail closed, use local ZIP.
+    if !sha1 && !sha512 {
+        return Err(
+            "Datapack digest is unsupported. Use Install ZIP with a compatible file.".into(),
+        );
+    }
+    let (mut one, mut strong) = (sha1::Sha1::new(), Sha512::new());
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        if cancelled() {
+            return Err("Operation cancelled".into());
+        }
+        let n = input.read(&mut buffer).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if sha1 {
+            one.update(&buffer[..n]);
+        }
+        if sha512 {
+            strong.update(&buffer[..n]);
+        }
+    }
+    let one = format!("{:x}", one.finalize());
+    let strong = format!("{:x}", strong.finalize());
+    if file
+        .hashes
+        .iter()
+        .any(|(alg, expected)| match alg.as_str() {
+            "sha1" => !one.eq_ignore_ascii_case(expected),
+            "sha512" => !strong.eq_ignore_ascii_case(expected),
+            "md5" => false, // when SHA1/SHA512 is verified, the weaker digest is redundant
+            _ => true,
+        })
+    {
+        return Err("Catalog datapack digest does not match".into());
+    }
+    Ok(())
 }
 pub fn compatible_file(
     mut versions: Vec<crate::services::api::modrinth::ModrinthVersion>,
@@ -389,14 +524,56 @@ pub fn compatible_file(
     });
     versions.sort_by(|a, b| b.date_published.cmp(&a.date_published));
     let v = versions.first().ok_or("No compatible datapack version")?;
-    let f = v
+    let mut zip_files = v
         .files
         .iter()
+        .filter(|f| f.filename.to_ascii_lowercase().ends_with(".zip"));
+    let f = zip_files
+        .clone()
         .find(|f| f.primary)
-        .or_else(|| v.files.first())
-        .ok_or("No downloadable file")?
+        .or_else(|| zip_files.next())
+        .ok_or("No compatible datapack ZIP in this version")?
         .clone();
     files::validate_name(&f.filename)?;
     http_url(&f.url)?;
     Ok(f)
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+    use sha2::{Digest, Sha512};
+
+    #[test]
+    fn catalog_download_checks_provided_size_and_digest_without_bypassing_zip_validation() {
+        let bytes = b"fixture bytes are not a ZIP";
+        let mut temp = tempfile::NamedTempFile::new().unwrap();
+        temp.write_all(bytes).unwrap();
+        let mut file = CatalogFile {
+            name: "fixture.zip".into(),
+            url: "https://fixture.invalid/fixture.zip".into(),
+            size: Some(bytes.len() as u64),
+            hashes: vec![
+                ("sha512".into(), format!("{:x}", Sha512::digest(bytes))),
+                ("sha1".into(), format!("{:x}", sha1::Sha1::digest(bytes))),
+            ],
+        };
+        assert!(verify_catalog_file(temp.path(), &file, || false).is_ok());
+        assert!(verify_catalog_file(temp.path(), &file, || true).is_err());
+        assert!(validate_pack_archive(temp.path()).is_err());
+        file.hashes[1].1 = "0".repeat(40);
+        assert!(verify_catalog_file(temp.path(), &file, || false)
+            .unwrap_err()
+            .contains("digest does not match"));
+        file.hashes.clear();
+        file.size = Some(1);
+        assert!(verify_catalog_file(temp.path(), &file, || false)
+            .unwrap_err()
+            .contains("size does not match"));
+        file.size = None;
+        file.hashes = vec![("md5".into(), "0".repeat(32))];
+        assert!(verify_catalog_file(temp.path(), &file, || false)
+            .unwrap_err()
+            .contains("unsupported"));
+    }
 }

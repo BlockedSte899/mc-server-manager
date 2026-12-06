@@ -49,6 +49,7 @@ async fn smoke_checks() {
     app.show().expect("the testing backend accepts show()");
 
     assert_eq!(app.get_current_screen().to_string(), "servers");
+    assert_eq!(app.get_app_name(), "BrassMC");
     assert_eq!(app.get_server_count(), 0, "empty model → server-count 0");
     assert!(!app.get_has_servers(), "empty model → has-servers false");
     assert_eq!(app.get_toast_count(), 0, "empty model → no toasts");
@@ -56,6 +57,7 @@ async fn smoke_checks() {
     // Testable-state probes carry the same values into the accessibility
     // tree — the channel the Slint MCP serves (element id + label).
     for (element_id, expected) in [
+        ("AppWindow::probe-app-name", "BrassMC"),
         ("AppWindow::probe-current-screen", "servers"),
         ("AppWindow::probe-server-count", "0"),
         ("AppWindow::probe-has-servers", "false"),
@@ -84,6 +86,8 @@ async fn smoke_checks() {
     items.push(ServerItem {
         id: "alpha".into(),
         name: "Alpha".into(),
+        name_initial: "A".into(),
+        loader_version: "".into(),
         status: "stopped".into(),
         core: "vanilla".into(),
         mc_version: "1.20.4".into(),
@@ -105,21 +109,18 @@ async fn smoke_checks() {
     );
 
     // Action buttons are clickable by accessible name.
-    for label in [
-        "New Server",
-        "Velocity Proxy",
-        "Import",
-        "Start",
-        "Restart",
-        "Console",
-        "Manage",
-    ] {
+    for label in ["New Server", "Start", "Server configuration"] {
         assert!(
             ElementHandle::find_by_accessible_label(&app, label)
                 .next()
                 .is_some(),
             "'{label}' must be findable on the servers screen"
         );
+    }
+    for label in ["Velocity Proxy", "Import", "Restart", "Console"] {
+        assert!(ElementHandle::find_by_accessible_label(&app, label)
+            .next()
+            .is_none());
     }
 
     // Delete opens the confirmation dialog; its state shows up in the probe.

@@ -1,26 +1,31 @@
 {
-  "name": "mc-server-manager",
-  "productName": "MC Server Manager",
+  "name": "brassmc",
+  "productName": "BrassMC",
   "identifier": "dev.mcsm.manager",
-  "description": "Rust + Slint desktop manager for Minecraft servers",
+  "description": "BrassMC — Rust + Slint desktop manager for Minecraft servers",
   "homepage": "https://github.com/BlockedSte899/mc-server-manager",
   "authors": ["BlockedSte899"],
   "publisher": "BlockedSte899",
   "licenseFile": "LICENSE",
   "category": "Game",
   "binariesDir": "target/release",
-  "binaries": [{"path": "mc-server-manager", "main": true}],
+  "binaries": [{"path": "brassmc", "main": true}, {"path": "mc-server-manager", "main": false}, {"path": "zincmc", "main": false}],
   "outDir": "target/packages/linux",
   "formats": ["appimage", "deb"],
-  "icons": ["app/icons/32x32.png", "app/icons/128x128.png", "app/icons/256x256.png", "app/icons/512x512.png"],
+  "icons": ["app/icons/16x16.png", "app/icons/24x24.png", "app/icons/32x32.png", "app/icons/48x48.png", "app/icons/64x64.png", "app/icons/128x128.png", "app/icons/256x256.png", "app/icons/512x512.png", "app/icons/1024x1024.png"],
   "deb": {
-    "packageName": "mc-server-manager",
-    "desktopTemplate": "packaging/mc-server-manager.desktop",
+    "packageName": "brassmc",
+    "desktopTemplate": "packaging/brassmc.desktop",
     "section": "games",
     "depends": ["libc6 (>= 2.35)", "libgcc-s1", "libstdc++6", "libdbus-1-3", "libwayland-client0", "libwayland-cursor0", "libwayland-egl1", "libxkbcommon0", "xkb-data", "libegl1", "libgl1", "libfontconfig1", "libfreetype6", "fonts-dejavu-core", "libx11-6", "libxcursor1", "libxi6", "libxrandr2", "libxcb1", "xdg-utils"],
     "files": {
       "LICENSE": "usr/share/licenses/mc-server-manager/LICENSE",
-      "README.md": "usr/share/doc/mc-server-manager/README.md"
+      "README.md": "usr/share/doc/mc-server-manager/README.md",
+      "packaging/zincmc.desktop": "usr/share/applications/zincmc.desktop",
+      "packaging/mc-server-manager.desktop": "usr/share/applications/mc-server-manager.desktop",
+      "packaging/dev.mcsm.manager.desktop": "usr/share/applications/dev.mcsm.manager.desktop",
+      "app/icons/128x128.png": "usr/share/icons/hicolor/128x128/apps/mc-server-manager.png",
+      "app/icons/64x64.png": "usr/share/icons/hicolor/64x64/apps/zincmc.png"
     }
   },
   "appimage": {
@@ -31,7 +36,12 @@
       "/usr/share/fonts/truetype/dejavu": "usr/share/fonts/truetype/dejavu",
       "/etc/fonts": "etc/fonts",
       "LICENSE": "usr/share/licenses/mc-server-manager/LICENSE",
-      "README.md": "usr/share/doc/mc-server-manager/README.md"
+      "README.md": "usr/share/doc/mc-server-manager/README.md",
+      "packaging/zincmc.desktop": "usr/share/applications/zincmc.desktop",
+      "packaging/mc-server-manager.desktop": "usr/share/applications/mc-server-manager.desktop",
+      "packaging/dev.mcsm.manager.desktop": "usr/share/applications/dev.mcsm.manager.desktop",
+      "app/icons/128x128.png": "usr/share/icons/hicolor/128x128/apps/mc-server-manager.png",
+      "app/icons/64x64.png": "usr/share/icons/hicolor/64x64/apps/zincmc.png"
     }
   }
 }

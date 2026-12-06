@@ -1,6 +1,6 @@
 //! Win/mac native tray. Created/dropped on Slint's existing UI thread.
 //! Runtime validation on those OSes is separate from Linux build coverage.
-use crate::tray_backend::{Callback, Event, Handle, ARGB};
+use crate::tray_backend::{Callback, Event, Handle};
 use std::sync::{Mutex, Once};
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
@@ -79,9 +79,9 @@ pub(crate) fn start(lang: &str, callback: Callback) -> Result<Box<dyn Handle>, S
     let menu = Menu::new();
     let open = MenuItem::new(
         if ru {
-            "Открыть MC Server Manager"
+            "Открыть BrassMC"
         } else {
-            "Open MC Server Manager"
+            "Open BrassMC"
         },
         true,
         None,
@@ -89,16 +89,11 @@ pub(crate) fn start(lang: &str, callback: Callback) -> Result<Box<dyn Handle>, S
     let quit = MenuItem::new(if ru { "Выход" } else { "Quit" }, true, None);
     menu.append(&open).map_err(|e| e.to_string())?;
     menu.append(&quit).map_err(|e| e.to_string())?;
-    let rgba = ARGB
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|p| [p[1], p[2], p[3], p[0]])
-        .collect();
+    let rgba = crate::tray_backend::rgba_icon();
     let icon = TrayIconBuilder::new()
         .with_icon(Icon::from_rgba(rgba, 64, 64).map_err(|e| e.to_string())?)
         .with_menu(Box::new(menu))
-        .with_tooltip("MC Server Manager")
+        .with_tooltip("BrassMC")
         .build()
         .map_err(|e| e.to_string())?;
     *ROUTE

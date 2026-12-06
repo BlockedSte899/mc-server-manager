@@ -73,6 +73,7 @@ impl Controller {
         app.window().with_winit_window(|w| w.focus_window());
         self.core.ui_visible.store(true, Ordering::Release);
         app.global::<DesktopModel>().set_window_visible(true);
+        app.global::<crate::ModsModel>().invoke_window_shown();
         true
     }
     fn sync(&self, app: &AppWindow) {
@@ -200,6 +201,15 @@ impl Controller {
         {
             if app.hide().is_ok() {
                 self.core.ui_visible.store(false, Ordering::Release);
+                app.global::<crate::WizardModel>()
+                    .invoke_suspend_import_picker();
+                // Retire delayed catalog work before a quick hide/show can
+                // revive it. Do not cancel an installed-file transaction.
+                app.global::<crate::ModsModel>().invoke_suspend_search();
+                app.global::<crate::WorldsModel>().invoke_suspend_search();
+                app.global::<crate::WorldsModel>().invoke_suspend_settings();
+                app.global::<crate::WorldsModel>().invoke_cancel();
+                app.global::<crate::ServerBackupsModel>().invoke_cancel();
                 app.global::<DesktopModel>().set_window_visible(false);
             }
         } else {
@@ -219,7 +229,9 @@ impl Controller {
         // Normal production cancellation paths, not a second test facade.
         app.global::<crate::ModsModel>().invoke_cancel_work();
         app.global::<crate::WorldsModel>().invoke_cancel_work();
+        app.global::<crate::ServerBackupsModel>().invoke_cancel();
         app.global::<crate::WizardModel>().invoke_cancel_job();
+        app.global::<crate::WizardModel>().invoke_suspend_catalogs();
         app.global::<crate::ImportModel>().invoke_cancel_job();
         app.global::<crate::ExportModel>().invoke_cancel_job();
         let state = self.core.clone();
@@ -300,7 +312,7 @@ fn connect_with_backend(
                 .clone();
             c.core
                 .notifications
-                .submit(&settings, "MC Server Manager", notify::Event::Test);
+                .submit(&settings, "BrassMC", notify::Event::Test);
         });
     }
     let timer = slint::Timer::default();
