@@ -1,17 +1,17 @@
 //! Practical, Linux-only Paper <-> Purpur runtime generations.
 //! No user artifact is deleted, moved or overwritten except atomic server.json.
 //! The final-check/rename race with external writers is explicitly accepted.
+#[cfg(target_os = "linux")]
+use super::runtime;
 use super::{
     manager::{self, ServerMeta},
     process::ProcessManager,
-    runtime,
 };
 use crate::services::{catalog::Job, settings::Settings};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     io::Read,
-    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
         Arc,
@@ -190,7 +190,7 @@ mod linux {
             fd::AsRawFd,
             unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
         },
-        path::PathBuf,
+        path::{Path, PathBuf},
     };
     pub(super) struct Target {
         pub settings: Settings,

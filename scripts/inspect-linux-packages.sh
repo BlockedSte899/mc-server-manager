@@ -13,6 +13,9 @@ dpkg-deb -x "${debs[0]}" "$stage/deb"
 mkdir "$stage/appimage"
 image="$PWD/${images[0]}"
 (cd "$stage/appimage" && chmod +x "$image" && "$image" --appimage-extract >/dev/null)
+test -f "$stage/appimage/squashfs-root/AppRun"
+test ! -L "$stage/appimage/squashfs-root/AppRun"
+test "$(stat -c '%a' "$stage/appimage/squashfs-root/AppRun")" = 755
 mkdir "$stage/rpm"
 rpmfile="$PWD/${rpms[0]}"
 (cd "$stage/rpm" && rpm2cpio "$rpmfile" | cpio -id --quiet)

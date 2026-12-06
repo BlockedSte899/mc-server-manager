@@ -111,6 +111,23 @@ jobs:
           prefix-key: v1-packaging-cargo-only
       - name: Check native Windows configuration
         run: cargo check --workspace --all-targets --locked
+      - name: Windows icon directory pin regressions (no GUI)
+        shell: pwsh
+        run: |
+          $filter = 'icon_import::tests::windows_icon_pins_'
+          $listed = @(& cargo test --locked --lib $filter -- --list --format terse)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate Windows icon pin tests' }
+          $expected = @(
+            'icon_import::tests::windows_icon_pins_hold_directories_until_handles_are_released: test'
+            'icon_import::tests::windows_icon_pins_reject_a_directory_replaced_by_a_regular_file: test'
+          )
+          $actual = @($listed | Where-Object { $_ -match ': test$' })
+          if ($actual.Count -ne $expected.Count) { throw 'Windows icon pin test count changed (expected 2)' }
+          foreach ($test in $expected) {
+            if ($actual -notcontains $test) { throw "Missing Windows icon pin test: $test" }
+          }
+          & cargo test --locked --lib $filter
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install pinned standalone packager
         if: github.event_name != 'pull_request'
         run: cargo install cargo-packager --version 0.11.8 --locked

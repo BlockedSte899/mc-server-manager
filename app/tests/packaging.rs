@@ -626,6 +626,36 @@ fn packager_paths_resources_and_runtime_dependencies_are_explicit() {
     tools::run(vec!["version".into()]).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn appimage_permission_workaround_regressions_run_offline() {
+    // Real helper/real cp in owned fixtures, not a native AppImage build.
+    let status = std::process::Command::new("python3")
+        .args(["-B", "scripts/test_linux_packager.py"])
+        .current_dir(root())
+        .status()
+        .unwrap();
+    assert!(status.success(), "offline AppRun regressions: {status}");
+    let driver = fs::read_to_string(root().join("scripts/package-linux.sh")).unwrap();
+    assert!(driver.contains("python3 -B scripts/run-linux-packager.py \"$config\""));
+    let inspector = fs::read_to_string(root().join("scripts/inspect-linux-packages.sh")).unwrap();
+    assert!(inspector.contains("stat -c '%a' \"$stage/appimage/squashfs-root/AppRun\""));
+    assert!(inspector.contains("test ! -L \"$stage/appimage/squashfs-root/AppRun\""));
+    for file in [
+        "scripts/package-linux.sh",
+        "scripts/run-linux-packager.py",
+        "scripts/inspect-linux-packages.sh",
+        "packaging/packager-linux.json",
+    ] {
+        assert!(
+            !fs::read_to_string(root().join(file))
+                .unwrap()
+                .contains("--no-check-permissions"),
+            "permission checks must stay enabled: {file}"
+        );
+    }
+}
+
 #[test]
 fn version_tags_are_exact_and_injection_is_rejected() {
     let version = tools::workspace_version(&root()).unwrap();

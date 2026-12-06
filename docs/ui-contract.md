@@ -3013,6 +3013,22 @@ Windows `nsis,wix` (localized MSI). `files` maps **source → destination** in t
 pinned API. Windows resources explicitly install LICENSE/README beside the exe;
 Linux installs them in `usr/share/{licenses,doc}/mc-server-manager/`.
 
+The Linux driver runs `scripts/run-linux-packager.py` for the pinned packager.
+It preseeds x86_64 AppRun from the **same upstream HTTPS URL** into an exclusive
+0700 per-run tools cache under `target/`, with exact file mode0755, and passes
+that cache as the child-only `XDG_CACHE_HOME`. It never reads/chmods the ambient
+user cache. This handles both fresh and previously cached runners: upstream
+0.11.8 writes mode0764 and plain `cp` under umask0022 otherwise produces0744 in
+AppDir. The child shell uses umask0022 so all execute bits survive even when the
+caller uses0077, without changing the parent mask or requiring Popen's `umask`
+keyword. An absent `target/` cache parent is created safely; existing files and
+symlink parents are rejected, not replaced/chmodded. Other tools/downloads remain
+packager-owned. No permission-check bypass
+is used; extraction additionally requires a nonsymlink AppRun with exact0755.
+This does not add a content checksum absent from upstream; native AppImage
+generation/startup still needs CI verification. Offline regression tests use
+inert bytes and fixture cargo/cp only, including failure propagation/cleanup.
+
 Windows NSIS retains `currentUser`, English/Russian and the language selector.
 `nsis.template` and every `nsis.customLanguageFiles` path are resolved from the
 repo root by the same generator, even when invoked from another working

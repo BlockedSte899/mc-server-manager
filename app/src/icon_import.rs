@@ -213,7 +213,7 @@ impl Target {
         ancestors.reverse();
         ancestors
             .into_iter()
-            .map(|path| {
+            .map(|path| -> Result<fs::File, String> {
                 let handle = fs::OpenOptions::new()
                     .access_mode(0x80) // FILE_READ_ATTRIBUTES
                     .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
@@ -222,7 +222,7 @@ impl Target {
                     .map_err(|_| CHANGED)?;
                 let md = handle.metadata().map_err(|_| CHANGED)?;
                 if !md.is_dir() || link_like(&md) {
-                    return Err(CHANGED);
+                    return Err(CHANGED.into());
                 }
                 Ok(handle)
             })
@@ -322,6 +322,38 @@ fn read_bounded(file: fs::File, len: u64, limit: u64) -> Result<Vec<u8>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn windows_icon_pins_hold_directories_until_handles_are_released() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("server");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let moved = root.with_file_name("moved");
+        let target = Target::open(&root).unwrap();
+        let pins = target.pin_path().unwrap();
+        assert!(!pins.is_empty());
+        assert!(fs::rename(&root, &moved).is_err());
+        drop(pins);
+        fs::rename(&root, &moved).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_icon_pins_reject_a_directory_replaced_by_a_regular_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("server");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let target = Target::open(&root).unwrap();
+        fs::rename(&root, root.with_file_name("original")).unwrap();
+        fs::write(&root, b"not a directory").unwrap();
+        assert_eq!(target.pin_path().unwrap_err(), CHANGED);
+        // The failed collection must release every already-opened ancestor.
+        fs::remove_file(&root).unwrap();
+        drop(target);
+    }
+
     fn install(
         root: &Path,
         source: &Path,

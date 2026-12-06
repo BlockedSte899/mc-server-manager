@@ -6,7 +6,9 @@ pin=$(cargo run --quiet --locked --example package -- packager-version)
 test "$(cargo packager --version)" = "cargo-packager $pin"
 cargo build --release --locked -p mc-server-manager
 config=$(cargo run --quiet --locked --example package -- config linux)
-cargo packager --release --config "$config"
+# Preseed AppRun as 0755 in a private per-run cache before pinned packager's
+# first download/copy. Keep appimagetool's permission checks fully enabled.
+python3 -B scripts/run-linux-packager.py "$config"
 # Pinned packager lacks Debian relationship fields. Preserve its original
 # generated package; never edit an installed package/database/user directory.
 mkdir target/deb-transition
