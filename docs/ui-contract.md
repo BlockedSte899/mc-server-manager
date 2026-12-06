@@ -4370,8 +4370,17 @@ persistent Logs truncation notice. It adds no dependencies.
   the icon relative to that descriptor; even a swap after the final comparison
   cannot redirect the icon write to the substitute directory. Windows checks
   file IDs and holds non-delete-sharing handles on the canonical directory chain
-  during path-based Config reads and icon staging/publication (fails if it
-  cannot verify/pin it). The descriptor-bound write guarantee is for icon
+  during path-based Config reads and icon staging/publication. These temporary
+  pins request FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES: attributes-only
+  handles do not enforce the intended delete-sharing exclusion. Every ancestor
+  must permit listing; an incompatible existing DELETE handle refuses Config
+  reads/icon staging before child-file IO. There is no weaker-access fallback.
+  DirectoryId's long-lived attributes-only handle remains an identity capability,
+  not a rename lock. Native Windows regressions require leaf AND ancestor rename/
+  DELETE exclusion until pin release, legitimate child icon IO, fail-closed
+  pin conflicts and rejection of substituted directories. Their repaired
+  implementation is not verified by Linux formatting/source checks.
+  The descriptor-bound write guarantee is for icon
   import only; ordinary Config Save of `server.properties` retains its
   existing path-based write.
   Windows namespace/remount behavior and native OS dialogs are not covered by

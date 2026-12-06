@@ -207,15 +207,22 @@ impl Target {
     #[cfg(windows)]
     fn pin_path(&self) -> Result<Vec<fs::File>, String> {
         use std::os::windows::fs::OpenOptionsExt;
+        const FILE_LIST_DIRECTORY: u32 = 0x1;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
         // Hold non-delete-sharing handles from the volume root down to the
         // canonical server directory throughout staging and publication.
+        // An attributes-only open is not a data/delete-access open and does
+        // not enforce this sharing exclusion on Windows. LIST_DIRECTORY is
+        // the directory equivalent of FILE_READ_DATA: it makes the no-DELETE
+        // share mode effective. If an ancestor denies it, fail closed; never
+        // fall back to an attributes-only "pin".
         let mut ancestors: Vec<_> = self.root.ancestors().filter(|p| p.has_root()).collect();
         ancestors.reverse();
         ancestors
             .into_iter()
             .map(|path| -> Result<fs::File, String> {
                 let handle = fs::OpenOptions::new()
-                    .access_mode(0x80) // FILE_READ_ATTRIBUTES
+                    .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
                     .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
                     .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
                     .open(path)
@@ -323,19 +330,63 @@ fn read_bounded(file: fs::File, len: u64, limit: u64) -> Result<Vec<u8>, String>
 mod tests {
     use super::*;
     #[cfg(windows)]
+    fn windows_delete_access(path: &Path) -> std::io::Result<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .access_mode(0x0001_0000) // DELETE: probe the actual sharing exclusion.
+            .share_mode(0x1 | 0x2 | 0x4) // READ | WRITE | DELETE
+            .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            .open(path)
+    }
+
+    #[cfg(windows)]
     #[test]
     fn windows_icon_pins_hold_directories_until_handles_are_released() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("server");
-        fs::create_dir(&root).unwrap();
+        let root = temp.path().join("servers").join("server");
+        fs::create_dir_all(&root).unwrap();
         let root = root.canonicalize().unwrap();
-        let moved = root.with_file_name("moved");
+        let parent = root.parent().unwrap();
         let target = Target::open(&root).unwrap();
+        // Positive controls: our own fixtures allow DELETE/rename before pins.
+        // DirectoryId intentionally keeps identity alive, not the name frozen.
+        for path in [root.as_path(), parent] {
+            drop(windows_delete_access(path).unwrap());
+            let moved = path.with_file_name("moved");
+            fs::rename(path, &moved).unwrap();
+            fs::rename(&moved, path).unwrap();
+        }
         let pins = target.pin_path().unwrap();
         assert!(!pins.is_empty());
-        assert!(fs::rename(&root, &moved).is_err());
+        for path in [root.as_path(), parent] {
+            let error = windows_delete_access(path).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(32), "{error}"); // SHARING_VIOLATION
+            let moved = path.with_file_name("moved");
+            assert!(fs::rename(path, &moved).is_err());
+            assert!(path.is_dir());
+            assert!(!moved.exists());
+        }
+        // Directory pinning must not prevent legitimate child-file IO, nested
+        // pins or atomic icon publication inside the admitted directory.
+        let bytes = png(64, 64);
+        let source = temp.path().join("source.png");
+        fs::write(&source, &bytes).unwrap();
+        super::install(&target, &root, &source, true, || true).unwrap();
+        assert_eq!(
+            target
+                .read("server-icon.png", files::MAX_IMAGE_BYTES)
+                .unwrap(),
+            Some(bytes)
+        );
         drop(pins);
-        fs::rename(&root, &moved).unwrap();
+        for path in [root.as_path(), parent] {
+            drop(windows_delete_access(path).unwrap());
+            let moved = path.with_file_name("moved");
+            fs::rename(path, &moved).unwrap();
+            fs::rename(&moved, path).unwrap();
+        }
+        drop(target);
+        temp.close().unwrap();
     }
 
     #[cfg(windows)]
@@ -352,6 +403,81 @@ mod tests {
         // The failed collection must release every already-opened ancestor.
         fs::remove_file(&root).unwrap();
         drop(target);
+        temp.close().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_icon_pins_reject_preexisting_delete_access_before_io() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("server");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let target = Target::open(&root).unwrap();
+        let original = png(64, 64);
+        fs::write(root.join("server-icon.png"), &original).unwrap();
+        let delete = windows_delete_access(&root).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let result = target.replace(&png(32, 64), || {
+            checks.set(checks.get() + 1);
+            target.check(&root)
+        });
+        assert_eq!(result.unwrap_err(), CHANGED);
+        assert_eq!(
+            checks.get(),
+            0,
+            "pin failure must precede staging/check callbacks"
+        );
+        assert_eq!(
+            target
+                .read("server-icon.png", files::MAX_IMAGE_BYTES)
+                .unwrap_err(),
+            CHANGED
+        );
+        assert_eq!(fs::read(root.join("server-icon.png")).unwrap(), original);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        drop(delete);
+        // Failed collection must also release the pins it opened on ancestors.
+        drop(windows_delete_access(root.parent().unwrap()).unwrap());
+        let pins = target.pin_path().unwrap();
+        drop(pins);
+        drop(target);
+        temp.close().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_icon_pins_do_not_adopt_a_substituted_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("server");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let old = root.with_file_name("original");
+        let target = Target::open(&root).unwrap();
+        fs::write(root.join("server-icon.png"), b"admitted directory canary").unwrap();
+        fs::rename(&root, &old).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("server-icon.png"), b"substitute directory canary").unwrap();
+        assert_eq!(
+            target
+                .read("server-icon.png", files::MAX_IMAGE_BYTES)
+                .unwrap_err(),
+            CHANGED
+        );
+        let result = target.replace(&png(64, 64), || target.check(&root));
+        assert_eq!(result.unwrap_err(), CHANGED);
+        assert_eq!(
+            fs::read(old.join("server-icon.png")).unwrap(),
+            b"admitted directory canary"
+        );
+        assert_eq!(
+            fs::read(root.join("server-icon.png")).unwrap(),
+            b"substitute directory canary"
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
+        drop(target);
+        temp.close().unwrap();
     }
 
     fn install(

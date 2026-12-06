@@ -120,9 +120,11 @@ jobs:
           $expected = @(
             'icon_import::tests::windows_icon_pins_hold_directories_until_handles_are_released: test'
             'icon_import::tests::windows_icon_pins_reject_a_directory_replaced_by_a_regular_file: test'
+            'icon_import::tests::windows_icon_pins_reject_preexisting_delete_access_before_io: test'
+            'icon_import::tests::windows_icon_pins_do_not_adopt_a_substituted_directory: test'
           )
           $actual = @($listed | Where-Object { $_ -match ': test$' })
-          if ($actual.Count -ne $expected.Count) { throw 'Windows icon pin test count changed (expected 2)' }
+          if ($actual.Count -ne $expected.Count) { throw 'Windows icon pin test count changed (expected 4)' }
           foreach ($test in $expected) {
             if ($actual -notcontains $test) { throw "Missing Windows icon pin test: $test" }
           }
