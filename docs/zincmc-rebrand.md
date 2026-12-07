@@ -6,6 +6,13 @@ Prior compatibility, review evidence and paths below are retained as history;
 current name is BrassMC, canonical brassmc, approved improved Brass A, new theme
 Kanagawa Paper. No prior native visual result is carried forward to new pixels.
 
+**Current repository:** [`BlockedSte899/BrassMC`](https://github.com/BlockedSte899/BrassMC),
+following the owner's later GitHub rename. Nix repository references and CI
+guards now use that name. Cachix remains `mc-server-manager` with the same key;
+the rename changes no compatibility/data identity.
+
+Historical repository: `BlockedSte899/mc-server-manager` (2026-11-26/28 checkpoint only).
+
 IMPLEMENTER = builder. Display name is **ZincMC** in EN and RU. Approved artwork
 is concept A; see `app/icons/README.md`. User core SVGs were integrated only
 after the branding assets; `app/ui/brands/cores/README.md` records the licensing
@@ -25,7 +32,7 @@ gap. No input `icons/` file was changed or removed.
 | Translation catalog | `mc-server-manager.po`; compiled domain filename, strings/header now ZincMC |
 | Backup/export/import | all `mcsm*` JSON keys, archive layouts, markers, directories and integrity formats |
 | HTTP user agents / environment vars | existing integration identifiers; no API identity reset |
-| GitHub / Nix / Cachix | real `BlockedSte899/mc-server-manager` and existing cache/key; no fictional renamed endpoints |
+| GitHub / Nix / Cachix | At this historical checkpoint, GitHub/Nix used the historical repository above and the existing cache/key. The later GitHub rename is noted above; Cachix service/key remain unchanged |
 | Release filenames | canonical **`zincmc_*`** / `zincmc-*`; collector normalizes the pinned Windows tool's legacy-generated filename, checks collisions before writing, retains only an explicit deprecated stable AppImage alias |
 
 NSIS pins registry keys separately from current display branding and scans MSI

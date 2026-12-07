@@ -3,8 +3,22 @@
 IMPLEMENTER=builder. User explicitly confirmed **ZincMC → BrassMC**, despite the
 known unrelated GitHub organization with the same name, and chose improved
 Brass ingot **A**. This is not a trademark/name-clearance claim. No external
-account/repository/cache was created or renamed. Previous stage/evidence stays
+account/repository/cache was created or renamed **during that checkpoint**.
+Previous stage/evidence stays
 in [zincmc-rebrand.md](zincmc-rebrand.md).
+
+## Current repository — later follow-up
+
+The owner has since renamed the GitHub repository to
+[`BlockedSte899/BrassMC`](https://github.com/BlockedSte899/BrassMC).
+Current Cargo/packaging metadata, Nix instructions and CI repository guards use
+that identity. The existing Cachix service remains `mc-server-manager`, with
+the same public key; publisher `BlockedSte899` is unchanged. The GitHub rename
+does not change binaries, app ID, file/data paths or installer identities.
+This link-only follow-up does not publish assets, run hosted CI or verify cache
+availability.
+
+Historical repository: `BlockedSte899/mc-server-manager` (2026-11-29 checkpoint only).
 
 ## Active surfaces and stable compatibility
 
@@ -35,8 +49,9 @@ in [zincmc-rebrand.md](zincmc-rebrand.md).
   name under the same validated path/binary/publisher ownership guard. No broad
   key search/deletion or foreign shortcut cleanup. Canonical and intermediate
   running processes cause maintenance refusal, not a new name-based kill.
-- Real BlockedSte899/mc-server-manager GitHub, Cachix cache/key and publisher
-  remain unchanged. No fictional BrassMC/ZincMC URLs/accounts are substituted.
+- The original checkpoint kept the then-current GitHub repository, Cachix
+  cache/key and publisher unchanged. The later GitHub rename is recorded above;
+  cache/key and publisher still remain unchanged.
   Existing competing data directories are neither imported nor overwritten.
   Paths in old absolute shortcuts to retired installations cannot be redirected
   safely; target-verifiable shortcut cleanup remains deferred.

@@ -21,6 +21,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v6
+      - name: Repository and cache source-text checks (offline, no build)
+        run: bash scripts/test-repository-links.sh
       - name: Native build and private DBus test dependencies
         run: |
           sudo apt-get update
@@ -150,8 +152,9 @@ jobs:
     needs: checks
     runs-on: ubuntu-latest
     env:
-      # PRs (including same-repo PRs) never receive a cache credential.
-      CACHIX_AUTH_TOKEN: ${{ github.event_name != 'pull_request' && github.repository == 'BlockedSte899/mc-server-manager' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && secrets.CACHIX_AUTH_TOKEN || '' }}
+      # Credential gate: exclude PRs (including same-repo PRs).
+      # The grep regression check does not prove token isolation at runtime.
+      CACHIX_AUTH_TOKEN: ${{ github.event_name != 'pull_request' && github.repository == 'BlockedSte899/BrassMC' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && secrets.CACHIX_AUTH_TOKEN || '' }}
     steps:
       - uses: actions/checkout@v6
       - uses: DeterminateSystems/nix-installer-action@v4
@@ -166,14 +169,14 @@ jobs:
       - name: Lint workflows and shell helpers with locked development tools
         run: |
           nix develop -c actionlint
-          nix develop -c shellcheck scripts/build-rpm.sh scripts/package-linux.sh scripts/inspect-linux-packages.sh
+          nix develop -c shellcheck scripts/build-rpm.sh scripts/package-linux.sh scripts/inspect-linux-packages.sh scripts/test-repository-links.sh
           nix develop -c python3 scripts/validate-packager-configs.py
       - run: nix build .#default
       - run: nix flake check --no-build
 
   publish:
     needs: [checks, linux, windows, nix]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'BlockedSte899/mc-server-manager'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'BlockedSte899/BrassMC'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -208,6 +211,6 @@ jobs:
             Windows: choose the NSIS .exe or an English/Russian .msi.
             Java is not bundled; configure a suitable JDK in Settings.
 
-            Nix: nix run github:BlockedSte899/mc-server-manager/${{ github.ref_name }}
+            Nix: nix run github:BlockedSte899/BrassMC/${{ github.ref_name }}
             Optional public cache: https://mc-server-manager.cachix.org
             Public key: mc-server-manager.cachix.org-1:Hsl2QiUTpR2soBiVT3OMX+whjLoGkMooh05O0dGMbiI=

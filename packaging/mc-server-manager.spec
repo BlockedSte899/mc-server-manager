@@ -7,7 +7,7 @@ Version: %{mcsm_version}
 Release: 1
 Summary: BrassMC - Rust and Slint desktop manager for Minecraft servers
 License: GPL-3.0-only
-URL: https://github.com/BlockedSte899/mc-server-manager
+URL: https://github.com/BlockedSte899/BrassMC
 BuildArch: x86_64
 AutoReqProv: no
 Provides: mc-server-manager = %{version}

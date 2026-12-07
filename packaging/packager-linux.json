@@ -3,7 +3,7 @@
   "productName": "BrassMC",
   "identifier": "dev.mcsm.manager",
   "description": "BrassMC — Rust + Slint desktop manager for Minecraft servers",
-  "homepage": "https://github.com/BlockedSte899/mc-server-manager",
+  "homepage": "https://github.com/BlockedSte899/BrassMC",
   "authors": ["BlockedSte899"],
   "publisher": "BlockedSte899",
   "licenseFile": "LICENSE",

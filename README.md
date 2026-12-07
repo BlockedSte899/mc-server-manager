@@ -8,7 +8,9 @@ Formerly **MC Server Manager / ZincMC**. BrassMC uses the `brassmc` executable a
 package/desktop/icon/release names. `mc-server-manager` remains an adjacent-only
 compatibility launcher. App ID, configuration/server paths, startup and installer
 registry identities remain stable. No user data is moved, merged or deleted.
-Repository and cache URLs below still refer to the real existing services.
+Current repository: [BlockedSte899/BrassMC](https://github.com/BlockedSte899/BrassMC).
+The GitHub rename does not rename the existing `mc-server-manager` Cachix cache
+or its public key.
 Both `zincmc` and `mc-server-manager` remain adjacent-only compatibility launchers.
 New instances use **Kanagawa Paper**. Explicit saved themes (including Zinc and
 custom colors) are never overwritten; old files without a theme retain Dark.
@@ -71,8 +73,8 @@ installers; this change publishes no replacement assets.
 ### Nix (recommended on NixOS)
 
 ```sh
-nix run github:BlockedSte899/mc-server-manager
-nix build github:BlockedSte899/mc-server-manager
+nix run github:BlockedSte899/BrassMC
+nix build github:BlockedSte899/BrassMC
 ```
 
 The Linux flake builds Rust/Slint without Node or a webview. It installs icons,
@@ -134,6 +136,15 @@ first, keep application data, then retry. Do not delete server/config folders
 or bypass installer integrity/security checks. MSI remains a separate option.
 
 ## Development
+
+Lightweight offline repository-link/cache-identity check (no Rust/Nix build):
+
+```sh
+bash scripts/test-repository-links.sh
+```
+
+This grep-based check verifies expected source text only. It does not parse
+workflow expressions or prove token isolation/security in GitHub Actions.
 
 ```sh
 nix develop -c cargo run -p mc-server-manager --bin brassmc

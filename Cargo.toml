@@ -6,7 +6,7 @@ members = ["app"]
 version = "2.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
-repository = "https://github.com/BlockedSte899/mc-server-manager"
+repository = "https://github.com/BlockedSte899/BrassMC"
 
 [profile.release]
 codegen-units = 1

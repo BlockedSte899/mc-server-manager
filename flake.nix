@@ -121,7 +121,7 @@
                 browse worlds/mods/logs and watch the console. Built with Rust +
                 Slint (winit window, femtovg renderer) instead of a webview.
               '';
-              homepage = "https://github.com/BlockedSte899/mc-server-manager";
+              homepage = "https://github.com/BlockedSte899/BrassMC";
               license = lib.licenses.gpl3Only;
               mainProgram = "brassmc";
               platforms = lib.platforms.linux;
