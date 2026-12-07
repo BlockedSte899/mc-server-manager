@@ -601,6 +601,12 @@ fixed-open grouped cards (Memory/JVM/Java/Automation/Schedule/Version), with no
 sidebar, search, Advanced or Overridden. Header Save and all controller/modal/
 draft guards below are unchanged; native text/Java/schedule controls retain IDs.
 
+Launch preset/shared themed dropdowns and Launch version/loader dropdowns use the
+existing bundled `Icons.chevron-down` through `UiIcon`, not a font-dependent
+triangle. Their internal `dropdown-chevron` element is 16×16, theme-colored,
+vertically centered and hidden from accessibility; public callbacks/state,
+keyboard selection and popup behavior are unchanged. No new `@testable` state.
+
 `LaunchModel`, `ScheduleItem` реэкспортируются из `appwindow.slint` для Rust.
 `ServerView.select-tab(string)` теперь принимает `console|logs|launch`.
 Header, Console, Logs и их имена сохранены. При выборе Launch вызывается
@@ -869,7 +875,39 @@ List — строки; Grid — реальная многоколоночная 
 | copy() / cut() / paste() / clear-clipboard() | root-bound paths, collision suffix ` (N)`; cut потребляется только после успешного Paste |
 | upload() | async portal multi-picker; только прежний root/path/generation и активный Files при completion |
 | unzip() | только один выбранный ZIP (`can-unzip`); merge directories, **никогда не overwrite files**, конфликты — ошибка до записи |
-| open-folder() | native argv-only OS opener текущей папки, без shell |
+| open-folder() | native OS opener текущей папки, без интерпретатора команд; Linux/macOS argv-only, Windows ShellExecuteExW |
+
+Windows folder opening passes a checked absolute directory as UTF-16 `lpFile`,
+with explicit `open` verb and no parameters, environment expansion or Explorer
+process wait. Recognized canonical verbatim disk/UNC prefixes are converted to
+Shell spelling only after a canonical round-trip confirms the same target;
+trailing-dot/space names, device names and stream syntax fail closed rather than
+changing their interpretation. Missing/non-directory/ambiguous paths fail before
+handoff. A fresh dedicated thread owns COM/STA initialization, synchronous
+handoff and balanced cleanup; it never inherits a reused Tokio worker's COM mode.
+`SEE_MASK_NOASYNC` follows the documented requirement for callers without a
+message loop. The existing blocking caller waits at most 10 seconds for this
+isolated operation; that bound does not cover the controller's earlier path IO.
+A timeout reports an **unknown outcome**, not cancellation or success: the
+folder may still open later. One retained completion receiver prevents further
+native requests while the worker remains pending, with no pool of leaked workers.
+The next activation reports any late success/error without opening another
+folder; only a subsequent deliberate activation can start a new request.
+Worker start/disconnect/state errors remain explicit. Native Shell work is not
+forcibly terminated; a hung third-party handler may retain one isolated thread.
+Success acknowledges Shell acceptance only, not the lifetime of Explorer or
+visibility of its window. Shell/COM failures remain errors in `FilesModel.error`:
+FALSE preserves both `GetLastError` and legacy `hInstApp/SE_ERR` diagnostics,
+including zero values; HRESULT errors are unchanged. No failure is inferred
+from `hInstApp` alone on TRUE. Late results are retained in memory until the next
+activation or app exit, not silently discarded on timeout. Confinement/generation
+guards, public properties/callbacks and data formats are unchanged.
+Reported desktop-icon flashing is retained as possible evidence of a desktop
+shell restart, not dismissed as a harmless launcher exit. Static review cannot
+distinguish restart/crash from icon refresh. Shell acceptance cannot detect a
+later handler/Explorer crash; this handoff change is not a verified fix for that
+native symptom. It adds no Explorer restart/termination commands or automatic
+retry/fallback. Windows event/process evidence is still required separately.
 
 §22 replaces the old per-row checkbox by Control/Meta additive row selection;
 Space/Enter on the row still select/open;

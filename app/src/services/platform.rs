@@ -1,14 +1,24 @@
 //! Fixed destination only: never pass an arbitrary UI string to a shell.
+#[cfg(any(windows, test))]
+mod folder_handoff;
+#[cfg(windows)]
+mod windows_folder;
+
 pub const CURSEFORGE_URL: &str = "https://console.curseforge.com/";
-/// Native file manager, argv only, never a shell-interpreted command.
+/// Native file manager, never a shell-interpreted command.
 pub fn open_path(path: std::path::PathBuf) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let mut command = std::process::Command::new("xdg-open");
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
     #[cfg(windows)]
-    let mut command = std::process::Command::new("explorer.exe");
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        // A launcher exit cannot distinguish delegation, failed handoff or a
+        // shell failure. Request a Shell acknowledgement instead; this still
+        // does not establish that the desktop shell remains alive afterwards.
+        windows_folder::open(&path)
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let status = command.arg(path).status().map_err(|e| e.to_string())?;
         if status.success() {

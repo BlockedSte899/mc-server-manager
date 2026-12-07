@@ -4,7 +4,7 @@
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Desktop } from "desktop.slint";
-import { UiIcon } from "icons.slint";
+import { Icons, UiIcon } from "icons.slint";
 import { TestProbe } from "widgets.slint";
 import { ButtonInput } from "button-input.slint";
 
@@ -122,7 +122,7 @@ export component ThemedComboBox inherits Rectangle {
     accessible-role: combobox; accessible-value: root.current-value; accessible-enabled: root.enabled;
     accessible-expandable: true; accessible-action-expand => { root.expand(); }
     Text { x: 10px; width: parent.width - 36px; height: parent.height; text: root.current-value; color: Theme.fg; font-size: 14px; overflow: elide; vertical-alignment: center; accessible-role: none; }
-    Text { x: parent.width - 24px; width: 16px; height: parent.height; text: "▾"; color: Theme.fg-dim; vertical-alignment: center; accessible-role: none; }
+    dropdown-chevron := UiIcon { x: parent.width - 24px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: Icons.chevron-down; ink: Theme.fg-dim; }
     TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.expand(); } }
     popup := PopupWindow {
         y: root.height;

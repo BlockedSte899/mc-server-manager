@@ -7,7 +7,7 @@ import { ThemedLineEdit as LineEdit, ThemedComboBox as ComboBox } from "themed-w
 import { ConfigSwitch } from "config-controls.slint";
 import { Divider, Notice, ModalFrame, Desktop, SectionTitle, Hint } from "desktop.slint";
 import { CodeFont } from "code-font.slint";
-import { Icons, IconHint, IconColors } from "icons.slint";
+import { Icons, UiIcon, IconHint, IconColors } from "icons.slint";
 import { FileAction } from "file-controls.slint";
 
 component LaunchSection inherits Rectangle {
@@ -70,7 +70,7 @@ component VersionCombo inherits Rectangle {
         }
     }
     Text { x: 10px; y: 0px; width: parent.width - 36px; height: parent.height; text: root.model-value; color: Theme.fg; font-size: 14px; overflow: elide; vertical-alignment: center; accessible-role: none; }
-    Text { x: parent.width - 24px; y: 0px; width: 16px; height: parent.height; text: "▾"; color: Theme.fg-dim; vertical-alignment: center; accessible-role: none; }
+    dropdown-chevron := UiIcon { x: parent.width - 24px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: Icons.chevron-down; ink: Theme.fg-dim; }
     area := TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.expand(); } }
     focus := FocusScope {
         width: 100%; height: 100%; focus-on-click: false; enabled: root.enabled;

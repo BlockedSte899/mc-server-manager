@@ -19,6 +19,7 @@ fn launch_bundled_russian_probes_and_danger_confirmation() {
     m.set_command("\"/fixture/java with spaces\" -Xms1024M -Xmx2048M -jar server.jar nogui".into());
     assert_eq!(app.get_launch_server(), "fixture-alpha");
     assert_eq!(label(&app, "AppWindow::probe-launch-min-ram"), "1024");
+    assert_dropdown_chevron(&app, "LaunchTab::preset", "ThemedComboBox");
     slint::select_bundled_translation("ru").unwrap();
     assert_eq!(label(&app, "LaunchTab::save"), "Сохранить");
     assert_eq!(label(&app, "ServerScreen::launch-tab"), "Запуск");
@@ -34,6 +35,7 @@ fn launch_bundled_russian_probes_and_danger_confirmation() {
     assert_eq!(label(&app, "AppWindow::probe-launch-confirm-open"), "true");
     assert_eq!(label(&app, "LaunchTab::confirm-apply"), "Сменить версию");
     m.set_confirm_open(false);
+    assert_dropdown_chevron(&app, "LaunchTab::version-options", "VersionCombo");
     assert!(
         ElementHandle::find_by_element_id(&app, "LaunchTab::version-input")
             .next()
@@ -60,6 +62,34 @@ fn launch_bundled_russian_probes_and_danger_confirmation() {
     slint::select_bundled_translation("en").unwrap();
     app.hide().unwrap();
 }
+fn assert_dropdown_chevron(app: &AppWindow, parent_id: &str, component: &str) {
+    let parent = ElementHandle::find_by_element_id(app, parent_id)
+        .next()
+        .unwrap();
+    let arrow = parent
+        .query_descendants()
+        .match_id(format!("{component}::dropdown-chevron"))
+        .find_first()
+        .unwrap();
+    assert_eq!(arrow.size(), slint::LogicalSize::new(16., 16.));
+    let p = parent.absolute_position();
+    let a = arrow.absolute_position();
+    assert!((a.y + 8. - p.y - parent.size().height / 2.).abs() < 0.1);
+    assert!(a.x >= p.x && a.x + 16. <= p.x + parent.size().width);
+}
+
+#[test]
+fn dropdown_arrows_use_bundled_svg_not_font_glyphs() {
+    for source in [
+        include_str!("../ui/themed-widgets.slint"),
+        include_str!("../ui/launch-tab.slint"),
+    ] {
+        assert!(source.contains("dropdown-chevron := UiIcon"));
+        assert!(source.contains("source: Icons.chevron-down"));
+        assert!(!source.contains("text: \"▾\""));
+    }
+}
+
 fn label(app: &AppWindow, id: &str) -> String {
     ElementHandle::find_by_element_id(app, id)
         .next()
