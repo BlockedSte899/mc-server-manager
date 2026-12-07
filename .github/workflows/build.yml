@@ -122,13 +122,15 @@ jobs:
             'icon_import::tests::windows_icon_pins_reject_a_directory_replaced_by_a_regular_file: test'
             'icon_import::tests::windows_icon_pins_reject_preexisting_delete_access_before_io: test'
             'icon_import::tests::windows_icon_pins_do_not_adopt_a_substituted_directory: test'
+            'icon_import::tests::windows_icon_pins_rename_controls_without_retained_handles: test'
+            'icon_import::tests::windows_icon_pins_allow_child_icon_io_while_held: test'
           )
           $actual = @($listed | Where-Object { $_ -match ': test$' })
-          if ($actual.Count -ne $expected.Count) { throw 'Windows icon pin test count changed (expected 4)' }
+          if ($actual.Count -ne $expected.Count) { throw 'Windows icon pin test count changed (expected 6)' }
           foreach ($test in $expected) {
             if ($actual -notcontains $test) { throw "Missing Windows icon pin test: $test" }
           }
-          & cargo test --locked --lib $filter
+          & cargo test --locked --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install pinned standalone packager
         if: github.event_name != 'pull_request'

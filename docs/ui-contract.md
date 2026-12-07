@@ -4376,10 +4376,18 @@ persistent Logs truncation notice. It adds no dependencies.
   must permit listing; an incompatible existing DELETE handle refuses Config
   reads/icon staging before child-file IO. There is no weaker-access fallback.
   DirectoryId's long-lived attributes-only handle remains an identity capability,
-  not a rename lock. Native Windows regressions require leaf AND ancestor rename/
-  DELETE exclusion until pin release, legitimate child icon IO, fail-closed
-  pin conflicts and rejection of substituted directories. Their repaired
-  implementation is not verified by Linux formatting/source checks.
+   not a rename lock; this does not promise that an ancestor can be renamed while
+   its descendant identity handle remains open. DELETE access and namespace
+   rename eligibility are separate Windows checks. Native regressions directly
+   require DELETE-open success before/after pins (retaining the same Target) and
+   exact SHARING_VIOLATION while pinned, independently at leaf and ancestor.
+   Pinned rename rejection is additional coverage, not the sharing proof.
+   Positive rename controls run separately with ALL retained handles closed.
+   Child icon staging/publication/reread is also a separate test, so a sharing/
+   rename assertion cannot short-circuit it. CI requires all six exact test
+   names and emits phase-labelled output. Fail-closed pin conflicts and rejection
+   of substituted directories remain covered. Native execution is not verified
+   by Linux formatting/source checks.
   The descriptor-bound write guarantee is for icon
   import only; ordinary Config Save of `server.properties` retains its
   existing path-based write.

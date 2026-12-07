@@ -348,29 +348,95 @@ mod tests {
         let root = root.canonicalize().unwrap();
         let parent = root.parent().unwrap();
         let target = Target::open(&root).unwrap();
-        // Positive controls: our own fixtures allow DELETE/rename before pins.
-        // DirectoryId intentionally keeps identity alive, not the name frozen.
-        for path in [root.as_path(), parent] {
-            drop(windows_delete_access(path).unwrap());
-            let moved = path.with_file_name("moved");
-            fs::rename(path, &moved).unwrap();
-            fs::rename(&moved, path).unwrap();
+        // Probe sharing directly, separately at each level. DELETE-open success
+        // is NOT a promise that rename succeeds with a descendant handle open:
+        // Target retains the leaf identity handle even outside the pin lifetime.
+        for (level, path) in [("leaf", root.as_path()), ("ancestor", parent)] {
+            eprintln!("Windows icon pins: {level}: baseline DELETE access");
+            drop(
+                windows_delete_access(path).unwrap_or_else(|error| {
+                    panic!("{level}: baseline DELETE access failed: {error}")
+                }),
+            );
         }
         let pins = target.pin_path().unwrap();
         assert!(!pins.is_empty());
-        for path in [root.as_path(), parent] {
+        for (level, path) in [("leaf", root.as_path()), ("ancestor", parent)] {
+            eprintln!("Windows icon pins: {level}: pinned DELETE exclusion");
             let error = windows_delete_access(path).unwrap_err();
-            assert_eq!(error.raw_os_error(), Some(32), "{error}"); // SHARING_VIOLATION
+            assert_eq!(error.raw_os_error(), Some(32), "{level}: {error}"); // SHARING_VIOLATION
+                                                                            // Namespace rejection is additional coverage, not a substitute for
+                                                                            // the exact sharing-violation assertion above.
             let moved = path.with_file_name("moved");
-            assert!(fs::rename(path, &moved).is_err());
+            assert!(
+                fs::rename(path, &moved).is_err(),
+                "{level}: pinned directory was renamed"
+            );
             assert!(path.is_dir());
             assert!(!moved.exists());
         }
-        // Directory pinning must not prevent legitimate child-file IO, nested
-        // pins or atomic icon publication inside the admitted directory.
+        drop(pins);
+        // Retain the SAME Target to isolate pin release from identity release.
+        for (level, path) in [("leaf", root.as_path()), ("ancestor", parent)] {
+            eprintln!("Windows icon pins: {level}: released DELETE access");
+            drop(windows_delete_access(path).unwrap_or_else(|error| {
+                panic!("{level}: DELETE access after pin release failed: {error}")
+            }));
+        }
+        drop(target);
+        temp.close().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_icon_pins_rename_controls_without_retained_handles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("servers").join("server");
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let parent = root.parent().unwrap();
+        // Independent positive namespace controls: no Target, pins, probe or
+        // descendant file handles are retained during either set of renames.
+        let rename_without_handles = |phase: &str| {
+            for (level, path) in [("leaf", root.as_path()), ("ancestor", parent)] {
+                eprintln!("Windows icon pins: {level}: closed-handle rename {phase}");
+                let moved = path.with_file_name("moved");
+                assert!(!moved.exists());
+                fs::rename(path, &moved)
+                    .unwrap_or_else(|error| panic!("{level}: rename {phase} failed: {error}"));
+                fs::rename(&moved, path)
+                    .unwrap_or_else(|error| panic!("{level}: restore {phase} failed: {error}"));
+            }
+        };
+        rename_without_handles("before pin acquisition");
+        {
+            let target = Target::open(&root).unwrap();
+            let pins = target.pin_path().unwrap();
+            drop(pins);
+            drop(target);
+        }
+        rename_without_handles("after all handles released");
+        temp.close().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_icon_pins_allow_child_icon_io_while_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("servers").join("server");
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let original = png(32, 64);
         let bytes = png(64, 64);
+        assert_ne!(original, bytes);
+        fs::write(root.join("server-icon.png"), &original).unwrap();
         let source = temp.path().join("source.png");
         fs::write(&source, &bytes).unwrap();
+        let target = Target::open(&root).unwrap();
+        let pins = target.pin_path().unwrap();
+        // Separate test: a failure in the namespace/sharing tests cannot
+        // short-circuit nested pins, real staging/publication and reread here.
+        eprintln!("Windows icon pins: child IO: import while pins held");
         super::install(&target, &root, &source, true, || true).unwrap();
         assert_eq!(
             target
@@ -378,13 +444,14 @@ mod tests {
                 .unwrap(),
             Some(bytes)
         );
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            1,
+            "no staged leftovers"
+        );
+        target.check(&root).unwrap();
+        eprintln!("Windows icon pins: child IO: publication and reread completed");
         drop(pins);
-        for path in [root.as_path(), parent] {
-            drop(windows_delete_access(path).unwrap());
-            let moved = path.with_file_name("moved");
-            fs::rename(path, &moved).unwrap();
-            fs::rename(&moved, path).unwrap();
-        }
         drop(target);
         temp.close().unwrap();
     }
