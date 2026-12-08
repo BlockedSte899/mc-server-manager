@@ -31,9 +31,10 @@
             && !(builtins.any (part: builtins.elem part [ "target" "gen" "node_modules" "dist" ".git" ".opencode" "releases" ]) parts);
         };
 
-        # Runtime libraries for the Slint window (winit backend + femtovg
-        # renderer). wayland-client/x11-dl/fontconfig dlopen() most of these at
-        # run time, so they must be on the RPATH even though the build itself
+        # Runtime libraries for the Slint window (Linux defaults to winit-software;
+        # GPU renderer overrides remain supported).
+        # wayland-client/x11-dl/fontconfig dlopen() most of these at run time,
+        # so they must be on the RPATH even though the build itself
         # links almost nothing from them. The X11 client libs stay as a
         # fallback for winit's x11 backend on non-Wayland sessions.
         slintDeps = with pkgs; [
@@ -119,7 +120,8 @@
                 Desktop application for managing Minecraft servers: start, stop and
                 watch servers, pick Java runtimes, schedule restarts and backups,
                 browse worlds/mods/logs and watch the console. Built with Rust +
-                Slint (winit window, femtovg renderer) instead of a webview.
+                Slint (winit window, software renderer by default on Linux;
+                GPU rendering remains available via SLINT_BACKEND) instead of a webview.
               '';
               homepage = "https://github.com/BlockedSte899/BrassMC";
               license = lib.licenses.gpl3Only;

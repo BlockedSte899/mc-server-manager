@@ -70,6 +70,34 @@ installers; this change publishes no replacement assets.
 
 ## Run / install
 
+### Linux renderer default / override
+
+When `SLINT_BACKEND` is **absent**, the application defaults to
+`winit-software` on Linux, before creating the window or background threads.
+This is in the executable, not an installer wrapper: Nix, AppImage, deb/rpm,
+desktop/autostart and direct launches of the product binary `brassmc` (including
+source-built binaries) use the same policy. The adjacent `zincmc` and
+`mc-server-manager` compatibility entrypoints forward to `brassmc`.
+The development-only `ui_gallery` example bypasses production startup and does
+not apply this default; set `SLINT_BACKEND` explicitly there when needed.
+Windows/macOS selection is unchanged.
+
+GPU rendering remains available; for example:
+
+```sh
+SLINT_BACKEND=winit-femtovg brassmc
+# AppImage: SLINT_BACKEND=winit-femtovg ./brassmc_amd64.AppImage
+```
+
+Every explicitly supplied value is left untouched, including empty, invalid or
+non-Unicode values. Slint interprets it; a requested renderer that is unknown or
+not built in may fall back, so the variable alone does not prove the active
+renderer. To restore the Linux default, **unset** the variable (do not set it
+to an empty string). Cargo features, GPU support and saved settings are unchanged.
+Testing-backend tests still initialize their own platform without production
+startup. A rebuilt native GUI checkpoint is required for this default change;
+earlier native acceptance does not verify the new binary.
+
 ### Nix (recommended on NixOS)
 
 ```sh
@@ -80,8 +108,9 @@ nix build github:BlockedSte899/BrassMC
 The Linux flake builds Rust/Slint without Node or a webview. It installs icons,
 desktop entry, license and README, adds native dlopen libraries to the binary's
 RPATH and embeds an XKB-data fallback in its closure. No WebKit/AppIndicator or
-GSettings wrapper is needed. Normal graphics-driver and desktop services are
-still required. The default package **does not bundle Java**. The optional
+GSettings wrapper is needed. Desktop services are still required; GPU rendering
+overrides additionally need working system graphics drivers. The default package
+**does not bundle Java**. The optional
 `packages.<system>.withJava` adds **OpenJDK 17**, not a promise that it suits every
 server: modern Minecraft needs Java 21/25 depending on version. Choose the
 appropriate installed Java in Settings; Java is never silently installed.
@@ -229,6 +258,9 @@ The source rename changes **no** user location or file format:
 exports are read in place. No directory migration/alias or uninstall data cleanup
 is introduced. Environment defaults are set **before window creation**:
 
+- Linux only: absent `SLINT_BACKEND` → `winit-software`; any explicit value wins
+  (see [renderer overrides](#linux-renderer-default--override)). Other platforms
+  retain their previous backend/renderer selection.
 - An explicitly set `SLINT_SCALE_FACTOR` wins, including an empty/invalid value
   (Slint decides its meaning). Otherwise `Settings.ui_scale` supplies a clamped
   50–300% factor; default 100% leaves native DPI detection intact.

@@ -1,5 +1,12 @@
 # Stage 6 — Tray / notification checkpoint
 
+**Historical renderer evidence:** the `winit`/GL “default” and software
+“fallback” wording below describes the stage-6 runs, not today's startup policy.
+Linux now defaults to `winit-software` only when `SLINT_BACKEND` is absent;
+explicit overrides (including `winit-femtovg`) are preserved. See
+[current policy and validation limits](ui-contract.md#production-renderer-startup-default-linux).
+These historical runs do not verify a rebuilt binary with the new default.
+
 Final independent gate **PASS: 197 lib + 9 integration** (baseline 181 + 8 retained),
 fmt / clippy all-targets `-D warnings` / workspace tests / MCP build / diff check.
 Main log: `.opencode/tmp/stage6-final-check.log`; initial gate was192 +9.

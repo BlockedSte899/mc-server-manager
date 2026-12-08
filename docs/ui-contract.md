@@ -260,8 +260,8 @@ confirm-кнопка открытого диалога имеют одинако
 
 ## 7. Как проверять тесты
 
-- Headless-тесты UI: `nix develop -c -- cargo test` — `src-tauri/tests/ui_smoke.rs`
-  на `i-slint-backend-testing = "=1.18"` (без дисплея, без tokio). Одна
+- Headless-тесты UI: `nix develop -c -- cargo test` — `app/tests/ui_smoke.rs`
+  на `i-slint-backend-testing = "=1.18.1"` (без дисплея, без tokio). Одна
   функция `ui_smoke` — бэкенд инициализируется один раз на процесс
   (ограничение `i-slint-backend-testing`).
 - Запуск приложения со встроенным MCP-сервером (порт задаётся переменной):
@@ -270,6 +270,33 @@ confirm-кнопка открытого диалога имеют одинако
   `SLINT_EMIT_DEBUG_INFO=1` при этом больше не требуется (build.rs включает
   debug info всегда), но и не мешает.
 - При отсутствии дисплея: `SLINT_BACKEND=headless` (или headless-software).
+
+### Production renderer startup default (Linux)
+
+`app/src/lib.rs::run` calls `startup::apply` before creating the Tokio runtime,
+notification workers or `AppWindow`. Only on Linux, an **absent**
+`SLINT_BACKEND` receives `winit-software`. `var_os` presence is authoritative:
+empty, non-Unicode, GPU, testing/headless and invalid explicit values are never
+rewritten. Windows/macOS keep the previous selection. No Cargo feature,
+GPU capability, saved setting, UI property/callback or data format changes.
+GPU override example: `SLINT_BACKEND=winit-femtovg brassmc`. Unset the variable
+to restore the Linux default; empty is still explicit. Slint may fall back for an
+unknown/unavailable renderer; an environment value alone is not runtime proof.
+
+This executable-level policy covers Nix, AppImage, deb/rpm, desktop/autostart,
+source-built and direct product binary launches; both compatibility launchers
+execute the adjacent canonical binary with the inherited environment.
+The development-only `ui_gallery` example bypasses production startup and does
+not apply this default. The policy does not install a
+Slint platform: existing tests initialize the testing backend independently and
+do not call production `run()`. Regressions in `startup.rs` test pure policy and
+source wiring without modifying process-global environment.
+
+Validation limitation for this change: no local build, Cargo tests/clippy or GUI
+launch is permitted after the reported OOM. A freshly built native checkpoint
+must verify the default and explicit GPU override, normal/small geometry
+(1280×820, 940×620), text/icons, scrolling, menus and dialogs on relevant screens.
+Historical native-renderer results do not validate this new default.
 
 ## 8. Оговорки
 
