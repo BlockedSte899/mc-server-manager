@@ -52,6 +52,7 @@ component VersionCombo inherits Rectangle {
     in property <string> model-value;
     in property <bool> enabled: true;
     private property <int> selection: -1;
+    private property <bool> popup-open: popup.is-open;
     callback selected(string);
     min-height: Desktop.control; max-height: Desktop.control; min-width: 100px; vertical-stretch: 0;
     background: root.enabled && area.has-hover ? Theme.surface3 : Theme.surface2;
@@ -95,16 +96,16 @@ component VersionCombo inherits Rectangle {
     popup := PopupWindow {
         y: root.height + 4px; width: root.width; height: min(root.model.length * 32px, 256px) + 12px;
         close-policy: close-on-click-outside; forward-focus: popup-keys;
-        popup-surface := DropdownSurface { x: 0px; y: 0px; width: 100%; height: 100%; open: popup.is-open; }
+        popup-surface := DropdownSurface { x: 0px; y: 0px; width: 100%; height: 100%; open: root.popup-open; }
         popup-keys := FocusScope { key-pressed(event) => {
             let target = event.text == Key.Home ? 0 : event.text == Key.End ? root.model.length - 1 : event.text == Key.DownArrow ? min(root.selection + 1,root.model.length - 1) : event.text == Key.UpArrow ? max(root.selection - 1,0) : -1;
             let result = root.key(event);
-            if result == EventResult.accept && popup.is-open && target >= 0 { options.reveal(target); }
+            if result == EventResult.accept && root.popup-open && target >= 0 { options.reveal(target); }
             result
         } }
         options := ScrollView { x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px; content-width: self.visible-width; opacity: popup-surface.opacity;
             private property <int> revealed-index: -1;
-            private property <bool> opened: popup.is-open;
+            private property <bool> opened: root.popup-open;
             function reveal(index: int) {
                 self.revealed-index = index;
                 let lower = min(0px,self.visible-height - self.content-height);

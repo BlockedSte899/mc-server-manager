@@ -106,6 +106,7 @@ export component ThemedComboBox inherits Rectangle {
     changed popup-dismissal => { if !root.enabled && popup.is-open { popup.close(); } }
     in-out property <string> current-value;
     in-out property <int> current-index;
+    private property <bool> popup-open: popup.is-open;
     callback selected(string);
     min-height: Desktop.control; max-height: Desktop.control; min-width: root.icon-only ? Desktop.control : 100px; vertical-stretch: 0;
     private property <color> outline: focus.has-focus ? Theme.accent : Theme.control-border;
@@ -151,18 +152,18 @@ export component ThemedComboBox inherits Rectangle {
         private property <length> inset: 6px;
         width: max(root.width,112px); height: min(root.model.length * 32px, 256px) + 2 * self.inset;
         close-policy: close-on-click-outside; forward-focus: popup-keys;
-        popup-surface := DropdownSurface { x: 0px; y: 0px; width: 100%; height: 100%; open: popup.is-open; border-width: root.outlined-popup ? 2px : 1px; }
+        popup-surface := DropdownSurface { x: 0px; y: 0px; width: 100%; height: 100%; open: root.popup-open; border-width: root.outlined-popup ? 2px : 1px; }
         popup-keys := FocusScope { key-pressed(event) => {
             let target = event.text == Key.Home ? 0 : event.text == Key.End ? root.model.length - 1 : event.text == Key.DownArrow ? min(root.current-index + 1,root.model.length - 1) : event.text == Key.UpArrow ? max(root.current-index - 1,0) : -1;
             let result = root.key(event);
-            if result == EventResult.accept && popup.is-open && target >= 0 { options.reveal(target); }
+            if result == EventResult.accept && root.popup-open && target >= 0 { options.reveal(target); }
             result
         } }
         options := ScrollView {
             x: popup.inset; y: popup.inset; width: parent.width - 2 * popup.inset; height: parent.height - 2 * popup.inset; content-width: self.visible-width; opacity: popup-surface.opacity;
             // Popup descendants stay private to this popup's compiled component.
             private property <int> revealed-index: -1;
-            private property <bool> opened: popup.is-open;
+            private property <bool> opened: root.popup-open;
             function reveal(index: int) {
                 self.revealed-index = index;
                 let lower = min(0px,self.visible-height - self.content-height);

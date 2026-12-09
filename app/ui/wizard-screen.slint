@@ -178,6 +178,7 @@ component WizardCombo inherits Rectangle {
     private property <length> bounded-popup-height: root.popup-rows * root.option-height + 2 * root.popup-inset;
     private property <length> popup-origin-y: root.popup-above ? root.anchor-top - root.bounded-popup-height : root.anchor-bottom;
     private property <int> selection: -1;
+    private property <bool> popup-open: popup.is-open;
     callback selected(string);
     min-width: 160px; min-height: 34px; max-height: 34px; vertical-stretch: 0; horizontal-stretch: 1;
     background: root.enabled && combo-area.has-hover ? Theme.surface3 : Theme.surface2; border-radius: 6px; border-width: 1px;
@@ -232,12 +233,12 @@ component WizardCombo inherits Rectangle {
         popup-keys := FocusScope { key-pressed(event) => {
             let target = event.text == Key.Home ? 0 : event.text == Key.End ? root.model.length - 1 : event.text == Key.DownArrow ? min(root.selection + 1,root.model.length - 1) : event.text == Key.UpArrow ? max(root.selection - 1,0) : -1;
             let result = root.key(event);
-            if result == EventResult.accept && popup.is-open && target >= 0 { option-scroll.reveal(target); }
+            if result == EventResult.accept && root.popup-open && target >= 0 { option-scroll.reveal(target); }
             result
         } }
         popup-frame := DropdownSurface {
         x: 0px; y: 0px; width: 100%; height: 100%; clip: root.core-icons;
-        open: popup.is-open;
+        open: root.popup-open;
         option-scroll := ScrollView {
             x: root.popup-inset; y: self.x;
             width: parent.width - 2 * self.x; height: parent.height - 2 * self.y;
@@ -245,7 +246,7 @@ component WizardCombo inherits Rectangle {
             content-width: self.visible-width;
             content-height: option-list.preferred-height;
             private property <int> revealed-index: -1;
-            private property <bool> opened: popup.is-open;
+            private property <bool> opened: root.popup-open;
             function reveal(index: int) {
                 self.revealed-index = index;
                 let lower = min(0px,self.visible-height - self.content-height);
