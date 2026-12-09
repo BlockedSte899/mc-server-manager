@@ -340,10 +340,12 @@ pub(crate) struct ModsDependencies {
     #[cfg(test)]
     pub icon_attempt: Arc<dyn Fn() + Send + Sync>,
     #[cfg(test)]
-    pub before_image_decode: Arc<dyn Fn(&str, u32) + Send + Sync>,
+    pub before_image_decode: BeforeImageDecodeHook,
 }
 #[cfg(test)]
 type PublishHook = Arc<dyn Fn(&'static str, Box<dyn FnOnce() + Send>) + Send + Sync>;
+#[cfg(test)]
+type BeforeImageDecodeHook = Arc<dyn Fn(&str, u32) + Send + Sync>;
 impl Default for ModsDependencies {
     fn default() -> Self {
         Self {
