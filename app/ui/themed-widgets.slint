@@ -116,16 +116,9 @@ export component ThemedComboBox inherits Rectangle {
     opacity: root.enabled ? 1 : 0.45;
     forward-focus: focus;
     changed enabled => { if !root.enabled && popup.is-open { popup.close(); } }
-    function reveal(index: int) {
-        if index >= 0 && index < root.model.length && popup.is-open {
-            if index * 32px + options.content-y < 0px { options.content-y = -index * 32px; }
-            else if (index + 1) * 32px + options.content-y > options.visible-height { options.content-y = options.visible-height - (index + 1) * 32px; }
-        }
-    }
-    function expand() { if root.enabled && root.model.length > 0 { popup.show(); root.reveal(root.current-index); } }
+    function expand() { if root.enabled && root.model.length > 0 { popup.show(); } }
     function choose(index: int) { if root.enabled && index >= 0 && index < root.model.length {
         root.current-index = index; root.current-value = root.model[index]; root.selected(root.current-value);
-        root.reveal(index);
     } }
     function key(event: KeyEvent) -> EventResult {
             if !root.enabled { return reject; }
@@ -159,10 +152,37 @@ export component ThemedComboBox inherits Rectangle {
         width: max(root.width,112px); height: min(root.model.length * 32px, 256px) + 2 * self.inset;
         close-policy: close-on-click-outside; forward-focus: popup-keys;
         popup-surface := DropdownSurface { x: 0px; y: 0px; width: 100%; height: 100%; open: popup.is-open; border-width: root.outlined-popup ? 2px : 1px; }
-        popup-keys := FocusScope { key-pressed(event) => { root.key(event) } }
-        options := ScrollView { x: popup.inset; y: popup.inset; width: parent.width - 2 * popup.inset; height: parent.height - 2 * popup.inset; content-width: self.visible-width; opacity: popup-surface.opacity; VerticalLayout {
+        popup-keys := FocusScope { key-pressed(event) => {
+            let target = event.text == Key.Home ? 0 : event.text == Key.End ? root.model.length - 1 : event.text == Key.DownArrow ? min(root.current-index + 1,root.model.length - 1) : event.text == Key.UpArrow ? max(root.current-index - 1,0) : -1;
+            let result = root.key(event);
+            if result == EventResult.accept && popup.is-open && target >= 0 { options.reveal(target); }
+            result
+        } }
+        options := ScrollView {
+            x: popup.inset; y: popup.inset; width: parent.width - 2 * popup.inset; height: parent.height - 2 * popup.inset; content-width: self.visible-width; opacity: popup-surface.opacity;
+            // Popup descendants stay private to this popup's compiled component.
+            private property <int> revealed-index: -1;
+            private property <bool> opened: popup.is-open;
+            function reveal(index: int) {
+                self.revealed-index = index;
+                let lower = min(0px,self.visible-height - self.content-height);
+                let current = clamp(self.content-y,lower,0px);
+                if index >= 0 && index < root.model.length {
+                    let top = index * 32px;
+                    let bottom = top + 32px;
+                    let target = top + current < 0px ? -top : bottom + current > self.visible-height ? self.visible-height - bottom : current;
+                    self.content-y = clamp(target,lower,0px);
+                } else { self.content-y = current; }
+            }
+            changed opened => { if self.opened { self.reveal(self.revealed-index); } }
+            changed visible-height => { self.reveal(self.revealed-index); }
+            changed content-height => { self.reveal(self.revealed-index); }
+            VerticalLayout {
             spacing: 0px; alignment: start;
-            for value[index] in root.model : Rectangle {
+            for value[index] in root.model : option-row := Rectangle {
+                private property <bool> chosen: value == root.current-value;
+                init => { if self.chosen { options.reveal(index); } }
+                changed chosen => { if self.chosen { options.reveal(index); } }
                 height: 32px; vertical-stretch: 0; border-radius: 4px;
                 background: area.has-hover || value == root.current-value ? Theme.surface3 : Theme.surface1;
                 border-width: 1px; border-color: value == root.current-value ? (popup-keys.has-focus ? popup-surface.focus-ink : popup-surface.outline) : transparent;
@@ -195,7 +215,7 @@ export component ThemedRamEdit inherits ThemedLineEdit {
     trailing-inset: root.show-presets ? 38px : 0px;
     presets := ThemedComboBox {
         x: parent.width - Desktop.control; y: 0px;
-        width: Desktop.control; height: Desktop.control; max-width: Desktop.control; horizontal-stretch: 0; icon-only: true;
+        width: Desktop.control; height: Desktop.control; horizontal-stretch: 0; icon-only: true;
         visible: root.show-presets;
         enabled: root.enabled && !root.read-only && root.show-presets; popup-dismissal: root.popup-dismissal;
         // Disabled opacity belongs to the inherited input, not both ancestors.

@@ -196,10 +196,6 @@ component WizardCombo inherits Rectangle {
         if root.enabled && index >= 0 && index < root.model.length {
             root.selection = index;
             root.selected(root.model[index]);
-            if popup.is-open {
-                if index * root.option-height + option-scroll.content-y < 0px { option-scroll.content-y = -index * root.option-height; }
-                else if (index + 1) * root.option-height + option-scroll.content-y > option-scroll.visible-height { option-scroll.content-y = option-scroll.visible-height - (index + 1) * root.option-height; }
-            }
         }
     }
     if root.core-icons : core-glyph := UiIcon { x: 10px; y: (root.height - self.height) / 2; width: 16px; height: 16px; source: Icons.core(root.current-value); ink: Theme.fg; }
@@ -233,7 +229,12 @@ component WizardCombo inherits Rectangle {
         width: root.width;
         height: root.core-icons ? root.bounded-popup-height : min(root.model.length * 32px, 256px) + 2 * root.popup-inset;
         close-policy: close-on-click-outside; forward-focus: popup-keys;
-        popup-keys := FocusScope { key-pressed(event) => { root.key(event) } }
+        popup-keys := FocusScope { key-pressed(event) => {
+            let target = event.text == Key.Home ? 0 : event.text == Key.End ? root.model.length - 1 : event.text == Key.DownArrow ? min(root.selection + 1,root.model.length - 1) : event.text == Key.UpArrow ? max(root.selection - 1,0) : -1;
+            let result = root.key(event);
+            if result == EventResult.accept && popup.is-open && target >= 0 { option-scroll.reveal(target); }
+            result
+        } }
         popup-frame := DropdownSurface {
         x: 0px; y: 0px; width: 100%; height: 100%; clip: root.core-icons;
         open: popup.is-open;
@@ -243,10 +244,28 @@ component WizardCombo inherits Rectangle {
             horizontal-scrollbar-policy: root.core-icons ? always-off : as-needed;
             content-width: self.visible-width;
             content-height: option-list.preferred-height;
+            private property <int> revealed-index: -1;
+            private property <bool> opened: popup.is-open;
+            function reveal(index: int) {
+                self.revealed-index = index;
+                let lower = min(0px,self.visible-height - self.content-height);
+                let current = clamp(self.content-y,lower,0px);
+                if index >= 0 && index < root.model.length {
+                    let top = index * root.option-height;
+                    let bottom = top + root.option-height;
+                    let target = top + current < 0px ? -top : bottom + current > self.visible-height ? self.visible-height - bottom : current;
+                    self.content-y = clamp(target,lower,0px);
+                } else { self.content-y = current; }
+            }
+            changed opened => { if self.opened { self.reveal(self.revealed-index); } }
+            changed visible-height => { self.reveal(self.revealed-index); }
+            changed content-height => { self.reveal(self.revealed-index); }
             option-list := VerticalLayout {
             spacing: 0px; alignment: start;
             for value[index] in root.model : option-row := Rectangle {
                 private property <bool> chosen: value == root.current-value;
+                init => { if self.chosen { option-scroll.reveal(index); } }
+                changed chosen => { if self.chosen { option-scroll.reveal(index); } }
                 // Core selection is authoritative, never inferred from hover.
                 // Other WizardCombo uses retain their previous appearance.
                 private property <color> option-fill: root.core-icons

@@ -67,6 +67,150 @@ fn replace(app: &AppWindow, value: &str) {
     chord(app, Key::Control, "a");
     key(app, value);
 }
+
+fn popup_row_inside(app: &AppWindow, scroll_id: &str, row_id: &str, value: &str) -> ElementHandle {
+    let view = e(app, scroll_id)
+        .query_descendants()
+        .match_type_name("Flickable")
+        .find_first()
+        .unwrap();
+    let row = ElementHandle::find_by_element_id(app, row_id)
+        .find(|row| row.accessible_label().as_deref() == Some(value))
+        .unwrap_or_else(|| panic!("missing popup row {row_id}/{value}"));
+    let p = row.absolute_position();
+    let s = row.size();
+    let v = view.absolute_position();
+    let vs = view.size();
+    assert_eq!(s.height, 32.);
+    assert!(
+        p.x >= v.x - 0.1
+            && p.y >= v.y - 0.1
+            && p.x + s.width <= v.x + vs.width + 0.1
+            && p.y + s.height <= v.y + vs.height + 0.1,
+        "{row_id}/{value}: {p:?}/{s:?} outside popup viewport {v:?}/{vs:?}"
+    );
+    view
+}
+
+async fn scroll_keys(
+    app: &AppWindow,
+    combo: &ElementHandle,
+    scroll_id: &str,
+    row_id: &str,
+    first: &str,
+    last: &str,
+) {
+    expand(app, combo).await;
+    for (pressed, expected) in [
+        (Key::End, last),
+        (Key::DownArrow, last),
+        (Key::Home, first),
+        (Key::UpArrow, first),
+    ] {
+        key(app, pressed);
+        turn().await;
+        assert_eq!(combo.accessible_value().as_deref(), Some(expected));
+        popup_row_inside(app, scroll_id, row_id, expected);
+    }
+    // Same selected index, DIFFERENT scroll offset: a repeated Home must reveal
+    // the first row too, not depend solely on a changed selected-value binding.
+    let view = popup_row_inside(app, scroll_id, row_id, first);
+    view.scroll(0., -10000.);
+    turn().await;
+    popup_row_inside(app, scroll_id, row_id, last);
+    key(app, Key::Home);
+    turn().await;
+    popup_row_inside(app, scroll_id, row_id, first);
+    key(app, Key::End);
+    turn().await;
+    key(app, Key::Escape);
+    expand(app, combo).await;
+    assert_eq!(combo.accessible_value().as_deref(), Some(last));
+    popup_row_inside(app, scroll_id, row_id, last);
+    key(app, Key::Escape);
+}
+
+fn long_options() -> ModelRc<slint::SharedString> {
+    ModelRc::new(VecModel::from(
+        (0..18)
+            .map(|i| format!("fixture-{i:02}").into())
+            .collect::<Vec<_>>(),
+    ))
+}
+
+async fn scroll_scenarios(app: &AppWindow, language: &str) {
+    gallery::show(app, "launch", language, false).unwrap();
+    let preset = e(app, "LaunchTab::min-ram")
+        .query_descendants()
+        .match_id("ThemedRamEdit::presets")
+        .find_first()
+        .unwrap();
+    assert_eq!(preset.size(), LogicalSize::new(34., 34.));
+    scroll_keys(
+        app,
+        &preset,
+        "ThemedComboBox::options",
+        "ThemedComboBox::option-row",
+        "512",
+        "16384",
+    )
+    .await;
+
+    gallery::show(app, "plugins-reference-popular", language, false).unwrap();
+    app.global::<ModsModel>().set_mc_versions(long_options());
+    let weak = app.as_weak();
+    app.global::<ModsModel>().on_version_selected(move |value| {
+        if let Some(app) = weak.upgrade() {
+            app.global::<ModsModel>().set_mc_version(value);
+        }
+    });
+    scroll_keys(
+        app,
+        &e(app, "ModsTab::mc"),
+        "ModsSelect::options",
+        "ModsSelect::option-row",
+        "fixture-00",
+        "fixture-17",
+    )
+    .await;
+
+    gallery::show(app, "wizard", language, false).unwrap();
+    app.global::<WizardModel>().set_versions(long_options());
+    let weak = app.as_weak();
+    app.global::<WizardModel>().on_version_edited(move |value| {
+        if let Some(app) = weak.upgrade() {
+            app.global::<WizardModel>().set_mc_version(value);
+        }
+    });
+    scroll_keys(
+        app,
+        &e(app, "WizardScreen::version-choice"),
+        "WizardCombo::option-scroll",
+        "WizardCombo::option-row",
+        "fixture-00",
+        "fixture-17",
+    )
+    .await;
+
+    gallery::show(app, "launch-version", language, false).unwrap();
+    app.global::<LaunchModel>().set_versions(long_options());
+    let weak = app.as_weak();
+    app.global::<LaunchModel>().on_select_version(move |value| {
+        if let Some(app) = weak.upgrade() {
+            app.global::<LaunchModel>().set_picked_version(value);
+        }
+    });
+    scroll_keys(
+        app,
+        &e(app, "LaunchTab::version-options"),
+        "VersionCombo::options",
+        "VersionCombo::option-row",
+        "fixture-00",
+        "fixture-17",
+    )
+    .await;
+}
+
 async fn scenarios(app: &AppWindow, language: &str) {
     gallery::show(app, "launch", language, false).unwrap();
     let launch = app.global::<LaunchModel>();
@@ -199,6 +343,7 @@ fn popup_tab_shift_tab_and_backtab_reach_real_adjacent_controls() {
         for (width, height) in [(1280., 820.), (940., 620.)] {
             app.window().set_size(LogicalSize::new(width, height));
             for language in ["en", "ru"] {
+                scroll_scenarios(&app, language).await;
                 scenarios(&app, language).await;
             }
         }

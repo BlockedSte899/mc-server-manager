@@ -5131,11 +5131,27 @@ it): false/default gives the standard1px frame, true emphasizes that same rounde
 frame at2px, within the same6px inset. Every shared popup stays framed.
 ThemedComboBox adds opt-in `icon-only: bool` (default false).
 
+CI scope/geometry correction on `ui-motion-ci`: enclosing `choose/expand/key`
+functions no longer read/write `options.content-y/visible-height` or
+`option-scroll` descendants. A PopupWindow is lowered into a separate component;
+only its own keyboard handler/rows access its ScrollView. The popup-local
+`reveal(index)` uses native viewport/content measurements and clamps the offset
+to `[min(0, visible-height - content-height), 0]`. Home/End/arrows request a reveal
+even if the selected value did not change (e.g. Home after manual wheel scroll).
+Chosen-row initialization/change and popup-open/geometry changes keep the
+selected row visible on first show/reopen/resize, without moving focus or
+introducing a timer. Selection callbacks and Tab/Backtab/Escape/Return routing
+are unchanged. Named `ThemedComboBox::option-row` / `VersionCombo::option-row`
+ids are additive; the other stable popup ids remain.
+
 `ThemedRamEdit` combines a native themed input with a34px preset arrow.
 Its inherited string `text`, `enabled`, `edited(string)`, `show-presets` (default true)
 and `popup-dismissal` are view-local. ThemedLineEdit adds `trailing-inset:length`
 (default0px); only the visible preset reserves38px, leaving all other input
 geometry unchanged.
+The RAM arrow has explicit34px width/height and no redundant `max-width`
+declaration: the explicit size fixes its geometry without the Slint CI error
+from simultaneously specifying width and max-width on the same instance.
 Presets are512/1024/2048/3072/4096/6144/8192/12288/16384 **MB**; choosing one emits
 one edit. Arbitrary saved/typed strings are never rounded, normalized to a preset,
 clamped to available hardware or replaced with a default. Existing Rust
@@ -5334,6 +5350,11 @@ Alt/Meta+Tab does not close the popup. No synthetic key injection or focus timer
 `popup_tab_ui.rs` exercises all four production families at1280×820/940×620,
 EN/RU, asserting the intended destination by actual text edits/button callbacks,
 not merely by checking popup closure. It also checks Ctrl+Tab and Escape restore.
+The CI scope fix extends that same test (none disabled) with18-row synthetic
+catalogs/the9 RAM presets, measured first/last-row viewport containment,
+Home/End/Up/Down endpoint selection, repeated Home after native wheel scrolling
+without a selection change, selected-last-row reopen, and exact34×34 RAM-arrow
+geometry. These new assertions, like all local tests this cycle, are **NOT RUN**.
 This analysis targets the pinned shared-window/embedded popup path used by the
 production winit backend. Native popup adapters/platform focus still require a
 native checkpoint; source review is not proof of event delivery or native focus.
