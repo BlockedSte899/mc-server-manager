@@ -39,7 +39,22 @@ jobs:
       - name: Rust formatting
         run: cargo fmt --all -- --check
       - name: Rust clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        shell: bash
+        run: |
+          if cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee "$RUNNER_TEMP/brassmc-clippy.log"; then
+            exit 0
+          else
+            codes=("${PIPESTATUS[@]}")
+            message=$(tail -n 100 "$RUNNER_TEMP/brassmc-clippy.log")
+            message=${message//'%'/'%25'}
+            message=${message//$'\r'/'%0D'}
+            message=${message//$'\n'/'%0A'}
+            echo "::error title=Clippy diagnostics::$message"
+            if (( codes[0] != 0 )); then
+              exit "${codes[0]}"
+            fi
+            exit 1
+          fi
       - name: Rust tests (headless, no Minecraft/Java)
         run: cargo test --workspace --locked
       - name: Build MCP feature
