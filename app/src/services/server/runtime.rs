@@ -102,6 +102,10 @@ pub struct Reservation {
     stopped: bool,
 }
 impl Reservation {
+    /// A process-local capability, never reconstructed from CLI/wire data.
+    pub(crate) fn authorizes_control(&self, pm: &ProcessManager, id: &str) -> bool {
+        self.id == id && Arc::ptr_eq(&self.pm.operations, &pm.operations)
+    }
     pub(crate) fn directory(&self) -> &ExactDirectory {
         &self.directory
     }

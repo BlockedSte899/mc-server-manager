@@ -6,6 +6,7 @@
 pub mod app_core;
 mod backups_view;
 mod bridge;
+pub mod cli;
 pub mod console_presentation;
 mod console_stats;
 pub mod core_change_view;
@@ -80,6 +81,8 @@ pub fn run() {
     // refresh timer alive. It must outlive the event loop (a dropped Slint
     // timer stops firing), hence `_bridge` lives until the end of run().
     let (sink, _bridge) = bridge::connect(&window, state.clone());
+    #[cfg(target_os = "linux")]
+    cli::start_service(state.clone(), sink.clone());
     let _desktop = desktop::connect(&window, state.clone(), sink.clone());
     let _core_change = core_change_view::connect(&window, state.clone());
 

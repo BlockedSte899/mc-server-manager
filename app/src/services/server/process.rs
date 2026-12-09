@@ -462,6 +462,7 @@ fn spawn_monitor(
                                 &fresh,
                                 ctx.players.clone(),
                                 Some(ticket),
+                                None,
                             )
                             .await
                             {
@@ -580,6 +581,7 @@ pub async fn start(
         meta,
         players_cache,
         None,
+        None,
     )
     .await
 }
@@ -593,6 +595,7 @@ async fn start_admitted(
     meta: &ServerMeta,
     players_cache: PlayersCache,
     restart: Option<&RestartTicket>,
+    reservation: Option<&super::runtime::Reservation>,
 ) -> Result<(), String> {
     let configuration = pm.configuration.lock().await;
     pm.check_admission()?;
@@ -600,7 +603,13 @@ async fn start_admitted(
     if let Some(ticket) = restart {
         check_restart_ticket(pm, settings, &meta.id, ticket)?;
     }
-    if pm.busy(&meta.id) {
+    if let Some(lease) = reservation {
+        if !lease.authorizes_control(pm, &meta.id) {
+            return Err("Invalid server operation reservation".into());
+        }
+        lease.directory().recheck(settings, &meta.id)?;
+    }
+    if pm.busy(&meta.id) && reservation.is_none() {
         return Err("Server configuration is being changed; retry when finished".into());
     }
     if configuration
@@ -637,6 +646,9 @@ async fn start_admitted(
             .await?;
 
     pm.check_admission()?;
+    if let Some(lease) = reservation {
+        lease.directory().recheck(settings, &meta.id)?;
+    }
     if let Some(ticket) = restart {
         check_restart_ticket(pm, settings, &meta.id, ticket)?;
         let current = super::manager::find_server(settings, &meta.id)?;
@@ -735,7 +747,18 @@ pub async fn stop(sink: &dyn EventSink, pm: &ProcessManager, id: &str) -> Result
     stop_instance(sink, pm, id).await
 }
 async fn stop_instance(sink: &dyn EventSink, pm: &ProcessManager, id: &str) -> Result<(), String> {
-    let Some(srv) = request_stop(pm, id, None).await else {
+    stop_expected(sink, pm, id, None).await
+}
+async fn stop_expected(
+    sink: &dyn EventSink,
+    pm: &ProcessManager,
+    id: &str,
+    expected: Option<Instant>,
+) -> Result<(), String> {
+    let Some(srv) = request_stop(pm, id, expected).await else {
+        if expected.is_some() {
+            return Err("Server instance changed; request status again".into());
+        }
         return Ok(());
     };
     sink.status(id, "stopping", None);
@@ -752,6 +775,76 @@ async fn stop_instance(sink: &dyn EventSink, pm: &ProcessManager, id: &str) -> R
     if let Some((payload, _)) = retire_instance(pm, id, &srv).await {
         sink.status(id, "stopped", exited.code());
         pm.notify_retired(payload, crate::services::notify::Event::Stop);
+    }
+    Ok(())
+}
+
+/// Local CLI is another frontend, not another process manager. The exact
+/// directory lease excludes Start/watchdog/configuration/delete/root switches.
+/// Stop is generation-bound, never an id-only command against a replacement.
+/// There is intentionally NO Restart variant: reservations alone cannot order
+/// it against a later GUI Stop/Kill through Java discovery and spawn publication.
+/// Existing stop/reap/escalation and start admission remain authoritative.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ControlAction {
+    Start,
+    Stop,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn control_reserved(
+    sink: SharedSink,
+    ui_visible: Arc<AtomicBool>,
+    pm: &ProcessManager,
+    system: Arc<tokio::sync::Mutex<sysinfo::System>>,
+    settings: &Settings,
+    id: &str,
+    players: PlayersCache,
+    lease: super::runtime::Reservation,
+    action: ControlAction,
+) -> Result<(), String> {
+    pm.check_admission()?;
+    if !lease.authorizes_control(pm, id) {
+        return Err("Invalid server operation reservation".into());
+    }
+    lease.directory().recheck(settings, id)?;
+    let meta = lease
+        .directory()
+        .delete_meta()?
+        .ok_or("Cannot read server metadata")?;
+    if meta.id != id {
+        return Err("Server metadata ID does not match requested server".into());
+    }
+    let current = instance(pm, id, None).await;
+    match action {
+        ControlAction::Start if current.is_some() => {
+            return Err("Server is already running or stopping".into())
+        }
+        ControlAction::Stop => {
+            let current = current.ok_or("Server is not running")?;
+            if current.stop_requested.load(Ordering::Acquire) {
+                return Err("Server is already stopping".into());
+            }
+            stop_expected(sink.as_ref(), pm, id, Some(current.started_at)).await?;
+        }
+        ControlAction::Start => {}
+    }
+    if !matches!(action, ControlAction::Stop) {
+        pm.check_admission()?;
+        start_admitted(
+            sink,
+            ui_visible,
+            pm,
+            system,
+            settings,
+            &meta,
+            players,
+            None,
+            Some(&lease),
+        )
+        .await?;
     }
     Ok(())
 }

@@ -70,6 +70,16 @@ installers; this change publishes no replacement assets.
 
 ## Run / install
 
+Unreleased source iteration: [local CLI commands and security/verification
+limits](docs/cli.md) (`list`, `status`, `start`, `stop`, `--json`).
+Linux-only IPC requires an already-running GUI/tray instance; no manager
+autolaunch or direct CLI access to application settings/data. Existing release
+assets/version are unchanged; this implementation is not yet compiled/tested.
+**CLI `restart` is disabled (fail closed): ordering against a later GUI Stop/Kill
+is not implemented. Use exactly one manager.** IPC endpoint ownership is not a
+single-instance/server lock: multiple GUIs can independently launch/manage the same
+server tree. This is not a complete multi-process or last-intent-wins solution.
+
 ### Linux renderer default / override
 
 When `SLINT_BACKEND` is **absent**, the application defaults to
