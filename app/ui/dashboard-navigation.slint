@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import { UiIcon, IconColors, IconHint } from "icons.slint";
 import { TestProbe } from "widgets.slint";
 import { ButtonInput } from "button-input.slint";
+import { Motion } from "motion.slint";
 
 // A segment of ONE shared track, not an independently bordered button card.
 export component DashboardTab inherits Rectangle {
@@ -36,6 +37,13 @@ export component DashboardTab inherits Rectangle {
     }
     glyph := UiIcon { x: root.dense ? 6px : 10px; y: 9.5px; width: 15px; height: 15px; source: root.icon; ink: root.ink; }
     caption := Text { x: root.dense ? 27px : 31px; y: 0px; width: parent.width - (root.dense ? 33px : 41px); height: 34px; text: root.label; color: root.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; accessible-role: none; }
+    // Keep selected fill/text contrast instantaneous; only this small cue fades.
+    selection-cue := Rectangle {
+        x: 12px; y: parent.height - 4px; width: max(0px,parent.width - 24px); height: 2px;
+        background: root.ink; border-radius: 1px; opacity: root.selected ? 0.7 : 0;
+        accessible-role: none;
+        animate opacity { duration: Motion.quick; easing: ease-in-out; }
+    }
     // Keyboard-only theme ring, separated from accent selection by1px of track.
     // Both frames are INSIDE the unchanged segment; adjacent segments never overlap.
     if root.has-focus && root.keyboard-focus : focus-gap := Rectangle {

@@ -7,6 +7,8 @@ import { Desktop } from "desktop.slint";
 import { Icons, UiIcon } from "icons.slint";
 import { TestProbe } from "widgets.slint";
 import { ButtonInput } from "button-input.slint";
+import { DropdownSurface } from "dropdown-surface.slint";
+import { Motion } from "motion.slint";
 
 export component ThemedLineEdit inherits Rectangle {
     in-out property <string> text;
@@ -16,6 +18,7 @@ export component ThemedLineEdit inherits Rectangle {
     in property <bool> read-only: false;
     in property <bool> show-leading-icon;
     in property <image> leading-icon;
+    in property <length> trailing-inset;
     private property <length> text-inset: root.show-leading-icon ? 32px : 10px;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
@@ -39,7 +42,7 @@ export component ThemedLineEdit inherits Rectangle {
         source: root.leading-icon; ink: Theme.fg-dim;
     }
     input := TextInput {
-        x: root.text-inset; y: 0px; width: parent.width - root.text-inset - 10px; height: parent.height;
+        x: root.text-inset; y: 0px; width: parent.width - root.text-inset - 10px - root.trailing-inset; height: parent.height;
         vertical-alignment: center;
         single-line: true; enabled: root.enabled; read-only: root.read-only;
         input-type: root.input-type; text <=> root.text;
@@ -49,10 +52,11 @@ export component ThemedLineEdit inherits Rectangle {
         accepted => { root.accepted(); }
     }
     if root.text == "" : placeholder := Text {
-        x: root.text-inset; width: parent.width - root.text-inset - 10px; height: parent.height;
+        x: root.text-inset; width: parent.width - root.text-inset - 10px - root.trailing-inset; height: parent.height;
         text: root.placeholder-text; color: Theme.fg-dim; font-size: 14px;
         vertical-alignment: center; overflow: elide; accessible-role: none;
     }
+    @children
 }
 
 export component ThemedCheckBox inherits Rectangle {
@@ -93,7 +97,9 @@ export component ThemedCheckBox inherits Rectangle {
 export component ThemedComboBox inherits Rectangle {
     in property <[string]> model;
     in property <bool> enabled: true;
+    // Compatibility opt-in: stronger2px frame; default popups still have1px.
     in property <bool> outlined-popup: false;
+    in property <bool> icon-only: false;
     // Opt-in for a parent preparing a modal overlay. Disabling items by
     // itself does not remove an already open PopupWindow from the window.
     in property <int> popup-dismissal;
@@ -101,44 +107,103 @@ export component ThemedComboBox inherits Rectangle {
     in-out property <string> current-value;
     in-out property <int> current-index;
     callback selected(string);
-    min-height: Desktop.control; max-height: Desktop.control; min-width: 100px; vertical-stretch: 0;
+    min-height: Desktop.control; max-height: Desktop.control; min-width: root.icon-only ? Desktop.control : 100px; vertical-stretch: 0;
     private property <color> outline: focus.has-focus ? Theme.accent : Theme.control-border;
-    background: Theme.surface2; border-width: 1px; border-color: root.outline; border-radius: 6px;
-    probe-control-paints := TestProbe { value: "\{root.outline.red},\{root.outline.green},\{root.outline.blue};\{Theme.surface2.red},\{Theme.surface2.green},\{Theme.surface2.blue}"; }
+    private property <color> fill: root.enabled && combo-area.has-hover ? Theme.surface3 : Theme.surface2;
+    background: root.fill; border-width: 1px; border-color: root.outline; border-radius: 6px;
+    animate fill { duration: Motion.quick; easing: ease-in-out; }
+    probe-control-paints := TestProbe { value: "\{root.outline.red},\{root.outline.green},\{root.outline.blue};\{root.fill.red},\{root.fill.green},\{root.fill.blue}"; }
     opacity: root.enabled ? 1 : 0.45;
     forward-focus: focus;
-    function expand() { if root.enabled && root.model.length > 0 { popup.show(); } }
-    function choose(index: int) { if root.enabled && index >= 0 && index < root.model.length { root.current-index = index; root.current-value = root.model[index]; root.selected(root.current-value); } }
-    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; enabled: root.enabled;
-        key-pressed(event) => {
+    changed enabled => { if !root.enabled && popup.is-open { popup.close(); } }
+    function reveal(index: int) {
+        if index >= 0 && index < root.model.length && popup.is-open {
+            if index * 32px + options.content-y < 0px { options.content-y = -index * 32px; }
+            else if (index + 1) * 32px + options.content-y > options.visible-height { options.content-y = options.visible-height - (index + 1) * 32px; }
+        }
+    }
+    function expand() { if root.enabled && root.model.length > 0 { popup.show(); root.reveal(root.current-index); } }
+    function choose(index: int) { if root.enabled && index >= 0 && index < root.model.length {
+        root.current-index = index; root.current-value = root.model[index]; root.selected(root.current-value);
+        root.reveal(index);
+    } }
+    function key(event: KeyEvent) -> EventResult {
+            if !root.enabled { return reject; }
             if event.text == Key.Home { root.choose(0); return accept; }
             if event.text == Key.End { root.choose(root.model.length - 1); return accept; }
             if event.text == Key.DownArrow { root.choose(min(root.current-index + 1, root.model.length - 1)); return accept; }
             if event.text == Key.UpArrow { root.choose(max(root.current-index - 1, 0)); return accept; }
-            if event.text == " " || event.text == Key.Return { root.expand(); return accept; }
-            if event.text == Key.Escape { popup.close(); return accept; } reject
-        }
+            if event.text == " " || event.text == Key.Return { if popup.is-open { popup.close(); focus.focus(); } else { root.expand(); } return accept; }
+            if event.text == Key.Escape { popup.close(); focus.focus(); return accept; }
+            // Restore the anchor, then let the pinned Window Tab/Backtab handler
+            // traverse ONCE from that anchor. Do not consume or synthesize a key.
+            if (event.text == Key.Tab || event.text == Key.Backtab) && popup.is-open && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                popup.close(); focus.focus(); return reject;
+            }
+            reject
+    }
+    focus := FocusScope { width: 100%; height: 100%; focus-on-click: false; enabled: root.enabled;
+        key-pressed(event) => { root.key(event) }
     }
     accessible-role: combobox; accessible-value: root.current-value; accessible-enabled: root.enabled;
-    accessible-expandable: true; accessible-action-expand => { root.expand(); }
-    Text { x: 10px; width: parent.width - 36px; height: parent.height; text: root.current-value; color: Theme.fg; font-size: 14px; overflow: elide; vertical-alignment: center; accessible-role: none; }
-    dropdown-chevron := UiIcon { x: parent.width - 24px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: Icons.chevron-down; ink: Theme.fg-dim; }
-    TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.expand(); } }
+    accessible-expandable: true; accessible-expanded: popup.is-open; accessible-action-expand => { root.expand(); }
+    if !root.icon-only : Text { x: 10px; width: parent.width - 36px; height: parent.height; text: root.current-value; color: Theme.fg; font-size: 14px; overflow: elide; vertical-alignment: center; accessible-role: none; }
+    dropdown-chevron := UiIcon { x: root.icon-only ? (parent.width - self.width)/2 : parent.width - 24px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: Icons.chevron-down; ink: Theme.fg-dim; }
+    combo-area := TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.expand(); } }
     popup := PopupWindow {
-        y: root.height;
-        private property <length> inset: root.outlined-popup ? 3px : 0px;
-        width: root.width; height: min(root.model.length * 32px, 280px) + 2 * self.inset;
-        popup-surface := Rectangle { x: 0px; y: 0px; width: 100%; height: 100%; background: Theme.surface1; border-width: root.outlined-popup ? 1px : 0px; border-color: Theme.fg-dim; border-radius: root.outlined-popup ? 6px : 0px; }
-        ScrollView { x: popup.inset; y: popup.inset; width: parent.width - 2 * popup.inset; height: parent.height - 2 * popup.inset; VerticalLayout {
-            spacing: 0px;
+        // A compact arrow's wider menu grows LEFT, never beyond its form's
+        // right edge on a small window.
+        x: root.icon-only ? root.width - self.width : 0px;
+        y: root.height + 4px;
+        private property <length> inset: 6px;
+        width: max(root.width,112px); height: min(root.model.length * 32px, 256px) + 2 * self.inset;
+        close-policy: close-on-click-outside; forward-focus: popup-keys;
+        popup-surface := DropdownSurface { x: 0px; y: 0px; width: 100%; height: 100%; open: popup.is-open; border-width: root.outlined-popup ? 2px : 1px; }
+        popup-keys := FocusScope { key-pressed(event) => { root.key(event) } }
+        options := ScrollView { x: popup.inset; y: popup.inset; width: parent.width - 2 * popup.inset; height: parent.height - 2 * popup.inset; content-width: self.visible-width; opacity: popup-surface.opacity; VerticalLayout {
+            spacing: 0px; alignment: start;
             for value[index] in root.model : Rectangle {
-                height: 32px; background: area.has-hover ? Theme.surface3 : Theme.surface1;
+                height: 32px; vertical-stretch: 0; border-radius: 4px;
+                background: area.has-hover || value == root.current-value ? Theme.surface3 : Theme.surface1;
+                border-width: 1px; border-color: value == root.current-value ? (popup-keys.has-focus ? popup-surface.focus-ink : popup-surface.outline) : transparent;
                 accessible-role: button; accessible-label: value;
                 accessible-enabled: root.enabled;
-                accessible-action-default => { root.choose(index); popup.close(); }
+                accessible-checkable: true; accessible-checked: value == root.current-value;
+                accessible-action-default => { root.choose(index); popup.close(); focus.focus(); }
                 Text { x: 10px; width: parent.width - 20px; height: parent.height; text: value; color: Theme.fg; overflow: elide; vertical-alignment: center; accessible-role: none; }
                 area := TouchArea { enabled: root.enabled; clicked => { root.choose(index); popup.close(); focus.focus(); } }
             }
         } }
+    }
+}
+
+// The editable MB string is authoritative. Presets NEVER normalize a saved or
+// typed value; both keyboard/a11y input and an explicit choice emit edited once.
+export component ThemedRamEdit inherits ThemedLineEdit {
+    in property <bool> show-presets: true;
+    in property <int> popup-dismissal;
+    function preset-index(value: string) -> int {
+        return value == "512" ? 0 : value == "1024" ? 1 : value == "2048" ? 2 : value == "3072" ? 3 : value == "4096" ? 4 : value == "6144" ? 5 : value == "8192" ? 6 : value == "12288" ? 7 : value == "16384" ? 8 : -1;
+    }
+    changed text => {
+        if root.show-presets {
+            if presets.current-value != root.text { presets.current-value = root.text; }
+            presets.current-index = root.preset-index(root.text);
+        }
+    }
+    min-width: root.show-presets ? 132px : 60px;
+    trailing-inset: root.show-presets ? 38px : 0px;
+    presets := ThemedComboBox {
+        x: parent.width - Desktop.control; y: 0px;
+        width: Desktop.control; height: Desktop.control; max-width: Desktop.control; horizontal-stretch: 0; icon-only: true;
+        visible: root.show-presets;
+        enabled: root.enabled && !root.read-only && root.show-presets; popup-dismissal: root.popup-dismissal;
+        // Disabled opacity belongs to the inherited input, not both ancestors.
+        opacity: root.read-only ? 0.45 : 1;
+        accessible-label: @tr("Preset") + " · " + root.accessible-label;
+        model: ["512","1024","2048","3072","4096","6144","8192","12288","16384"];
+        // A non-RAM/password Field must never copy its value into a hidden combo.
+        current-value: root.show-presets ? root.text : ""; current-index: root.show-presets ? root.preset-index(root.text) : -1;
+        selected(value) => { if root.enabled && !root.read-only && root.show-presets { root.text = value; root.edited(value); } }
     }
 }

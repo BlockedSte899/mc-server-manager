@@ -109,8 +109,12 @@ impl PreviewSource {
 fn mr_preview(p: modrinth::ModrinthProject) -> Vec<PreviewSource> {
     p.gallery
         .into_iter()
-        .filter_map(|g| PreviewSource::new(g.url(), g.fallback_url()))
-        .take(6)
+        // Full source first: an optimized catalog URL may itself be a tiny
+        // raster. A larger decode edge cannot restore details lost upstream.
+        .filter_map(|g| {
+            PreviewSource::new(g.fallback_url().unwrap_or_else(|| g.url()), Some(g.url()))
+        })
+        .take(media::GALLERY_LIMIT)
         .collect()
 }
 pub(crate) trait Catalog: Send + Sync {
@@ -298,12 +302,9 @@ impl Catalog for NativeCatalog {
                             p.screenshots
                                 .into_iter()
                                 .filter_map(|s| {
-                                    PreviewSource::new(
-                                        s.thumbnailUrl.as_deref().unwrap_or(&s.url),
-                                        Some(&s.url),
-                                    )
+                                    PreviewSource::new(&s.url, s.thumbnailUrl.as_deref())
                                 })
-                                .take(6)
+                                .take(media::GALLERY_LIMIT)
                                 .collect()
                         })
                         .unwrap_or_default(),
@@ -335,6 +336,8 @@ pub(crate) struct ModsDependencies {
     pub media_waiting: Arc<dyn Fn() + Send + Sync>,
     #[cfg(test)]
     pub icon_attempt: Arc<dyn Fn() + Send + Sync>,
+    #[cfg(test)]
+    pub before_image_decode: Arc<dyn Fn(&str, u32) + Send + Sync>,
 }
 #[cfg(test)]
 type PublishHook = Arc<dyn Fn(&'static str, Box<dyn FnOnce() + Send>) + Send + Sync>;
@@ -366,6 +369,8 @@ impl Default for ModsDependencies {
             media_waiting: Arc::new(|| {}),
             #[cfg(test)]
             icon_attempt: Arc::new(|| {}),
+            #[cfg(test)]
+            before_image_decode: Arc::new(|_, _| {}),
         }
     }
 }
@@ -471,8 +476,50 @@ pub(crate) struct ModsController {
     data: Arc<Mutex<Session>>,
     cache: Arc<media::Cache>,
     media_slots: Arc<tokio::sync::Semaphore>,
+    // Six bounded encoded bodies (including downloads/detached decoders), not
+    // six concurrent decodes. Network permits cover transport ONLY.
+    image_slots: Arc<tokio::sync::Semaphore>,
+    // Each class may enqueue only one head at the shared heavy-memory gate.
+    // Gallery source/copy jobs cannot fill its FIFO ahead of all small icons.
+    icon_decode_lane: Arc<tokio::sync::Semaphore>,
+    gallery_decode_lane: Arc<tokio::sync::Semaphore>,
+    // ONE heavy job across local/remote icons, gallery decode AND pixel copy.
+    decode_slots: Arc<tokio::sync::Semaphore>,
 }
 impl ModsController {
+    fn new(weak: Weak<AppWindow>, core: Arc<CoreState>, deps: ModsDependencies) -> Self {
+        Self {
+            weak,
+            core,
+            deps,
+            data: Arc::default(),
+            cache: Arc::default(),
+            media_slots: Arc::new(tokio::sync::Semaphore::new(3)),
+            image_slots: Arc::new(tokio::sync::Semaphore::new(6)),
+            icon_decode_lane: Arc::new(tokio::sync::Semaphore::new(1)),
+            gallery_decode_lane: Arc::new(tokio::sync::Semaphore::new(1)),
+            decode_slots: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
+
+    async fn decode_admission(
+        &self,
+        gallery: bool,
+    ) -> Option<(
+        tokio::sync::OwnedSemaphorePermit,
+        tokio::sync::OwnedSemaphorePermit,
+    )> {
+        let lane = if gallery {
+            &self.gallery_decode_lane
+        } else {
+            &self.icon_decode_lane
+        };
+        // Acquire the class lane BEFORE joining the common FIFO. Both permits
+        // must live in the blocking closure, including after caller cancellation.
+        let lane = lane.clone().acquire_owned().await.ok()?;
+        let memory = self.decode_slots.clone().acquire_owned().await.ok()?;
+        Some((lane, memory))
+    }
     fn publish(&self, kind: &'static str, publish: impl FnOnce() + Send + 'static) {
         #[cfg(test)]
         (self.deps.before_publish)(kind, Box::new(publish));
@@ -837,7 +884,7 @@ impl ModsController {
                     hit
                 } else {
                     let permit = tokio::select! {
-                        p=this.media_slots.clone().acquire_owned()=>match p {Ok(p)=>p,Err(_)=>break},
+                        p=this.decode_admission(false)=>match p {Some(p)=>p,None=>break},
                         _=mods::wait_cancel(s.cancel.clone())=>break,
                     };
                     if s.cancel.load(Ordering::Acquire) || this.session().icon_round != round {
@@ -1512,10 +1559,17 @@ impl ModsController {
                 || !self.core.ui_visible.load(Ordering::Acquire)
                 || self.core.quitting.load(Ordering::Acquire)
         };
-        if cancelled() || url.len() > 4096 {
+        if cancelled() || url.len() > 4096 || edge == 0 || edge > media::SCREENSHOT_EDGE {
             return None;
         }
         let key = format!("remote:{edge}:{url}");
+        if let Some(v) = self.cache.get(&key) {
+            return v;
+        }
+        let resident = self.image_slots.clone().acquire_owned().await.ok()?;
+        if cancelled() {
+            return None;
+        }
         if let Some(v) = self.cache.get(&key) {
             return v;
         }
@@ -1537,18 +1591,37 @@ impl ModsController {
         };
         #[cfg(not(test))]
         let permit = acquire.await.ok()?;
-        if let Some(v) = self.cache.get(&key) {
-            return v;
-        }
         // A semaphore wake can beat the periodic cancellation future. Check the
         // actual batch and scope after the last await, immediately before admission.
         if cancelled() {
             return None;
         }
+        if let Some(v) = self.cache.get(&key) {
+            return v;
+        }
         let result = async {
-            let bytes = (self.deps.image)(url.clone()).await?;
+            let fetched = (self.deps.image)(url.clone()).await;
+            // Do NOT occupy a network slot while waiting for source decoding.
+            // The separate resident-body permit still bounds buffered bytes.
+            drop(permit);
+            let bytes = fetched?;
+            if bytes.len() as u64 > media::MAX_REMOTE_BYTES || cancelled() {
+                return Err("Catalog image cancelled or exceeds size limit".into());
+            }
+            let decode_permit = self
+                .decode_admission(edge > 128)
+                .await
+                .ok_or("Image decoder unavailable")?;
+            if cancelled() {
+                return Err("Catalog image cancelled".into());
+            }
+            #[cfg(test)]
+            let before_decode = self.deps.before_image_decode.clone();
             tokio::task::spawn_blocking(move || {
-                let _permit = permit;
+                let _resident = resident;
+                let _decode_permit = decode_permit;
+                #[cfg(test)]
+                before_decode(&url, edge);
                 media::thumbnail(&bytes, &url, edge)
             })
             .await
@@ -1556,6 +1629,9 @@ impl ModsController {
         }
         .await
         .ok();
+        if cancelled() {
+            return None;
+        }
         self.cache.insert(key, result.clone());
         result
     }
@@ -1720,20 +1796,49 @@ impl ModsController {
                 }
                 let urls = this.deps.catalog.gallery(project, api_key).await?;
                 use futures_util::{stream, StreamExt};
-                let images = stream::iter(urls.into_iter().take(6))
+                let images = stream::iter(urls.into_iter().take(media::GALLERY_LIMIT))
                     .map(|source| {
                         let c = this.clone();
                         let scope = s.clone();
                         let cancel = gallery_cancel.clone();
                         async move {
-                            let image = c.image(source.url.clone(), 512, &scope, &cancel).await;
+                            let mut url = source.url;
+                            let mut image = c
+                                .image(url.clone(), media::SCREENSHOT_EDGE, &scope, &cancel)
+                                .await;
                             if image.is_none() {
                                 if let Some(alt) = source.fallback {
-                                    let next = c.image(alt.clone(), 512, &scope, &cancel).await;
-                                    return (alt, next);
+                                    url = alt;
+                                    image = c
+                                        .image(url.clone(), media::SCREENSHOT_EDGE, &scope, &cancel)
+                                        .await;
                                 }
                             }
-                            (source.url, image)
+                            // The larger RGBA allocation/copy belongs off UI too.
+                            // Only Image::from_rgba8 (cheap ownership transfer) is
+                            // performed in the accepted event-loop completion.
+                            let pixels = if let Some(image) = image {
+                                let permit = c.decode_admission(true).await;
+                                let cancelled = cancel.load(Ordering::Acquire)
+                                    || scope.cancel.load(Ordering::Acquire)
+                                    || c.core.directory_epoch.load(Ordering::Acquire)
+                                        != scope.epoch
+                                    || !c.core.ui_visible.load(Ordering::Acquire)
+                                    || c.core.quitting.load(Ordering::Acquire);
+                                if let Some(permit) = permit.filter(|_| !cancelled) {
+                                    tokio::task::spawn_blocking(move || {
+                                        let _permit = permit;
+                                        to_pixels(&image)
+                                    })
+                                    .await
+                                    .ok()
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            (url, pixels)
                         }
                     })
                     .buffered(3)
@@ -1762,12 +1867,13 @@ impl ModsController {
                             .into_iter()
                             .enumerate()
                             .map(|(i, (url, image))| {
-                                failed |= image.is_none();
+                                let missing = image.is_none();
+                                failed |= missing;
                                 GalleryImage {
                                     key: format!("{key}:{i}").into(),
                                     url: url.into(),
-                                    image: image.as_ref().map(to_image).unwrap_or_default(),
-                                    failed: image.is_none(),
+                                    image: image.map(slint::Image::from_rgba8).unwrap_or_default(),
+                                    failed: missing,
                                 }
                             })
                             .collect::<Vec<_>>();
@@ -2551,12 +2657,14 @@ fn reset_page(app: &AppWindow) {
     m.set_capped(false);
 }
 fn to_image(i: &media::Image) -> slint::Image {
-    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+    slint::Image::from_rgba8(to_pixels(i))
+}
+fn to_pixels(i: &media::Image) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
         i.rgba.as_slice(),
         i.width,
         i.height,
-    );
-    slint::Image::from_rgba8(buffer)
+    )
 }
 fn installed_display_name(name: &str) -> &str {
     match name
@@ -2670,14 +2778,7 @@ pub(crate) fn connect(
     core: Arc<CoreState>,
     deps: ModsDependencies,
 ) -> (ModsController, slint::Timer) {
-    let c = ModsController {
-        weak: app.as_weak(),
-        core,
-        deps,
-        data: Arc::default(),
-        cache: Arc::default(),
-        media_slots: Arc::new(tokio::sync::Semaphore::new(3)),
-    };
+    let c = ModsController::new(app.as_weak(), core, deps);
     let m = app.global::<ModsModel>();
     macro_rules! noarg {
         ($bind:ident,$method:ident) => {{

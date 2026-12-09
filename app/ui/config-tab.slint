@@ -1,4 +1,5 @@
-import { ScrollView, TextEdit } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ThemedTextEdit } from "themed-text-edit.slint";
 import { Theme } from "theme.slint";
 import { ConfigModel, QuickProperty } from "config-model.slint";
 import { DesktopModel } from "desktop-model.slint";
@@ -6,7 +7,6 @@ import { ThemedLineEdit } from "themed-widgets.slint";
 import { ConfigSwitch, MotdFormat } from "config-controls.slint";
 import { FileAction } from "file-controls.slint";
 import { Icons, UiIcon, IconHint } from "icons.slint";
-import { CodeFont } from "code-font.slint";
 import { TestProbe } from "widgets.slint";
 import { ExportPanel } from "export-panel.slint";
 import { ExportModel } from "provision-models.slint";
@@ -149,7 +149,7 @@ export component ConfigTab inherits Rectangle {
                     raw-panel := Rectangle { x: quick-panel.x + quick-panel.width + 12px; y: 0px; width: quick-panel.width; height: quick-panel.height; background: Theme.surface1; border-radius: 8px; border-width: 1px; border-color: Theme.edge;
                         VerticalLayout { padding: 16px; spacing: 6px;
                             SectionTitle { text: "server.properties"; }
-                            raw := TextEdit { min-height: 0px; preferred-height: 0px; vertical-stretch: 1; text <=> ConfigModel.raw; enabled: !ConfigModel.saving && !ConfigModel.discard-open; font-family: CodeFont.family; font-size: CodeFont.size; wrap: no-wrap; accessible-label: @tr("Raw properties"); edited(text) => { ConfigModel.raw-edited(text); } }
+                            raw := ThemedTextEdit { min-height: 0px; preferred-height: 0px; vertical-stretch: 1; text <=> ConfigModel.raw; enabled: !ConfigModel.saving && !ConfigModel.discard-open; accessible-label: @tr("Raw properties"); edited(text) => { ConfigModel.raw-edited(text); } }
                         }
                     }
                 }

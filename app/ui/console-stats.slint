@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { ConsoleStats,ServerView,TestProbe } from "widgets.slint";
 import { Icons,UiIcon,IconHint } from "icons.slint";
+import { Motion } from "motion.slint";
 component Group inherits Rectangle {
     in property <string> title; in property <image> icon;
     background: Theme.surface1; border-color: Theme.edge; border-width: 1px; border-radius: 10px;
@@ -14,16 +15,30 @@ component Group inherits Rectangle {
 }
 component Meter inherits Rectangle {
     in property <string> label; in property <string> value; in property <float> percent;
+    // Cosmetic transition between REAL samples, never another reading/history.
+    // Unknown/stopped values snap away; no stale usage is animated into zero.
+    in property <bool> known;
+    private property <string> sample-server;
+    private property <bool> same-server: root.sample-server == ServerView.server-id;
+    private property <bool> usable: root.known && root.same-server && ServerView.status == "running";
+    private property <float> displayed-percent: root.usable ? clamp(root.percent,0,100) : 0;
+    // Clear an old target immediately on A→B; never tween A's bar under B's label.
+    // One identity handoff only, NOT a sampler or per-frame/per-sample timer.
+    Timer { interval: 1ms; running: !root.same-server; triggered => { root.sample-server = ServerView.server-id; } }
+    animate displayed-percent { duration: root.usable ? Motion.meter : 0ms; easing: ease-in-out; }
     min-height: 26px; max-height: 26px; vertical-stretch: 0;
     HorizontalLayout { height: 18px; spacing: 6px;
         metric-label := Text { text: root.label; font-size: 12px; color: Theme.fg-dim; horizontal-stretch: 0; }
         metric-value := Text { text: root.value; font-size: 12px; color: Theme.fg; horizontal-alignment: right; min-width: 0px; accessible-label: root.label+": "+root.value; }
     }
     track := Rectangle { x: 0px; y: 23px; width: 100%; height: 3px; border-radius: 1.5px; background: Theme.surface3;
-        fill := Rectangle { x: 0px; y: 0px; width: parent.width*min(100,max(0,root.percent))/100; height: 3px; visible: self.width > 0px; border-radius: 1.5px; background: Theme.accent; }
+        fill := Rectangle { x: 0px; y: 0px; width: parent.width*root.displayed-percent/100; height: 3px; visible: root.usable && self.width > 0px; border-radius: 1.5px; background: Theme.accent; }
+        // Exact latest target remains visible during the short cosmetic transition.
+        sample-marker := Rectangle { x: clamp(parent.width*clamp(root.percent,0,100)/100 - 1px,0px,max(0px,parent.width - 2px)); y: -1px; width: 2px; height: 4px; visible: root.usable; background: Theme.fg; accessible-role: none; }
     }
     // Includes zero-width/invisible fill, omitted by visual element searches.
     geometry-probe := TestProbe { value: "\{track.x/1px};\{track.y/1px};\{track.width/1px};\{fill.x/1px};\{fill.y/1px};\{fill.width/1px};"+(fill.visible ? "visible" : "hidden")+";\{metric-label.preferred-width/1px};\{metric-value.preferred-width/1px}"; }
+    sample-probe := TestProbe { value: "\{root.percent};\{root.displayed-percent};" + (root.known ? "known" : "unknown"); }
 }
 export component ConsoleOverview inherits Rectangle {
     min-height: 104px; max-height: 104px; vertical-stretch: 0;
@@ -38,11 +53,11 @@ export component ConsoleOverview inherits Rectangle {
             Text { text: ServerView.core-label+" "+ServerView.version; font-size: 11px; color: Theme.fg-dim; overflow: elide; accessible-label: self.text; Tooltip { IconHint { text: ServerView.core-label+" "+ServerView.version; } } }
         }
         memory := Group { x: root.card-width + 8px; y: 0px; width: root.card-width; height: root.height; title: @tr("Memory"); icon: Icons.memory;
-            rss := Meter { label: @tr("Server (RSS)"); value: ConsoleStats.server-ram+" / "+ConsoleStats.limit; percent: ConsoleStats.server-ram-percent; }
-            system := Meter { label: @tr("System"); value: ConsoleStats.system-ram; percent: ConsoleStats.system-ram-percent; }
+            rss := Meter { label: @tr("Server (RSS)"); value: ConsoleStats.server-ram+" / "+ConsoleStats.limit; percent: ConsoleStats.server-ram-percent; known: ConsoleStats.server-ram != "—"; }
+            system := Meter { label: @tr("System"); value: ConsoleStats.system-ram; percent: ConsoleStats.system-ram-percent; known: ConsoleStats.system-ram != "—"; }
         }
         cpu := Group { x: 2*(root.card-width + 8px); y: 0px; width: root.card-width; height: root.height; title: "CPU"; icon: Icons.cpu;
-            process := Meter { label: @tr("Server"); value: ConsoleStats.server-cpu; percent: ConsoleStats.server-cpu-percent; }
-            host := Meter { label: @tr("System"); value: ConsoleStats.system-cpu; percent: ConsoleStats.system-cpu-percent; }
+            process := Meter { label: @tr("Server"); value: ConsoleStats.server-cpu; percent: ConsoleStats.server-cpu-percent; known: ConsoleStats.server-cpu != "—"; }
+            host := Meter { label: @tr("System"); value: ConsoleStats.system-cpu; percent: ConsoleStats.system-cpu-percent; known: ConsoleStats.system-cpu != "—"; }
         }
 }

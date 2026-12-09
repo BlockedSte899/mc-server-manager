@@ -3,7 +3,8 @@ import { Theme } from "theme.slint";
 import { LaunchModel } from "launch-model.slint";
 import { CoreChangeModel } from "core-change.slint";
 import { ServerView } from "widgets.slint";
-import { ThemedLineEdit as LineEdit, ThemedComboBox as ComboBox } from "themed-widgets.slint";
+import { ThemedLineEdit as LineEdit, ThemedComboBox as ComboBox, ThemedRamEdit } from "themed-widgets.slint";
+import { DropdownSurface } from "dropdown-surface.slint";
 import { ConfigSwitch } from "config-controls.slint";
 import { Divider, Notice, ModalFrame, Desktop, SectionTitle, Hint } from "desktop.slint";
 import { CodeFont } from "code-font.slint";
@@ -24,6 +25,8 @@ component LaunchField inherits Rectangle {
     in property <string> label;
     in property <bool> caption: true;
     in property <bool> enabled: true;
+    in property <bool> memory;
+    in property <int> popup-dismissal;
     in-out property <string> value;
     callback edited();
     min-height: root.caption ? 54px : Desktop.control; max-height: self.min-height; vertical-stretch: 0;
@@ -32,7 +35,7 @@ component LaunchField inherits Rectangle {
     VerticalLayout {
         spacing: 3px;
         if root.caption : Text { text: root.label; color: Theme.fg-dim; font-size: 12px; vertical-stretch: 0; }
-        input := LineEdit { enabled: root.enabled; text <=> root.value; placeholder-text: root.caption ? "" : root.label; accessible-label: root.label; edited => { root.edited(); } }
+        input := ThemedRamEdit { show-presets: root.memory; enabled: root.enabled; text <=> root.value; placeholder-text: root.caption ? "" : root.label; popup-dismissal: root.popup-dismissal; accessible-label: root.label; edited => { root.edited(); } }
     }
 }
 // Preserve controller ownership after native edits detach TextInput's binding.
@@ -67,34 +70,46 @@ component VersionCombo inherits Rectangle {
         if root.enabled && index >= 0 && index < root.model.length {
             root.selection = index;
             root.selected(root.model[index]);
+            if popup.is-open {
+                if index * 32px + options.content-y < 0px { options.content-y = -index * 32px; }
+                else if (index + 1) * 32px + options.content-y > options.visible-height { options.content-y = options.visible-height - (index + 1) * 32px; }
+            }
         }
     }
     Text { x: 10px; y: 0px; width: parent.width - 36px; height: parent.height; text: root.model-value; color: Theme.fg; font-size: 14px; overflow: elide; vertical-alignment: center; accessible-role: none; }
     dropdown-chevron := UiIcon { x: parent.width - 24px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: Icons.chevron-down; ink: Theme.fg-dim; }
     area := TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.expand(); } }
-    focus := FocusScope {
-        width: 100%; height: 100%; focus-on-click: false; enabled: root.enabled;
-        key-pressed(event) => {
+    function key(event: KeyEvent) -> EventResult {
+            if !root.enabled { return reject; }
             if event.text == Key.Home { root.choose(0); return accept; }
             if event.text == Key.End { root.choose(root.model.length - 1); return accept; }
             if event.text == Key.DownArrow { root.choose(min(root.selection + 1, root.model.length - 1)); return accept; }
             if event.text == Key.UpArrow { root.choose(max(root.selection - 1, 0)); return accept; }
-            if event.text == " " || event.text == Key.Return { root.expand(); return accept; }
-            if event.text == Key.Escape { popup.close(); return accept; }
+            if event.text == " " || event.text == Key.Return { if popup.is-open { popup.close(); focus.focus(); } else { root.expand(); } return accept; }
+            if event.text == Key.Escape { popup.close(); focus.focus(); return accept; }
+            if (event.text == Key.Tab || event.text == Key.Backtab) && popup.is-open && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                popup.close(); focus.focus(); return reject;
+            }
             reject
-        }
+    }
+    focus := FocusScope {
+        width: 100%; height: 100%; focus-on-click: false; enabled: root.enabled;
+        key-pressed(event) => { root.key(event) }
     }
     popup := PopupWindow {
-        y: root.height; width: root.width; height: min(root.model.length * 32px, 280px);
-        popup-surface := Rectangle { width: 100%; height: 100%; background: Theme.surface1; }
-        ScrollView { width: 100%; height: 100%; content-width: self.visible-width;
+        y: root.height + 4px; width: root.width; height: min(root.model.length * 32px, 256px) + 12px;
+        close-policy: close-on-click-outside; forward-focus: popup-keys;
+        popup-surface := DropdownSurface { x: 0px; y: 0px; width: 100%; height: 100%; open: popup.is-open; }
+        popup-keys := FocusScope { key-pressed(event) => { root.key(event) } }
+        options := ScrollView { x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px; content-width: self.visible-width; opacity: popup-surface.opacity;
             VerticalLayout { spacing: 0px; alignment: start;
                 for value[index] in root.model : Rectangle {
-                    height: 32px; vertical-stretch: 0;
+                    height: 32px; vertical-stretch: 0; border-radius: 4px;
+                    border-width: 1px; border-color: value == root.model-value ? (popup-keys.has-focus ? popup-surface.focus-ink : popup-surface.outline) : transparent;
                     background: value == root.model-value || option-area.has-hover ? Theme.surface3 : Theme.surface1;
                     accessible-role: button; accessible-label: value; accessible-enabled: root.enabled;
                     accessible-checkable: true; accessible-checked: value == root.model-value;
-                    accessible-action-default => { root.choose(index); popup.close(); }
+                    accessible-action-default => { root.choose(index); popup.close(); focus.focus(); }
                     Text { x: 10px; y: 0px; width: parent.width - 20px; height: parent.height; text: value; color: Theme.fg; font-size: 14px; overflow: elide; vertical-alignment: center; accessible-role: none; }
                     option-area := TouchArea { enabled: root.enabled; clicked => { root.choose(index); popup.close(); focus.focus(); } }
                 }
@@ -125,7 +140,7 @@ export component LaunchTab inherits Rectangle {
     VerticalLayout {
         spacing: 9px;
         HorizontalLayout {
-            spacing: 8px; vertical-stretch: 0;
+            spacing: 8px; vertical-stretch: 0; padding-right: 18px;
             SectionTitle { text: @tr("Launch settings"); vertical-alignment: center; }
             Rectangle { horizontal-stretch: 1; }
             if LaunchModel.dirty || LaunchModel.saving : Hint { text: LaunchModel.saving ? @tr("Saving…") : @tr("Unsaved changes"); vertical-alignment: center; }
@@ -148,8 +163,8 @@ export component LaunchTab inherits Rectangle {
                         title: @tr("Memory allocation");
                         HorizontalLayout {
                             spacing: 10px;
-                            min-ram := LaunchField { enabled: root.draft-enabled; label: @tr("Min RAM (MB)"); max-width: 180px; value <=> LaunchModel.min-ram; edited => { LaunchModel.edited(); } }
-                            max-ram := LaunchField { enabled: root.draft-enabled; label: @tr("Max RAM (MB)"); max-width: 180px; value <=> LaunchModel.max-ram; edited => { LaunchModel.edited(); } }
+                            min-ram := LaunchField { memory: true; popup-dismissal: root.command-popup-dismissal; enabled: root.draft-enabled; label: @tr("Min RAM (MB)"); max-width: 180px; value <=> LaunchModel.min-ram; edited => { LaunchModel.edited(); } }
+                            max-ram := LaunchField { memory: true; popup-dismissal: root.command-popup-dismissal; enabled: root.draft-enabled; label: @tr("Max RAM (MB)"); max-width: 180px; value <=> LaunchModel.max-ram; edited => { LaunchModel.edited(); } }
                             Rectangle { horizontal-stretch: 1; }
                         }
                     }

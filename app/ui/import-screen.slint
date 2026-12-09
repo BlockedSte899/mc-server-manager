@@ -3,7 +3,7 @@ import { Theme } from "theme.slint";
 import { ServerBackupsModel } from "backups-model.slint";
 import { DesktopModel } from "desktop-model.slint";
 import { ActionButton } from "widgets.slint";
-import { ThemedLineEdit, ThemedComboBox } from "themed-widgets.slint";
+import { ThemedLineEdit, ThemedComboBox, ThemedRamEdit } from "themed-widgets.slint";
 import { ConfigSwitch } from "config-controls.slint";
 import { SectionTitle, Hint, Divider, Notice } from "desktop.slint";
 import { ImportModel } from "provision-models.slint";
@@ -43,11 +43,11 @@ export component ImportScreen inherits Rectangle {
                         }
                         VerticalLayout { spacing: 6px;
                             Text { text: @tr("Minimum RAM (MB)"); color: Theme.fg; font-size: 13px; vertical-stretch: 0; }
-                            min-ram := ThemedLineEdit { text <=> ImportModel.min-ram; enabled: root.editable; accessible-label: @tr("Minimum RAM (MB)"); }
+                            min-ram := ThemedRamEdit { text <=> ImportModel.min-ram; enabled: root.editable; accessible-label: @tr("Minimum RAM (MB)"); }
                         }
                         VerticalLayout { spacing: 6px;
                             Text { text: @tr("Maximum RAM (MB)"); color: Theme.fg; font-size: 13px; vertical-stretch: 0; }
-                            max-ram := ThemedLineEdit { text <=> ImportModel.max-ram; enabled: root.editable; accessible-label: @tr("Maximum RAM (MB)"); }
+                            max-ram := ThemedRamEdit { text <=> ImportModel.max-ram; enabled: root.editable; accessible-label: @tr("Maximum RAM (MB)"); }
                         }
                     }
                     Hint { text: @tr("Inspect is offline. Install resolves the trusted server core and may download required files. Pack scripts are never executed."); }

@@ -674,6 +674,7 @@ fn stats_overlay_real_multiline_copy_freeze_resume_and_guards() {
     i_slint_backend_testing::init_integration_test_with_mock_time();
     slint::spawn_local(async {
         let app = AppWindow::new().unwrap();
+        app.global::<Motion>().set_reduced(true);
         gallery::wire_view_only(&app);
         gallery::show(&app, "console-reference", "en", false).unwrap();
         let _demo = gallery::wire_console_demo(&app, false);
@@ -761,6 +762,68 @@ fn stats_overlay_real_multiline_copy_freeze_resume_and_guards() {
                 }
             }
         }
+        // Real samples/labels are immediate, while only cosmetic fill moves
+        // monotonically between endpoints and settles before the next 1s sample.
+        let stats = app.global::<ConsoleStats>();
+        let server = app.global::<ServerView>();
+        server.set_status("running".into());
+        stats.set_server_cpu("20.0%".into());
+        stats.set_server_cpu_percent(20.);
+        let samples = || {
+            ElementHandle::find_by_element_id(&app, "Meter::sample-probe")
+                .map(|probe| {
+                    let s = probe.accessible_label().unwrap();
+                    s.split(';')
+                        .take(2)
+                        .map(|n| n.replace(',', ".").parse::<f32>().unwrap())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        // Bring every target to20 so the changed CPU meter is unambiguous.
+        stats.set_server_ram_percent(20.);
+        stats.set_system_ram_percent(20.);
+        stats.set_system_cpu_percent(20.);
+        let _ = samples();
+        app.global::<Motion>().set_reduced(false);
+        stats.set_server_cpu("80.0%".into());
+        stats.set_server_cpu_percent(80.);
+        let start = samples().into_iter().find(|s| s[0] == 80.).unwrap();
+        assert!((start[1] - 20.).abs() < 0.1);
+        assert_eq!(stats.get_server_cpu(), "80.0%");
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(90));
+        turn().await;
+        let middle = samples().into_iter().find(|s| s[0] == 80.).unwrap();
+        assert!(middle[1] > 20. && middle[1] < 80.);
+        assert_eq!(stats.get_server_cpu_percent(), 80.);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+        turn().await;
+        let end = samples().into_iter().find(|s| s[0] == 80.).unwrap();
+        assert!((end[1] - 80.).abs() < 0.1);
+        server.set_status("stopped".into());
+        let stopped = samples().into_iter().find(|s| s[0] == 80.).unwrap();
+        assert_eq!(
+            stopped[1], 0.,
+            "stopped bars clear even before a new metrics projection"
+        );
+        server.set_status("running".into());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+        turn().await;
+        let selected = server.get_server_id();
+        server.set_server_id("different-metrics-fixture".into());
+        let changed = samples().into_iter().find(|s| s[0] == 80.).unwrap();
+        assert_eq!(
+            changed[1], 0.,
+            "an old target must not tween across server identity"
+        );
+        server.set_server_id(selected);
+        stats.set_server_cpu("—".into());
+        stats.set_server_cpu_percent(0.);
+        assert!(
+            ElementHandle::find_by_element_id(&app, "Meter::sample-probe")
+                .any(|p| p.accessible_label().unwrap() == "0;0;unknown")
+        );
+        app.global::<Motion>().set_reduced(true);
         gallery::show(&app, "console-reference", "en", false).unwrap();
         presented(&app, 6).await;
         let original = m.get_display_text();

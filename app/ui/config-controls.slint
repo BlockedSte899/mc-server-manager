@@ -2,6 +2,7 @@
 import { Theme } from "theme.slint";
 import { IconColors, IconHint } from "icons.slint";
 import { ButtonInput } from "button-input.slint";
+import { Motion } from "motion.slint";
 
 export component ConfigSwitch inherits Rectangle {
     private property <int> focus-serial;
@@ -20,13 +21,22 @@ export component ConfigSwitch inherits Rectangle {
     opacity: root.enabled ? 1 : 0.45;
     forward-focus: focus;
     function toggle() { if root.enabled { root.toggled(!root.checked); } }
-    track := Rectangle { x: root.compact ? 3px : 0px; y: 7px; width: 38px; height: 20px; border-radius: 10px;
-        background: root.checked ? Theme.accent : Theme.surface3;
-        border-width: 1px; border-color: root.checked ? Theme.accent : Theme.fg-dim;
-        knob := Rectangle { x: root.checked ? 20px : 2px; y: 2px; width: 16px; height: 16px; border-radius: 8px; background: root.checked ? IconColors.ink(Theme.accent) : Theme.fg; }
+    // A light circular thumb on a substantial filled track, even in light themes.
+    private property <color> on-fill: IconColors.luminance(Theme.accent) <= 0.28 ? Theme.accent : Theme.accent.mix(#000000,0.5);
+    private property <color> off-fill: IconColors.luminance(Theme.surface3) <= 0.28 ? Theme.surface3 : Theme.surface3.mix(#000000,0.5);
+    private property <color> focus-ink: IconColors.accent-ink(Theme.surface1,Theme.accent);
+    track := Rectangle { x: root.compact ? 2px : 0px; y: 5px; width: 40px; height: 24px; border-radius: 12px;
+        private property <color> fill: root.checked ? root.on-fill : root.off-fill;
+        background: self.fill;
+        border-width: 1px; border-color: root.checked ? root.focus-ink : IconColors.accent-ink(Theme.surface1,Theme.control-border);
+        animate fill { duration: Motion.gentle; easing: ease-in-out; }
+        knob := Rectangle {
+            x: root.checked ? 19px : 3px; y: 3px; width: 18px; height: 18px; border-radius: 9px; background: #f8fafc;
+            animate x { duration: Motion.gentle; easing: ease-in-out; }
+        }
     }
     if !root.compact : Text { x: 48px; width: max(0px,parent.width - 48px); height: 34px; text: root.text; color: Theme.fg; font-size: 13px; wrap: word-wrap; vertical-alignment: center; accessible-role: none; }
-    if root.enabled && focus.has-focus && root.focus-serial == ButtonInput.pointer-serial : focus-ring := Rectangle { x: track.x - 3px; y: 4px; width: 44px; height: 26px; border-radius: 13px; border-width: 2px; border-color: Theme.accent; }
+    if root.enabled && focus.has-focus && root.focus-serial == ButtonInput.pointer-serial : focus-ring := Rectangle { x: track.x - 2px; y: 3px; width: 44px; height: 28px; border-radius: 14px; border-width: 2px; border-color: root.focus-ink; }
     TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => {
         ButtonInput.pointer-activated();
         // Never steal another control's focus. Retire our own keyboard focus

@@ -3,7 +3,7 @@ name: BrassMC checks and packages
 on:
   pull_request:
   push:
-    branches: [main, master, slint]
+    branches: [main, master, slint, ui-motion-ci]
     tags: ['v*']
   workflow_dispatch:
 

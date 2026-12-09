@@ -119,8 +119,8 @@ fn assert_popup_bounds(app: &AppWindow) -> PopupGeometry {
         "{popup:?}"
     );
     assert!(popup.origin.y + popup.size.height <= window.height - 3.9);
-    assert!((34.0..=258.0).contains(&popup.size.height), "{popup:?}");
-    assert!(((popup.size.height - 2.) / 32.).fract().abs() < 0.01);
+    assert!((44.0..=268.0).contains(&popup.size.height), "{popup:?}");
+    assert!(((popup.size.height - 12.) / 32.).fract().abs() < 0.01);
     let anchor = element(app, "WizardScreen::core");
     let ap = anchor.absolute_position();
     if popup.above {
@@ -130,6 +130,8 @@ fn assert_popup_bounds(app: &AppWindow) -> PopupGeometry {
     }
     let view = viewport(app);
     assert!(fully_inside(&view, &frame));
+    assert!(view.absolute_position().x >= frame.absolute_position().x + 5.9);
+    assert!(view.absolute_position().y >= frame.absolute_position().y + 5.9);
     assert!((view.size().height - popup.visible_height).abs() < 0.1);
     assert!((popup.content_height - 320.).abs() < 0.1, "{popup:?}");
     popup

@@ -5,13 +5,31 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+/// Catalog transport and output ceilings. Source decoder limits remain stricter
+/// than arbitrary full-size decoding (see files::decode_image).
+pub const MAX_REMOTE_BYTES: u64 = 4 * 1024 * 1024;
+pub const SCREENSHOT_EDGE: u32 = 1600;
+pub const GALLERY_LIMIT: usize = 6;
 #[derive(Clone, Debug)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
     pub rgba: Arc<Vec<u8>>,
 }
+/// Bounded catalog raster, NOT an original-resolution viewer/decoder budget.
+/// `edge` must be1..=1600; small images are never enlarged, larger ones retain
+/// aspect ratio. Source pixels are admitted/decoded BEFORE downscaling: an
+/// edge128 icon can require the same source allocation as an edge1600 gallery.
+/// Call off UI and share the controller's heavy-memory admission, not merely
+/// separate output-size semaphores. A thumbnail/fallback cannot recover details
+/// already missing in the fetched source.
 pub fn thumbnail(bytes: &[u8], name: &str, edge: u32) -> Result<Image, String> {
+    if bytes.len() as u64 > MAX_REMOTE_BYTES {
+        return Err("Catalog image exceeds size limit".into());
+    }
+    if edge == 0 || edge > SCREENSHOT_EDGE {
+        return Err("Catalog image output exceeds size limit".into());
+    }
     let svg =
         std::str::from_utf8(&bytes[..bytes.len().min(4096)]).is_ok_and(|s| s.contains("<svg"));
     let parsed = reqwest::Url::parse(name).ok();
@@ -161,7 +179,7 @@ pub(crate) async fn image_bytes(value: &str) -> Result<Vec<u8>, String> {
     if response.status() != reqwest::StatusCode::OK {
         return Err(format!("Image HTTP {}", response.status()));
     }
-    bytes(response, 4 * 1024 * 1024).await
+    bytes(response, MAX_REMOTE_BYTES).await
 }
 pub(crate) async fn bytes(mut r: reqwest::Response, cap: u64) -> Result<Vec<u8>, String> {
     if r.content_length().is_some_and(|n| n > cap) {
@@ -262,7 +280,7 @@ pub async fn remote(url: String, edge: u32, cache: Arc<Cache>) -> Option<Image> 
         return hit;
     }
     let result = async {
-        let bytes = bytes(response(&url).await?, 4 * 1024 * 1024).await?;
+        let bytes = bytes(response(&url).await?, MAX_REMOTE_BYTES).await?;
         tokio::task::spawn_blocking(move || thumbnail(&bytes, &url, edge))
             .await
             .map_err(|e| e.to_string())?
@@ -275,6 +293,84 @@ pub async fn remote(url: String, edge: u32, cache: Arc<Cache>) -> Option<Image> 
 
 #[cfg(test)]
 mod image_destination_tests {
+    fn raster(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            // Alternating ONE-pixel details: a 512px preview cannot retain these.
+            let pixels = (0..width * height)
+                .flat_map(|i| {
+                    if i % 2 == 0 {
+                        [255, 0, 0, 255]
+                    } else {
+                        [0, 0, 255, 255]
+                    }
+                })
+                .collect::<Vec<_>>();
+            writer.write_image_data(&pixels).unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn screenshot_retains_native_details_above_old_512px_preview() {
+        let bytes = raster(1280, 720);
+        let full = super::thumbnail(&bytes, "fixture.png", super::SCREENSHOT_EDGE).unwrap();
+        assert_eq!((full.width, full.height), (1280, 720));
+        assert_eq!(&full.rgba[..8], &[255, 0, 0, 255, 0, 0, 255, 255]);
+        let small = super::thumbnail(&bytes, "fixture.png", 512).unwrap();
+        assert_eq!(small.width, 512);
+        assert!(small.height < full.height);
+    }
+
+    #[test]
+    fn output_and_encoded_limits_do_not_relax_source_bomb_checks() {
+        let bytes = raster(2000, 1);
+        let decoded = super::thumbnail(&bytes, "fixture.png", super::SCREENSHOT_EDGE).unwrap();
+        assert_eq!(decoded.width, super::SCREENSHOT_EDGE);
+        assert!(decoded.rgba.len() <= (super::SCREENSHOT_EDGE as usize).pow(2) * 4);
+        assert!(super::thumbnail(&bytes, "fixture.png", 0).is_err());
+        assert!(super::thumbnail(&bytes, "fixture.png", super::SCREENSHOT_EDGE + 1).is_err());
+        assert!(super::thumbnail(
+            &vec![0; super::MAX_REMOTE_BYTES as usize + 1],
+            "fixture.png",
+            128
+        )
+        .is_err());
+        for svg in [
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8193" height="1"/>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="8192"/>"#,
+        ] {
+            assert!(
+                super::thumbnail(svg.as_bytes(), "fixture.svg", super::SCREENSHOT_EDGE).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn decoded_cache_keeps_byte_budget_and_separates_quality_keys() {
+        use std::sync::Arc;
+        let cache = super::Cache::default();
+        let pixels = Arc::new(vec![0; 1024 * 1024]);
+        for i in 0..65 {
+            cache.insert(
+                format!("remote:1600:{i}"),
+                Some(super::Image {
+                    width: 512,
+                    height: 512,
+                    rgba: pixels.clone(),
+                }),
+            );
+        }
+        assert_eq!(cache.len(), 64);
+        assert!(cache.get("remote:1600:0").is_none());
+        assert!(cache.get("remote:1600:64").unwrap().is_some());
+        assert!(cache.get("remote:512:64").is_none());
+    }
+
     #[test]
     fn image_cdn_allowlist_and_public_address_policy_precede_io() {
         for host in [

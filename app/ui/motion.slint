@@ -1,0 +1,8 @@
+// Presentation only: never animate input, focus, labels or controller values.
+// Hosts/tests may opt out without changing any persisted user settings.
+export global Motion {
+    in-out property <bool> reduced: false;
+    out property <duration> quick: self.reduced ? 0ms : 110ms;
+    out property <duration> gentle: self.reduced ? 0ms : 160ms;
+    out property <duration> meter: self.reduced ? 0ms : 180ms;
+}

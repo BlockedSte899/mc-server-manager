@@ -1,0 +1,15 @@
+import { Theme } from "theme.slint";
+import { Motion } from "motion.slint";
+import { IconColors } from "icons.slint";
+
+// A complete frame outside the inset scrollport. No translated/scaled hitboxes.
+export component DropdownSurface inherits Rectangle {
+    in property <bool> open;
+    out property <color> outline: (max(IconColors.luminance(Theme.control-border),IconColors.luminance(Theme.surface1))+0.05)/(min(IconColors.luminance(Theme.control-border),IconColors.luminance(Theme.surface1))+0.05) >= 3 ? Theme.control-border : IconColors.accent-ink(Theme.surface1,Theme.fg-dim);
+    out property <color> focus-ink: IconColors.accent-ink(Theme.surface1,Theme.accent);
+    background: Theme.surface1;
+    border-width: 1px; border-color: root.outline; border-radius: 8px;
+    opacity: root.open ? 1 : 0;
+    animate opacity { duration: Motion.quick; easing: ease-in-out; }
+    @children
+}

@@ -1,5 +1,5 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { ThemedLineEdit as LineEdit, ThemedComboBox as ComboBox } from "themed-widgets.slint";
+import { ThemedLineEdit as LineEdit, ThemedComboBox as ComboBox, ThemedRamEdit } from "themed-widgets.slint";
 import { ConfigSwitch } from "config-controls.slint";
 import { Theme } from "theme.slint";
 import { Typography } from "typography.slint";
@@ -25,6 +25,7 @@ component Field inherits Rectangle {
     in property <string> label;
     in-out property <string> value;
     in property <bool> secret;
+    in property <bool> memory;
     in property <bool> caption: true;
     private property <bool> enabled: !SettingsModel.loading && !SettingsModel.exit-open;
     callback edited();
@@ -37,10 +38,12 @@ component Field inherits Rectangle {
     VerticalLayout {
         spacing: 3px;
         if root.caption : Text { text: root.label; color: Theme.fg-dim; font-size: 12px; vertical-stretch: 0; }
-        input := LineEdit {
+        input := ThemedRamEdit {
+            show-presets: root.memory;
             enabled: root.enabled;
             text <=> root.value;
             input-type: root.secret ? password : text;
+            popup-dismissal: SettingsModel.exit-request;
             accessible-label: root.label;
             edited => { root.edited(); }
         }
@@ -231,8 +234,8 @@ export component SettingsScreen inherits FocusScope {
                     title: @tr("Defaults");
                     HorizontalLayout {
                         spacing: 12px;
-                        min-ram := Field { label: @tr("Default min RAM (MB)"); value <=> SettingsModel.min-ram; edited => { SettingsModel.edited(); } }
-                        max-ram := Field { label: @tr("Default max RAM (MB)"); value <=> SettingsModel.max-ram; edited => { SettingsModel.edited(); } }
+                        min-ram := Field { memory: true; label: @tr("Default min RAM (MB)"); value <=> SettingsModel.min-ram; edited => { SettingsModel.edited(); } }
+                        max-ram := Field { memory: true; label: @tr("Default max RAM (MB)"); value <=> SettingsModel.max-ram; edited => { SettingsModel.edited(); } }
                     }
                     console-max-lines := Field { label: @tr("Console buffer lines"); max-width: 320px; value <=> SettingsModel.console-max-lines; edited => { SettingsModel.edited(); } }
                 }

@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { Motion } from "motion.slint";
 import { ScrollView } from "std-widgets.slint";
 import { ConsoleModel,TestProbe } from "widgets.slint";
 import { SelectableConsole } from "selectable-console.slint";
@@ -58,7 +59,7 @@ export component Console inherits Rectangle {
     if root.enabled && ConsoleModel.hints-visible && command.has-focus : suggestions := Rectangle {
         x: command-row.x; width: min(560px,command-row.width - send.width - 8px); height: min(188px,ConsoleModel.suggestions.length*30px+8px,max(0px,command-row.y - 6px));
         y: command-row.y - self.height - 6px; background: Theme.surface1; border-radius: 10px; border-width: 1px; border-color: Theme.edge; clip: true;
-        private property <float> fade: 0; opacity: self.fade; init => { self.fade=1; } animate fade { duration: 140ms; }
+        private property <float> fade: 0; opacity: self.fade; init => { self.fade=1; } animate fade { duration: Motion.quick; }
         TouchArea { }
         hints := ScrollView { x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px; content-width: self.visible-width;
             private property <int> selected: ConsoleModel.suggestion-index;

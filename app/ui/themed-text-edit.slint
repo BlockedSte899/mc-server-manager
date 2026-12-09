@@ -1,0 +1,51 @@
+// Native multiline editing, without the standard widget's dark focused fill.
+// The single native input retains editing/selection/IME/undo and clipboard.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { IconColors } from "icons.slint";
+import { CodeFont } from "code-font.slint";
+import { TestProbe } from "widgets.slint";
+
+export component ThemedTextEdit inherits Rectangle {
+    in-out property <string> text;
+    in property <bool> enabled: true;
+    callback edited(string);
+    out property <length> content-y: scroll.content-y;
+    out property <length> content-height: scroll.content-height;
+    out property <length> visible-height: scroll.visible-height;
+    background: Theme.surface2; border-radius: 6px; border-width: 1px;
+    border-color: input.has-focus ? IconColors.accent-ink(Theme.surface2,Theme.accent) : Theme.control-border;
+    forward-focus: input;
+    accessible-role: text-input; accessible-value: root.text; accessible-enabled: root.enabled;
+    accessible-action-set-value(value) => { if root.enabled { root.text = value; root.edited(value); } }
+    accessible-action-set-selection-offsets(anchor,focus) => { if root.enabled { input.set-selection-offsets(anchor,focus); } }
+    ContextMenuArea { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; enabled: root.enabled;
+        Menu {
+            MenuItem { title: @tr("Cut"); enabled: root.enabled; activated => { if root.enabled { input.cut(); } } }
+            MenuItem { title: @tr("Copy"); enabled: root.enabled; activated => { if root.enabled { input.copy(); } } }
+            MenuItem { title: @tr("Paste"); enabled: root.enabled; activated => { if root.enabled { input.paste(); } } }
+            MenuItem { title: @tr("Select all"); enabled: root.enabled; activated => { if root.enabled { input.select-all(); } } }
+        }
+        scroll := ScrollView { x: 0px; y: 0px; width: 100%; height: 100%;
+            content-width: max(self.visible-width,input.preferred-width + 20px);
+            content-height: max(self.visible-height,input.preferred-height + 16px);
+            input := TextInput {
+                x: 10px; y: 8px; width: scroll.content-width - 20px; height: max(scroll.visible-height - 16px,self.preferred-height);
+                text <=> root.text; enabled: root.enabled; single-line: false; wrap: no-wrap;
+                font-family: CodeFont.family; font-size: CodeFont.size;
+                color: Theme.fg; selection-background-color: Theme.accent; selection-foreground-color: IconColors.ink(Theme.accent);
+                page-height: scroll.visible-height; accessible-role: none;
+                edited => { root.edited(self.text); }
+                cursor-position-changed(point) => {
+                    let x = point.x + 10px; let y = point.y + 8px;
+                    if x + scroll.content-x < 0px { scroll.content-x = -x; }
+                    else if x + scroll.content-x > scroll.visible-width - 4px { scroll.content-x = scroll.visible-width - x - 4px; }
+                    if y + scroll.content-y < 0px { scroll.content-y = -y; }
+                    else if y + scroll.content-y + CodeFont.row-height > scroll.visible-height { scroll.content-y = scroll.visible-height - y - CodeFont.row-height; }
+                }
+            }
+        }
+    }
+    // Paint/focus only, never expose raw document content through a probe.
+    paint-probe := TestProbe { value: "\{Theme.surface2.red},\{Theme.surface2.green},\{Theme.surface2.blue};" + (input.has-focus ? "focused" : "unfocused"); }
+}

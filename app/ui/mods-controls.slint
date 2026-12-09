@@ -3,6 +3,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { UiIcon, Icons, IconHint } from "icons.slint";
 import { ThemedLineEdit } from "themed-widgets.slint";
+import { DropdownSurface } from "dropdown-surface.slint";
 export component ModsDraft inherits ThemedLineEdit {
     in property <string> model-text;
     text: root.model-text;
@@ -37,7 +38,13 @@ export component ModsSelect inherits Rectangle {
         return root.provider ? (value == "curseforge" ? "CurseForge" : "Modrinth") : value == "" ? @tr("All versions") : value;
     }
     function choose(index: int) {
-        if root.enabled && index >= 0 && index < root.model.length { root.selected(root.model[index]); root.selection = index; }
+        if root.enabled && index >= 0 && index < root.model.length {
+            root.selected(root.model[index]); root.selection = index;
+            if popup.is-open {
+                if index * 32px + options.content-y < 0px { options.content-y = -index * 32px; }
+                else if (index + 1) * 32px + options.content-y > options.visible-height { options.content-y = options.visible-height - (index + 1) * 32px; }
+            }
+        }
     }
     function key(event: KeyEvent) -> EventResult {
         if !root.enabled { return reject; }
@@ -46,6 +53,9 @@ export component ModsSelect inherits Rectangle {
         if event.text == Key.Home { root.choose(0); return accept; }
         if event.text == Key.End { root.choose(root.model.length - 1); return accept; }
         if event.text == Key.Escape && popup.is-open { popup.close(); focus.focus(); return accept; }
+        if (event.text == Key.Tab || event.text == Key.Backtab) && popup.is-open && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+            popup.close(); focus.focus(); return reject;
+        }
         reject
     }
     if root.provider : selected-logo := ProviderLogo { x: 10px; y: 9px; provider: root.current-value; }
@@ -56,16 +66,18 @@ export component ModsSelect inherits Rectangle {
         key-pressed(event) => { if root.enabled && (event.text == " " || event.text == Key.Return) { popup.show(); return accept; } return root.key(event); }
     }
     popup := PopupWindow {
-        y: root.height; width: root.width; height: min(256px,max(32px,root.model.length * 32px));
+        y: root.height + 4px; width: root.width; height: min(256px,max(32px,root.model.length * 32px)) + 12px;
         close-policy: close-on-click-outside; forward-focus: popup-keys;
-        Rectangle { background: Theme.surface1; border-width: 1px; border-color: Theme.control-border; border-radius: 6px; }
+        popup-surface := DropdownSurface { x: 0px; y: 0px; width: 100%; height: 100%; open: popup.is-open; }
         popup-keys := FocusScope { key-pressed(event) => { if event.text == Key.Return || event.text == " " { popup.close(); focus.focus(); return accept; } return root.key(event); } }
-        ScrollView { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; content-width: self.width;
+        options := ScrollView { x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px; content-width: self.visible-width; opacity: popup-surface.opacity;
             VerticalLayout { spacing: 0px; alignment: start;
                 for option[index] in root.model : option-row := Rectangle {
-                    height: 32px; vertical-stretch: 0;
+                    height: 32px; vertical-stretch: 0; border-radius: 4px;
+                    border-width: 1px; border-color: option == root.current-value ? (popup-keys.has-focus ? popup-surface.focus-ink : popup-surface.outline) : transparent;
                     background: option-area.has-hover || option == root.current-value ? Theme.surface3 : transparent;
                     accessible-role: button; accessible-label: root.caption(option); accessible-enabled: root.enabled;
+                    accessible-checkable: true; accessible-checked: option == root.current-value;
                     accessible-action-default => { root.choose(index); popup.close(); focus.focus(); }
                     if root.provider : option-logo := ProviderLogo { x: 9px; y: 8px; provider: option; }
                     Text { x: root.provider ? 33px : 9px; y: 0px; width: parent.width - self.x - 10px; height: 32px; text: root.caption(option); color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center; accessible-role: none; }

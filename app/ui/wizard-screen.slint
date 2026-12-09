@@ -6,6 +6,8 @@ import { WizardModel } from "provision-models.slint";
 import { ServerBackupsModel } from "backups-model.slint";
 import { DesktopModel } from "desktop-model.slint";
 import { ButtonInput } from "button-input.slint";
+import { ThemedRamEdit } from "themed-widgets.slint";
+import { DropdownSurface } from "dropdown-surface.slint";
 
 // Local density/focus rules: other screens retain their existing controls.
 component WizardButton inherits Rectangle {
@@ -161,7 +163,7 @@ component WizardCombo inherits Rectangle {
     in property <length> popup-viewport-y;
     in property <length> popup-viewport-height;
     private property <length> option-height: 32px;
-    private property <length> popup-inset: 1px;
+    private property <length> popup-inset: 6px;
     private property <length> popup-edge-gap: 4px;
     private property <length> popup-top: root.popup-viewport-y + root.popup-edge-gap;
     private property <length> popup-bottom: max(root.popup-top, root.popup-viewport-y + root.popup-viewport-height - root.popup-edge-gap);
@@ -183,6 +185,7 @@ component WizardCombo inherits Rectangle {
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: combobox; accessible-value: root.current-value;
     accessible-enabled: root.enabled; accessible-expandable: root.model.length > 0;
+    accessible-expanded: popup.is-open;
     accessible-action-expand => { if root.enabled && root.model.length > 0 { popup.show(); } }
     forward-focus: focus;
     // A custom/externally changed value is not a row selection. Home/End give
@@ -193,6 +196,10 @@ component WizardCombo inherits Rectangle {
         if root.enabled && index >= 0 && index < root.model.length {
             root.selection = index;
             root.selected(root.model[index]);
+            if popup.is-open {
+                if index * root.option-height + option-scroll.content-y < 0px { option-scroll.content-y = -index * root.option-height; }
+                else if (index + 1) * root.option-height + option-scroll.content-y > option-scroll.visible-height { option-scroll.content-y = option-scroll.visible-height - (index + 1) * root.option-height; }
+            }
         }
     }
     if root.core-icons : core-glyph := UiIcon { x: 10px; y: (root.height - self.height) / 2; width: 16px; height: 16px; source: Icons.core(root.current-value); ink: Theme.fg; }
@@ -204,28 +211,34 @@ component WizardCombo inherits Rectangle {
     }
     UiIcon { x: parent.width - 26px; y: 9px; source: Icons.chevron-down; ink: Theme.fg-dim; }
     combo-area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); if root.model.length > 0 { popup.show(); } } }
-    focus := FocusScope {
-        x: 0px; y: 0px; width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
-        key-pressed(event) => {
+    function key(event: KeyEvent) -> EventResult {
             if !root.enabled { return reject; }
             if event.text == Key.DownArrow { root.choose(min(root.selection + 1, root.model.length - 1)); return accept; }
             if event.text == Key.UpArrow { root.choose(max(0, root.selection - 1)); return accept; }
             if event.text == Key.Home { root.choose(0); return accept; }
             if event.text == Key.End { root.choose(root.model.length - 1); return accept; }
-            if event.text == " " || event.text == Key.Return { if root.model.length > 0 { popup.show(); } return accept; }
-            if event.text == Key.Escape { popup.close(); return accept; }
+            if event.text == " " || event.text == Key.Return { if popup.is-open { popup.close(); focus.focus(); } else if root.model.length > 0 { popup.show(); } return accept; }
+            if event.text == Key.Escape { popup.close(); focus.focus(); return accept; }
+            if (event.text == Key.Tab || event.text == Key.Backtab) && popup.is-open && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                popup.close(); focus.focus(); return reject;
+            }
             reject
-        }
+    }
+    focus := FocusScope {
+        x: 0px; y: 0px; width: 100%; height: 100%; focus-on-click: false; focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => { root.key(event) }
     }
     popup := PopupWindow {
         y: root.core-icons ? root.popup-origin-y - root.absolute-position.y : root.height;
         width: root.width;
-        height: root.core-icons ? root.bounded-popup-height : min(root.model.length * 32px, 256px);
-        popup-frame := Rectangle {
+        height: root.core-icons ? root.bounded-popup-height : min(root.model.length * 32px, 256px) + 2 * root.popup-inset;
+        close-policy: close-on-click-outside; forward-focus: popup-keys;
+        popup-keys := FocusScope { key-pressed(event) => { root.key(event) } }
+        popup-frame := DropdownSurface {
         x: 0px; y: 0px; width: 100%; height: 100%; clip: root.core-icons;
-        background: Theme.surface1; border-width: 1px; border-color: Theme.edge;
+        open: popup.is-open;
         option-scroll := ScrollView {
-            x: root.core-icons ? root.popup-inset : 0px; y: self.x;
+            x: root.popup-inset; y: self.x;
             width: parent.width - 2 * self.x; height: parent.height - 2 * self.y;
             horizontal-scrollbar-policy: root.core-icons ? always-off : as-needed;
             content-width: self.visible-width;
@@ -239,7 +252,8 @@ component WizardCombo inherits Rectangle {
                 private property <color> option-fill: root.core-icons
                     ? (self.chosen ? Theme.surface1.mix(Theme.accent,0.84) : area.has-hover ? Theme.surface1.mix(Theme.fg,0.94) : Theme.surface1)
                     : area.has-hover || self.chosen ? Theme.surface3 : Theme.surface1;
-                height: root.option-height; vertical-stretch: 0;
+                height: root.option-height; vertical-stretch: 0; border-radius: 4px;
+                border-width: 1px; border-color: self.chosen ? (popup-keys.has-focus ? popup-frame.focus-ink : popup-frame.outline) : transparent;
                 background: self.option-fill;
                 accessible-role: button; accessible-label: value; accessible-enabled: root.enabled;
                 accessible-checkable: root.core-icons; accessible-checked: root.core-icons && self.chosen;
@@ -359,11 +373,11 @@ export component WizardScreen inherits Rectangle {
                             HorizontalLayout { spacing: 16px; vertical-stretch: 0;
                                 VerticalLayout { spacing: 6px;
                                     WizardLabel { text: @tr("Minimum RAM (MB)"); }
-                                    min-ram := WizardInput { text <=> WizardModel.min-ram; enabled: root.editable; accessible-label: @tr("Minimum RAM (MB)"); }
+                                    min-ram := ThemedRamEdit { text <=> WizardModel.min-ram; enabled: root.editable; accessible-label: @tr("Minimum RAM (MB)"); }
                                 }
                                 VerticalLayout { spacing: 6px;
                                     WizardLabel { text: @tr("Maximum RAM (MB)"); }
-                                    max-ram := WizardInput { text <=> WizardModel.max-ram; enabled: root.editable; accessible-label: @tr("Maximum RAM (MB)"); }
+                                    max-ram := ThemedRamEdit { text <=> WizardModel.max-ram; enabled: root.editable; accessible-label: @tr("Maximum RAM (MB)"); }
                                 }
                             }
                             WizardHint { text: @tr("Memory is in MB. Maximum must be at least the minimum."); }

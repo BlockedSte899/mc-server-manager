@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { Motion } from "motion.slint";
 import { ConfirmDialog, ServerItem, ServersModel, TestProbe, Nav } from "widgets.slint";
 import { SettingsModel } from "settings-model.slint";
 import { ServerBackupsModel } from "backups-model.slint";
@@ -38,7 +39,7 @@ component ServerCard inherits Rectangle {
     private property <color> avatar-fill: Theme.surface2.mix(Theme.accent,0.88);
     private property <color> avatar-ink: IconColors.accent-ink(root.avatar-fill,Theme.accent);
     private property <color> hover-edge: hover.has-hover ? Theme.accent.mix(Theme.edge,0.55) : Theme.edge;
-    animate hover-edge { duration: 180ms; easing: ease-in-out; }
+    animate hover-edge { duration: Motion.gentle; easing: ease-in-out; }
     private property <string> metadata: (root.server.is-proxy ? "velocity" : root.server.mc-version == "" ? root.server.core : "mc " + root.server.mc-version) + (root.server.loader-version == "" ? "" : " · " + root.server.loader-version);
     private property <string> status-label: root.running ? @tr("Running") : root.server.status == "starting" ? @tr("Starting…") : root.server.status == "stopping" ? @tr("Stopping…") : @tr("Stopped");
     background: Theme.surface1; border-radius: 12px; border-width: 1px;

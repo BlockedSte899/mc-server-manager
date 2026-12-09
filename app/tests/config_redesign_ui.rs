@@ -144,11 +144,25 @@ fn visible_quick_rows_contained(a: &AppWindow) {
 }
 async fn scenarios() {
     let a = AppWindow::new().unwrap();
+    a.global::<Motion>().set_reduced(true);
     gallery::wire_view_only(&a);
     a.show().unwrap();
     gallery::show(&a, "config-reference", "en", false).unwrap();
     gallery::wire_config_demo(&a);
     let c = a.global::<ConfigModel>();
+    let switch = toggle(&a);
+    let track = switch
+        .query_descendants()
+        .match_id("ConfigSwitch::track")
+        .find_first()
+        .unwrap();
+    let thumb = switch
+        .query_descendants()
+        .match_id("ConfigSwitch::knob")
+        .find_first()
+        .unwrap();
+    assert_eq!(track.size(), slint::LogicalSize::new(40., 24.));
+    assert_eq!(thumb.size(), slint::LogicalSize::new(18., 18.));
     let ex = a.global::<ExportModel>();
     for lang in ["en", "ru"] {
         for palette in ["dark", "light"] {
@@ -392,6 +406,21 @@ async fn scenarios() {
         .get_quick()
         .iter()
         .any(|r| r.key == "max-players" && r.value == "23"));
+    let paints = || {
+        e(&a, "ThemedTextEdit::paint-probe")
+            .accessible_label()
+            .unwrap()
+    };
+    let before = paints().split(';').next().unwrap().to_owned();
+    click(&a, "ConfigTab::raw");
+    turn().await;
+    let focused = paints();
+    assert_eq!(
+        focused.split(';').next().unwrap(),
+        before,
+        "focus must never change the editor fill"
+    );
+    assert!(focused.ends_with(";focused"));
     click(&a, "ConfigTab::save");
     assert!(!c.get_dirty());
     c.invoke_quick_edited("motd".into(), "discard me".into());

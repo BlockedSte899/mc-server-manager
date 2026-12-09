@@ -197,6 +197,16 @@ fn settings(app: &AppWindow) {
         .unwrap_or_default()
         .is_empty());
     assert!(find(app, "AppWindow::probe-settings-api-key").is_none());
+    if let Some(presets) = secret
+        .query_descendants()
+        .match_id("ThemedRamEdit::presets")
+        .find_first()
+    {
+        assert!(
+            presets.accessible_value().unwrap_or_default().is_empty(),
+            "a hidden RAM preset must never copy a password field's text"
+        );
+    }
     e(app, "SettingsScreen::pick-directory").invoke_accessible_default_action();
     let save = e(app, "SettingsScreen::save");
     save.invoke_accessible_default_action();
@@ -243,6 +253,58 @@ fn launch(app: &AppWindow) {
     inside(&min, &body);
     inside(&max, &body);
     side_by_side(&min, &max);
+    m.set_min_ram("1792".into());
+    m.set_max_ram("5632".into());
+    assert_eq!(min.accessible_value().as_deref(), Some("1792"));
+    let ram = min
+        .query_descendants()
+        .match_id("LaunchField::input")
+        .find_first()
+        .unwrap();
+    let presets = ram
+        .query_descendants()
+        .match_id("ThemedRamEdit::presets")
+        .find_first()
+        .unwrap();
+    inside(&presets, &min);
+    assert_eq!(presets.size().width, 34.);
+    click(app, &presets);
+    key(app, Key::Home);
+    key(app, Key::DownArrow);
+    key(app, Key::Return);
+    assert_eq!(m.get_min_ram(), "1024");
+    assert_eq!(
+        m.get_max_ram(),
+        "5632",
+        "choosing min must not normalize max"
+    );
+    let native = ram
+        .query_descendants()
+        .match_id("ThemedLineEdit::input")
+        .find_first()
+        .unwrap();
+    click(app, &native);
+    chord(app, Key::Control, "a");
+    key(app, "2304");
+    assert_eq!(
+        m.get_min_ram(),
+        "2304",
+        "arbitrary MB remains editable after a preset"
+    );
+    let section = body
+        .query_descendants()
+        .match_type_name("LaunchSection")
+        .find_first()
+        .unwrap();
+    let save = e(app, "LaunchTab::save");
+    assert!(
+        (save.absolute_position().x + save.size().width
+            - section.absolute_position().x
+            - section.size().width)
+            .abs()
+            < 1.,
+        "Save must align with the content card edge, not the scrollbar gutter"
+    );
     let preview = e(app, "LaunchTab::command");
     let view = e(app, "LaunchTab::view-command");
     side_by_side(&preview, &view);

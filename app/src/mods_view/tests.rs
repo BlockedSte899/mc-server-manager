@@ -148,15 +148,19 @@ fn modrinth_gallery_wire_variants_keep_safe_bounded_sources_and_real_raster() {
     assert_eq!(p.len(), 6);
     assert!(p[0].url.ends_with("direct.webp") && p[0].fallback.is_none());
     assert!(
-        p[1].url.ends_with("optimized.webp")
-            && p[1].fallback.as_deref().unwrap().ends_with("full.png")
+        p[1].url.ends_with("full.png")
+            && p[1]
+                .fallback
+                .as_deref()
+                .unwrap()
+                .ends_with("optimized.webp")
     );
     assert!(p[2].url.ends_with("raw-only.png"));
     assert!(p[3].url.ends_with("fallback.png"));
     assert!(p[4].fallback.is_none());
     assert!(p[5].url.ends_with("six.png"));
     let bytes = png();
-    let decoded = media::thumbnail(&bytes, &p[1].url, 512).unwrap();
+    let decoded = media::thumbnail(&bytes, &p[1].url, media::SCREENSHOT_EDGE).unwrap();
     assert_eq!((decoded.width, decoded.height), (2, 2));
     assert_eq!(decoded.rgba.as_slice(), [255; 16]);
 }
@@ -364,15 +368,18 @@ fn fixture_open(app: &AppWindow, id: &str) {
     app.global::<ModsModel>().invoke_open(id.into());
 }
 fn png() -> Vec<u8> {
+    png_dimensions(2, 2)
+}
+fn png_dimensions(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut bytes, 2, 2);
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder
             .write_header()
             .unwrap()
-            .write_image_data(&[255; 16])
+            .write_image_data(&vec![255; width as usize * height as usize * 4])
             .unwrap();
     }
     bytes
@@ -519,6 +526,7 @@ pub(crate) async fn checks() {
         }),
         media_waiting: Arc::new(|| {}),
         icon_attempt: Arc::new(|| {}),
+        before_image_decode: Arc::new(|_, _| {}),
     };
     let settings = Settings {
         servers_dir: root.to_string_lossy().into_owned(),
@@ -1003,7 +1011,7 @@ async fn gallery_workspace_checks(
     m.invoke_expand("modrinth:same-project".into());
     let (_, reply) = galer.recv().await.unwrap();
     let json = r#"{"id":"same-project","title":"Fixture","gallery":[
-      {"url":"https://fixture.invalid/preferred.webp","raw_url":"https://fixture.invalid/raw-alt.png"},
+      {"url":"https://fixture.invalid/raw-alt.png","raw_url":"https://fixture.invalid/preferred.webp"},
       "https://fixture.invalid/invalid-preview.png"]}"#;
     reply
         .send(Ok(mr_preview(
@@ -1016,7 +1024,7 @@ async fn gallery_workspace_checks(
             .unwrap()
             .unwrap();
         if url.ends_with("raw-alt.png") {
-            reply.send(Ok(png())).unwrap();
+            reply.send(Ok(png_dimensions(1280, 720))).unwrap();
         } else {
             reply.send(Ok(b"not an image".to_vec())).unwrap();
         }
@@ -1025,6 +1033,8 @@ async fn gallery_workspace_checks(
     let rows = m.get_gallery().iter().collect::<Vec<_>>();
     assert_eq!(rows.len(), 2);
     assert!(!rows[0].failed && rows[0].url.ends_with("raw-alt.png"));
+    assert_eq!(rows[0].image.size().width, 1280);
+    assert_eq!(rows[0].image.size().height, 720);
     assert_eq!(rows[0].image.to_rgba8().unwrap().as_slice()[0].a, 255);
     assert!(rows[1].failed && m.get_gallery_error().contains("Some"));
     m.invoke_view_image("modrinth:wrong-project".into(), 0);
@@ -2456,8 +2466,261 @@ async fn review_regressions() {
     remote_icon_singleflight_regression(&app, &c, &mut images_rx, &calls).await;
     retired_refresh_icons(&app, &c, &gates, &calls, &attempts).await;
     media_cancel_regression(&app, &c, &calls, &mut images_rx, &mut waiting_rx).await;
+    media_class_fairness_regression(&c).await;
     c.close(&app);
     app.hide().unwrap();
+}
+
+// Fresh controller resources/hook/channel, not a purported drain of the previous
+// cancellation test. Late workers keep THEIR captured dependencies and permits.
+// Only the exact target request can enter the gate; no take-next-worker hook.
+async fn media_class_fairness_regression(previous: &ModsController) {
+    use std::{
+        future::Future,
+        task::{Context, Poll},
+    };
+    const ACTIVE_URL: &str = "https://fixture.invalid/held-gallery-decoder.png";
+    const ICON_URL: &str = "https://fixture.invalid/fair-small-icon.png";
+    const UNRELATED_URL: &str = "https://fixture.invalid/late-previous-scenario.png";
+    // Do not borrow the previous scenario's cancellation token, directory epoch,
+    // visibility or shutdown state. These paths are labels, never loaded from disk.
+    let settings = Settings {
+        servers_dir: "/synthetic-only/media-fairness".into(),
+        ..Default::default()
+    };
+    let core = Arc::new(CoreState::new(settings.clone()));
+    let scope = Scope {
+        generation: 1,
+        epoch: core.directory_epoch.load(Ordering::Acquire),
+        identity: mods::Identity {
+            id: "fairness-fixture".into(),
+            root: settings.server_folder("fairness-fixture"),
+            core: "fabric".into(),
+            mc: "1.21.1".into(),
+        },
+        settings,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(Gate::new());
+    let decode_order = Arc::new(Mutex::new(Vec::new()));
+    let (images_tx, mut images) =
+        tokio::sync::mpsc::unbounded_channel::<(String, Reply<Vec<u8>>)>();
+    let deps = ModsDependencies {
+        catalog: Arc::new(OfflineCatalog),
+        image: Arc::new(move |url| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            images_tx.send((url, tx)).unwrap();
+            Box::pin(async {
+                rx.await
+                    .unwrap_or_else(|_| Err("isolated fixture cancelled".into()))
+            })
+        }),
+        before_image_decode: Arc::new({
+            let gate = gate.clone();
+            let order = decode_order.clone();
+            move |url, edge| {
+                order.lock().unwrap().push((url.to_owned(), edge));
+                if url == ACTIVE_URL {
+                    gate.wait();
+                }
+            }
+        }),
+        ..Default::default()
+    };
+    // Same production constructor/admission code, but no connect(), callbacks,
+    // timer, local-icon refresh or shared Session/cache/semaphore test state.
+    let c = ModsController::new(previous.weak.clone(), core, deps);
+    {
+        let mut session = c.session();
+        session.generation = scope.generation;
+        session.scope = Some(scope.clone());
+    }
+    assert!(!Arc::ptr_eq(&c.core, &previous.core));
+    assert!(!Arc::ptr_eq(&c.data, &previous.data));
+    assert!(!Arc::ptr_eq(
+        &c.core.directory_epoch,
+        &previous.core.directory_epoch,
+    ));
+    assert!(!Arc::ptr_eq(&c.core.ui_visible, &previous.core.ui_visible,));
+    assert!(!Arc::ptr_eq(&c.core.quitting, &previous.core.quitting));
+    assert!(!scope.cancel.load(Ordering::Acquire));
+    assert!(!cancel.load(Ordering::Acquire));
+    assert!(!Arc::ptr_eq(&scope.cancel, &cancel));
+    assert_eq!(scope.epoch, c.core.directory_epoch.load(Ordering::Acquire));
+    assert!(c.core.ui_visible.load(Ordering::Acquire));
+    assert!(!c.core.quitting.load(Ordering::Acquire));
+    let installed = c.scope().unwrap();
+    assert_eq!(installed.generation, scope.generation);
+    assert_eq!(c.session().generation, scope.generation);
+    assert_eq!(installed.epoch, scope.epoch);
+    assert_eq!(installed.identity, scope.identity);
+    assert_eq!(
+        scope.identity.root,
+        scope.settings.server_folder(&scope.identity.id),
+    );
+    assert!(Arc::ptr_eq(&installed.cancel, &scope.cancel));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), c.validate(&scope))
+            .await
+            .unwrap()
+            .is_ok()
+    );
+    assert!(!Arc::ptr_eq(&c.decode_slots, &previous.decode_slots));
+    assert!(!Arc::ptr_eq(&c.image_slots, &previous.image_slots));
+    assert!(!Arc::ptr_eq(&c.cache, &previous.cache));
+    assert!(!Arc::ptr_eq(
+        &c.deps.before_image_decode,
+        &previous.deps.before_image_decode,
+    ));
+    // Adversarial hook call BEFORE the target. It is recorded (not filtered or
+    // erased), but cannot steal/consume the gate as a take-next-worker hook did.
+    (c.deps.before_image_decode)(UNRELATED_URL, 128);
+    assert!(!gate.entered.load(Ordering::Acquire));
+    let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+
+    // Explicitly cancelled/expired siblings must be rejected without HTTP and
+    // must not poison the live scope, installed generation or batch token.
+    // image() checks cancellation/epoch; generation ownership is asserted on
+    // Session here, not misrepresented as an image-level delivery guard.
+    let cancelled_scope = Scope {
+        generation: scope.generation + 1,
+        cancel: Arc::new(AtomicBool::new(true)),
+        ..scope.clone()
+    };
+    let expired_scope = Scope {
+        epoch: scope.epoch + 1,
+        cancel: Arc::new(AtomicBool::new(false)),
+        ..scope.clone()
+    };
+    assert!(!Arc::ptr_eq(&cancelled_scope.cancel, &scope.cancel));
+    assert!(!Arc::ptr_eq(&expired_scope.cancel, &scope.cancel));
+    assert_ne!(cancelled_scope.generation, c.session().generation);
+    for invalid in [&cancelled_scope, &expired_scope] {
+        let mut rejected = Box::pin(c.image(UNRELATED_URL.into(), 128, invalid, &cancel));
+        assert!(matches!(rejected.as_mut().poll(&mut cx), Poll::Ready(None)));
+    }
+    assert!(images.try_recv().is_err());
+    assert!(!scope.cancel.load(Ordering::Acquire));
+    assert!(!cancel.load(Ordering::Acquire));
+    assert_eq!(c.session().generation, scope.generation);
+    assert_eq!(c.scope().unwrap().generation, scope.generation);
+
+    let mut active = Box::pin(c.image(ACTIVE_URL.into(), media::SCREENSHOT_EDGE, &scope, &cancel));
+    assert!(matches!(active.as_mut().poll(&mut cx), Poll::Pending));
+    let (requested, reply) = images.try_recv().unwrap();
+    assert_eq!(requested, ACTIVE_URL);
+    reply.send(Ok(png())).unwrap();
+    assert!(matches!(active.as_mut().poll(&mut cx), Poll::Pending));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        until("exact isolated gallery decoder held", || {
+            gate.entered.load(Ordering::Acquire)
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        c.media_slots.available_permits(),
+        3,
+        "decode must not retain transport admission"
+    );
+    drop(active); // Detached blocking work must STILL own heavy memory/class/body.
+    assert_eq!(c.decode_slots.available_permits(), 0);
+    assert_eq!(c.gallery_decode_lane.available_permits(), 0);
+    assert_eq!(c.image_slots.available_permits(), 5);
+
+    let mut galleries = Vec::new();
+    for i in 0..3 {
+        let mut job = Box::pin(c.image(
+            format!("https://fixture.invalid/fair-gallery-{i}.png"),
+            media::SCREENSHOT_EDGE,
+            &scope,
+            &cancel,
+        ));
+        assert!(matches!(job.as_mut().poll(&mut cx), Poll::Pending));
+        images.try_recv().unwrap().1.send(Ok(png())).unwrap();
+        assert!(matches!(job.as_mut().poll(&mut cx), Poll::Pending));
+        assert_eq!(c.media_slots.available_permits(), 3);
+        galleries.push(job);
+    }
+    let mut icon = Box::pin(c.image(ICON_URL.into(), 128, &scope, &cancel));
+    assert!(matches!(icon.as_mut().poll(&mut cx), Poll::Pending));
+    images.try_recv().unwrap().1.send(Ok(png())).unwrap();
+    assert!(matches!(icon.as_mut().poll(&mut cx), Poll::Pending));
+    assert_eq!(c.icon_decode_lane.available_permits(), 0);
+    assert_eq!(
+        c.media_slots.available_permits(),
+        3,
+        "all completed downloads release their slots"
+    );
+
+    // Five bodies resident; the sixth may fetch. The seventh must NOT fetch,
+    // even though there are two free network slots (separate byte-residency cap).
+    let mut sixth = Box::pin(c.image(
+        "https://fixture.invalid/sixth-body.png".into(),
+        128,
+        &scope,
+        &cancel,
+    ));
+    assert!(matches!(sixth.as_mut().poll(&mut cx), Poll::Pending));
+    let sixth_reply = images.try_recv().unwrap().1;
+    assert_eq!(c.image_slots.available_permits(), 0);
+    assert_eq!(c.media_slots.available_permits(), 2);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut seventh = Box::pin(c.image(
+        "https://fixture.invalid/cancelled-seventh.png".into(),
+        128,
+        &scope,
+        &cancelled,
+    ));
+    assert!(matches!(seventh.as_mut().poll(&mut cx), Poll::Pending));
+    assert!(
+        images.try_recv().is_err(),
+        "resident-body overflow may not admit HTTP"
+    );
+    cancelled.store(true, Ordering::Release);
+    drop(sixth);
+    drop(sixth_reply);
+    assert!(matches!(seventh.as_mut().poll(&mut cx), Poll::Ready(None)));
+    assert!(
+        images.try_recv().is_err(),
+        "cancelled residency waiter must not admit HTTP"
+    );
+
+    gate.release();
+    let image = tokio::time::timeout(Duration::from_secs(5), icon.as_mut())
+        .await
+        .unwrap();
+    assert!(image.is_some());
+    assert_eq!(
+        &*decode_order.lock().unwrap(),
+        &[
+            (UNRELATED_URL.to_owned(), 128),
+            (ACTIVE_URL.to_owned(), media::SCREENSHOT_EDGE),
+            (ICON_URL.to_owned(), 128),
+        ],
+        "small icon must pass the queued gallery lane; heavy work stays serialized"
+    );
+    for job in &mut galleries {
+        assert!(tokio::time::timeout(Duration::from_secs(5), job.as_mut())
+            .await
+            .unwrap()
+            .is_some());
+    }
+    assert!(
+        c.cache
+            .get(&format!("remote:{}:{ACTIVE_URL}", media::SCREENSHOT_EDGE))
+            .is_none(),
+        "a dropped blocking caller may not publish/cache its abandoned result"
+    );
+    assert_eq!(c.media_slots.available_permits(), 3);
+    assert_eq!(c.image_slots.available_permits(), 6);
+    assert_eq!(c.icon_decode_lane.available_permits(), 1);
+    assert_eq!(c.gallery_decode_lane.available_permits(), 1);
+    assert_eq!(c.decode_slots.available_permits(), 1);
+    assert!(!scope.cancel.load(Ordering::Acquire));
+    assert_eq!(c.session().generation, scope.generation);
 }
 
 async fn retired_refresh_icons(
@@ -2585,7 +2848,11 @@ async fn media_cancel_regression(
         let token = Arc::new(AtomicBool::new(false));
         let future = c.image(
             format!("https://fixture.invalid/manual-{action}.png"),
-            if action == "modal" { 512 } else { 128 },
+            if action == "modal" {
+                media::SCREENSHOT_EDGE
+            } else {
+                128
+            },
             &scope,
             &token,
         );
@@ -2670,6 +2937,29 @@ async fn media_cancel_regression(
     assert_eq!(url, "https://fixture.invalid/new-revision.png");
     reply.send(Ok(png())).unwrap();
     until("new revision batch retired", || !icon_batch_running(c)).await;
+
+    // A downloaded full-quality image can also wait for the single decoder.
+    // Cancellation must be checked AFTER that wait, before spawn_blocking.
+    let scope = c.scope().unwrap();
+    let decoder = c.decode_slots.clone().acquire_owned().await.unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let url = "https://fixture.invalid/cancelled-decoder-1600.png";
+    let mut future = Box::pin(c.image(url.into(), media::SCREENSHOT_EDGE, &scope, &cancel));
+    let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+    assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
+    let (requested, reply) = images.try_recv().unwrap();
+    assert_eq!(requested, url);
+    reply.send(Ok(png())).unwrap();
+    assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
+    assert_eq!(c.decode_slots.available_permits(), 0);
+    cancel.store(true, Ordering::Release);
+    drop(decoder);
+    assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(None)));
+    assert!(c
+        .cache
+        .get(&format!("remote:{}:{url}", media::SCREENSHOT_EDGE))
+        .is_none());
+    assert_eq!(c.decode_slots.available_permits(), 1);
 }
 
 fn installed_state(app: &AppWindow) -> Vec<(String, bool)> {

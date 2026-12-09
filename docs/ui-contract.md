@@ -1930,20 +1930,23 @@ connect10s, at most5 HTTP(S) redirects, no credential-bearing URLs/HTTPS downgra
 Production artifact/media URLs require HTTPS; HTTP allowed only for loopback
 fixtures, never an insecure production CDN URL.
 Media≤4MiB encoded per URL, safe Files decoder (dimensions/allocator/SVG pattern guards),
-icons downscaled128px, gallery512px (small images not enlarged). Modrinth uses
-bounded `url`, plain URL string or `raw_url` fallback; CurseForge prefers its
-thumbnail with one bounded direct URL fallback. Distinct safe URLs only, still
+icons downscaled128px, Mods/Plugins gallery1600px longest edge (§31; small images
+not enlarged). Modrinth prefers bounded `raw_url` with `url` fallback, or a plain
+URL string; CurseForge prefers its full URL with one bounded thumbnail fallback. Distinct safe URLs only, still
 subject to the same redirect, size, decode, cache and shared concurrency rules.
 Remote media
-shares a three-permit semaphore across search/gallery batches. Remote icons use
+shares three transport-only permits across search/gallery batches; up to six
+encoded bodies have separate residency admission. Icon/gallery class lanes feed
+one common heavy-memory permit retained by blocking work (§31). Remote icons use
 one current batch (≤40 URL groups, ≤3 active futures); repeated listing refreshes
 reuse an in-flight batch instead of queuing more waiters. Projects sharing a URL
 share its request. Query edit/search/cancel-work/server switch/close cancel old icon batches;
 completion/cancellation/error releases admission. Successful cache hits do not
 download again; failed images stay cached until listing refresh clears failures
 (at most one retry per URL in the next batch, never a tight retry loop).
-Superseded queries/previews cancel pending requests. Local icon jobs share the same three
-permits (and are sequential within each refresh). A decoder owns its permit inside
+Superseded queries/previews cancel pending requests. Local icon jobs use the icon
+class lane and the same common heavy-memory permit, not network admission (and
+are sequential within each refresh). A decoder owns its permit inside
 blocking work until it actually finishes, even on cancellation. Local decode
 sequential. Decoded cache≤256 entries **and**64MiB;
 failure cache bounded and refresh retries. Local key=root+filename+len+mtime;
@@ -5086,3 +5089,262 @@ Safe checkpoints use existing Settings fonts/interface, plugins-reference-long,
 Backups/world settings and Servers fixtures. Headless matrix targets940×620,
 1280×820,1600×1030 EN/RU/dark/light/system/Monocraft. Actual native captures and
 independent visual review are still required; source/geometry is not a visual PASS.
+
+## 31. Bounded screenshot detail and small-control motion (2026-12-09)
+
+Release/workspace version remains **2.1.0**. No dependency/lockfile, persisted
+setting, server metadata, memory validation rule, service measurement/history,
+public model property or callback was removed/renamed. All new state is
+presentation-only. No real server, user configuration or native desktop service
+is needed by the added regressions.
+
+### Motion and controlled switches
+
+`Motion` is re-exported by AppWindow: `reduced: bool` (`get_reduced` /
+`set_reduced`, default false), and derived `quick/gentle/meter: duration`
+(110/160/180ms, all zero when reduced). This is a host/test opt-out, **not**
+a new persisted preference and **not automatically wired to an OS reduced-motion
+setting**. That platform integration remains an explicit limitation.
+
+ConfigSwitch still accepts `checked` and emits `toggled(bool)`; no local boolean
+copy. Track40×24, circular light thumb18×18,34px interaction row and44px compact
+width. Thumb travel and track color animate; keyboard focus, accessible checked
+state and callbacks are immediate. Bright track colors are darkened for the
+light thumb, with contrast-derived neutral/active outlines. Theme colors/data
+are not rewritten. DashboardTab selected fill/ink and semantic state stay
+instantaneous (avoids transient text-contrast failures); only a small selection
+cue fades. Existing server-card hover and console suggestion fade use the same
+motion tokens. No delayed activation, focus animation or animated layout/input.
+
+### Dropdown frames and memory editing
+
+ThemedComboBox, Launch VersionCombo, ModsSelect and WizardCombo share a complete
+8px rounded1px frame (`DropdownSurface`) with6px scrollport inset. Frame color
+falls back to contrasting theme ink when the decorative control-border is weak.
+Rows retain32px sizing, a selected outline and independent hover/keyboard focus.
+Fade is110ms, without moving/scaling the hitboxes. Bounded scrolling, Home/End/
+arrows, Return/Space, Escape, Tab and explicit click-outside dismissal remain;
+keyboard selection reveals its row. Wizard Core retains its existing
+viewport-aware above/below geometry; its budget now includes the6px inset.
+`outlined-popup` remains live/public for compatibility (Worlds difficulty uses
+it): false/default gives the standard1px frame, true emphasizes that same rounded
+frame at2px, within the same6px inset. Every shared popup stays framed.
+ThemedComboBox adds opt-in `icon-only: bool` (default false).
+
+`ThemedRamEdit` combines a native themed input with a34px preset arrow.
+Its inherited string `text`, `enabled`, `edited(string)`, `show-presets` (default true)
+and `popup-dismissal` are view-local. ThemedLineEdit adds `trailing-inset:length`
+(default0px); only the visible preset reserves38px, leaving all other input
+geometry unchanged.
+Presets are512/1024/2048/3072/4096/6144/8192/12288/16384 **MB**; choosing one emits
+one edit. Arbitrary saved/typed strings are never rounded, normalized to a preset,
+clamped to available hardware or replaced with a default. Existing Rust
+validators remain the sole Save/creation admission (including min/max relation).
+It is used for min/max in Launch, Settings defaults, Wizard and Import.
+Existing outer min/max ids, accessible labels, model strings and callbacks remain.
+`Field::input` and `LaunchField::input` ids remain, including for RAM. The optional
+RAM control inherits ThemedLineEdit; the native input remains
+`ThemedLineEdit::input`, and its arrow is `ThemedRamEdit::presets`. Other fields
+disable the preset/trailing inset and retain ordinary native editing, including
+password masking (a hidden preset never receives a secret field's text).
+Settings exit and Launch command modal dismissal
+tokens reach these popups; disabling also closes them. No new `@testable`:
+the pinned version's existing TestProbe convention remains authoritative.
+
+Launch header has the same18px right gutter as its scroll content, aligning Save
+with the grouped cards rather than the scrollbar lane.
+
+### Exact CPU/RAM readings, short cosmetic transitions
+
+The actual mechanism is `services/server/process.rs`'s existing roughly1s
+metrics sampling, `console_stats.rs`'s guarded selected projection, then four
+`console-stats.slint::Meter` widths formerly bound directly to each new percent.
+There is no time-series chart in these four controls. Sampling, hidden-window
+policy, source values, cache age/session/root guards, labels and units are
+unchanged; no smoothing/filter is applied to measurements.
+
+Only a private clamped `displayed-percent` eases monotonically for180ms between
+targets, with no overshoot or continuous oscillator. The thin exact target marker
+and native accessible text update immediately; animated intermediate fill is
+not a reported sample. Unknown/stopped targets disappear immediately. An identity
+change clears the old cosmetic fill before a one-shot1ms identity handoff, rather
+than interpolating A's usage under B's label. No new sampler, history, heap-sized
+projection, per-sample timer or change to scrollbars/progress indicators.
+TestProbe `Meter::sample-probe` contains `raw-percent;displayed-percent;known|unknown`;
+existing `geometry-probe` observes the actual animated width.
+
+### Screenshot detail, ceilings and memory
+
+Mods/Plugins gallery and viewer now share bounded **1600px longest-edge** pixels,
+not512px decoded previews. Original/raw catalog URLs are preferred (with one
+bounded optimized/thumbnail fallback). Images at or below1600 retain source
+resolution; larger ones downscale proportionally. The viewer reuses these pixels
+without another request/decode. It is **not** an unlimited original-resolution or
+zoom/pan viewer; a small source/fallback cannot gain missing detail.
+
+Unchanged transport protection:4MiB encoded response cap (including streamed
+unknown-length responses), trusted CDN allowlist, HTTPS/no credentials or
+explicit ports, public-address pinned DNS, no proxy/redirect, timeouts. Output
+edge0 or above1600 is rejected; the encoded cap is also enforced at the decoder
+entry/test seam. Shared Files source guards remain8192 per axis,16,777,216 pixels,
+128MiB decoder allocation limit, and the existing SVG resource/complexity guards.
+The higher *output* ceiling does not bypass source decompression-bomb admission.
+
+At most6 gallery images,3 admitted network futures, **one** source decode/resize
+or gallery pixel-buffer copy per ModsController. Following the review, admission
+is split without adding another decoder:
+
+- `image_slots=6`: bounded encoded-body residency, acquired before HTTP; the
+  permit follows bytes through pending decode and into its blocking closure.
+  Cache hits need no body/download slot.
+- `media_slots=3`: **transport only**, released immediately after the injected/
+  production fetch completes, including errors, BEFORE waiting for decoding.
+  Slow source decoding no longer holds all network permits hostage.
+- `icon_decode_lane=1` and `gallery_decode_lane=1`: class lanes acquired BEFORE
+  the common gate. The icon lane includes local JAR icons; the gallery lane
+  includes source decode AND cached/uncached Slint pixel-buffer preparation.
+  Only one head per class can join the common FIFO. Several gallery jobs cannot
+  all enqueue ahead of the next icon. This is bounded class fairness, **not**
+  hard icon priority, a new small-image decoder pool or preemption. Only after
+  an icon head reaches the common FIFO can it have at most one gallery head
+  ahead of it; this is NOT an end-to-end icon latency or residency guarantee.
+- `decode_slots=1`: the actual shared heavy-memory gate across BOTH classes,
+  local icons and pixel copies. Class+common permits are owned INSIDE blocking
+  work until actual completion, including after caller cancellation. Cache-hit
+  pixel preparation also obtains them before spawning, not afterwards.
+
+**Deliberate remaining tradeoff:** the six residency slots are shared, with no
+reserved icon quota. Gallery requests can occupy all six before a remote icon
+gets to its icon lane, so that icon may wait even with a free transport permit.
+Concretely, a cache-miss128px icon arriving after six gallery bodies have obtained
+residency must wait BEFORE its HTTP request/icon-lane admission; the three network
+permits may all be free. A cached gallery copy uses no remote-body slot but still
+occupies the single heavy gate. Releasing transport therefore does not guarantee
+that a new icon can start or that a local icon can decode immediately.
+Local icons do not need a remote-body slot, but share the same nonpreemptive
+heavy gate: a gallery decode/pixel copy can still delay local icons; a local
+JAR read/decode can conversely delay gallery work. The icon lane itself is FIFO,
+including local jobs. Class interleaving does not remove those upstream waits
+and provides no wall-clock completion bound or full icon priority. The current
+step intentionally keeps this memory/latency compromise rather than introducing
+a second potentially128MiB decoder, extra residency memory or a more complex
+priority/reservation scheduler. This common gate remains per ModsController,
+not a process-wide limiter for Worlds/Files/renderers.
+There is no production millisecond/second ceiling on these queue/decode/IO waits:
+HTTP timeouts do not bound semaphore waits or an already admitted blocking job,
+and cancellation does not preempt that job. The5s/15s fixture timeouts below are
+test-failure deadlines, NOT an icon-latency SLA. The fairness regression concerns
+an already admitted icon head, not priority before residency admission.
+
+Queued futures retain only bounded encoded bodies/cache references; cancellation
+drops unadmitted waiters and their tokens. Production batch/scope cancellation
+still uses the existing outer cancellation future. Visibility/epoch/batch tokens
+are rechecked after admissions, before blocking work; failure paths release the
+same RAII tokens. No second128MiB decoder is introduced for128px icons: their
+small OUTPUT edge says nothing about the accepted SOURCE's decode allocation.
+Cancellation/epoch/visibility gates are rechecked
+after download, after decoder admission and after decode; stale server/query/
+gallery generations still gate publication. Pixel-buffer allocation/copy for the
+larger gallery also happens in blocking work. The UI completion only transfers
+prepared buffers into Slint Images. Existing cache key includes URL+edge,
+cache≤256 entries **and**64MiB; failure cache/retry behavior is unchanged.
+
+Per output≤1600²×4=10,240,000 bytes (~9.77MiB); six worst-case square images
+≤61,440,000 bytes (~58.59MiB) in the model/prepared gallery. The decoded cache and
+Slint model buffers are distinct allocations; cache eviction cannot free pixels
+still retained by a model or in-flight result. Add cache64MiB, at most6 encoded
+bodies including active downloads/detached workers (6×4MiB=24MiB, formerly at most
+3×4MiB=12MiB while network permits covered decoding), one shared source decode/
+conversion/resize or pixel copy, plus existing bounded local JAR inputs;
+renderer textures/codec scratch/other screens add overhead. **These are component
+ceilings, not a hard process RSS ceiling or an OOM guarantee.** Source decoding
+still needs the original accepted image before downscaling. No runtime RSS/native
+renderer profiling was permitted. Worlds/Datapacks gallery's independent512px
+presentation is unchanged.
+
+### Focus-stable server.properties editor
+
+`ConfigTab::raw` is now ThemedTextEdit: one native multiline TextInput in a bounded
+ScrollView, fixed Theme.surface2 fill in focused/unfocused states, contrasting
+focus border, themed native selection and editing/IME/undo/clipboard menu.
+No document mirror/token overlay or second editing state. Existing raw draft,
+`raw-edited(string)`, read/Save/conflict guards and Quick synchronization remain.
+The component exposes read-only `content-y/content-height/visible-height` for the
+existing raw-scroll probe. `ThemedTextEdit::paint-probe` exposes fill RGB and focus,
+**never document text**. Raw/outer columns retain their prior sole-height authority.
+
+### Evidence and checkpoint scope
+
+Added3 synthetic media unit tests: one-pixel1280×720 detail beyond512, output/
+encoded/source-bomb ceilings, and byte-budget/quality-key cache behavior.
+Extended the production injected gallery regression to retain1280×720 in the
+real Slint model and keep no-refetch viewer behavior; added cancellation while
+queued behind the actual single-decoder semaphore. Existing backend scenarios
+now cover editable custom MB→preset→custom MB, untouched max, compact arrow,
+Save/card alignment; switch track/thumb geometry and focus-stable raw fill;
+meter endpoints/intermediate value/raw-label independence/unknown/identity reset.
+
+Review follow-up adds an executable controller regression which holds the REAL
+blocking gallery worker with a test-only gate, drops its caller, completes three
+queued gallery downloads plus an icon download, and asserts transport remains
+available while decoding is blocked. It checks the sixth-body bound, cancellation
+of a seventh waiter without HTTP, icon admission ahead of queued gallery jobs,
+abandoned-result nonpublication and return of all class/common/body/transport
+permits. Inputs are tiny synthetic PNGs; the blocking-work hook is cfg(test) only.
+The subsequent isolation review found that acquiring one icon/common permit
+and changing `icon_round` did NOT prove all prior cancellation-test workers had
+finished, and a shared take-next-worker hook could be stolen by a late worker.
+That supposed drain was removed, not described as quiescence.
+
+The fairness regression now creates a fresh, unconnected ModsController using
+the SAME constructor as production: fresh CoreState, synthetic settings/identity,
+session/cache/semaphores, injected fetch channel and hook. A later scope review
+also removed the inherited `previous.scope()` and shared CoreState: they could
+carry a cancelled token or stale/mutable directory epoch from the preceding
+scenario. Only the synthetic window Weak is reused, not prior core/scope state,
+worker resources or the hook from `media_cancel_regression`. No timer/UI
+callbacks/local refresh are installed on this test controller. The test-only
+hook receives the actual request URL and edge; only the exact held-request URL
+enters its gate. It is no longer a one-shot `take()`. An explicit unrelated hook
+invocation before the held request is recorded in the expected trace and must
+NOT enter/consume the gate; the trace is neither filtered nor cleared. Previous
+workers may still finish on their own controller/thread pool, but cannot consume
+this hook or affect its permit counters. No global drain/quiescence is claimed.
+The gate-entry wait has an outer5s timeout (around the existing polling helper),
+the blocking test gate has a15s timeout, and decoder-result timeouts are5s each.
+No sleep/grace delay or
+unbounded permit-drain await is added. These are tests written, not executed.
+The live scope is constructed directly, without Identity::load, directory reads
+or persisted settings: new cancellation token, generation1 installed in its own
+Session, and epoch matching its new CoreState. Assertions check separate core/
+session/epoch/visibility/shutdown/token ownership, live flags, installed generation
+and identity, plus bounded production `validate(scope)` success. Cancelled and
+expired-epoch sibling scopes are asserted to reject image admission without a
+fetch while leaving the live scope/batch/generation unchanged. `image()` itself
+does not implement the UI-delivery generation guard: the fixture checks Session
+ownership here, not a fabricated generation-rejection guarantee for image().
+
+Popup Tab/Shift+Tab source review used the cached pinned1.18.1 implementation:
+`i-slint-core/window.rs`1350–1370 processes default Tab/Backtab AFTER an item
+rejects the event, and1632–1670 starts traversal from the current focus item.
+The four popup families close, restore their opener, and deliberately **reject**
+plain Tab or Backtab so the Window performs exactly one normal traversal.
+The Shift modifier is not discarded. Raw `Key.Backtab` is handled too; Ctrl/
+Alt/Meta+Tab does not close the popup. No synthetic key injection or focus timer.
+`popup_tab_ui.rs` exercises all four production families at1280×820/940×620,
+EN/RU, asserting the intended destination by actual text edits/button callbacks,
+not merely by checking popup closure. It also checks Ctrl+Tab and Escape restore.
+This analysis targets the pinned shared-window/embedded popup path used by the
+production winit backend. Native popup adapters/platform focus still require a
+native checkpoint; source review is not proof of event delivery or native focus.
+All these executable regressions remain **NOT RUN** under the OOM restriction.
+
+**No Cargo build/test/clippy, Nix build/develop, GUI, external network, real
+settings/server/filepicker/tray/clipboard operation was run**, per OOM restriction.
+Rust formatting and local source/contrast/bounds audits are not compilation or
+behavioral/visual PASS. New tests remain NOT RUN; a future explicitly permitted
+checkpoint must cover1280×820 and940×620, EN/RU, all bundled themes plus light/
+custom, switches on/off/focus/disabled, popup first/last/selected/outside/Escape/
+Tab/scroll, all four RAM forms and validation, sustained metrics/identity change/
+unknown/reduced motion, partial/failed screenshot galleries and viewer navigation,
+and raw focus/native selection/horizontal+vertical scrolling.
