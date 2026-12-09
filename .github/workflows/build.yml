@@ -58,7 +58,22 @@ jobs:
             exit 1
           fi
       - name: Rust tests (headless, no Minecraft/Java)
-        run: cargo test --workspace --locked
+        shell: bash
+        run: |
+          if cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/brassmc-tests.log"; then
+            exit 0
+          else
+            codes=("${PIPESTATUS[@]}")
+            message=$(tail -n 100 "$RUNNER_TEMP/brassmc-tests.log")
+            message=${message//'%'/'%25'}
+            message=${message//$'\r'/'%0D'}
+            message=${message//$'\n'/'%0A'}
+            echo "::error title=Rust test diagnostics::$message"
+            if (( codes[0] != 0 )); then
+              exit "${codes[0]}"
+            fi
+            exit 1
+          fi
       - name: Build MCP feature
         run: cargo build --locked --features slint/mcp
       - name: Validate release tag before packaging
