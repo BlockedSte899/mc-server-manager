@@ -57,6 +57,7 @@ fn valid(data: &Mutex<Session>, core: &CoreState, snapshot: &Snapshot) -> bool {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     !core.quitting.load(std::sync::atomic::Ordering::Acquire)
+        && core.ui_visible.load(std::sync::atomic::Ordering::Acquire)
         && core
             .directory_epoch
             .load(std::sync::atomic::Ordering::Acquire)
@@ -118,10 +119,15 @@ impl Thumbnails {
                     if !ctx.current(serial) || !valid(&data, &core, &job.snapshot) {
                         return;
                     }
-                    results
+                    let mut cache = results
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(request.key, decoded.clone());
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // Cancellation is checked under the cache lock too: an
+                    // in-progress read must not refill a cache just evicted.
+                    if !ctx.current(serial) || !valid(&data, &core, &job.snapshot) {
+                        return;
+                    }
+                    cache.insert(request.key, decoded.clone());
                     decoded
                 };
                 let weak = weak.clone();
@@ -264,7 +270,36 @@ impl Thumbnails {
 }
 
 impl FilesController {
+    pub(crate) fn suspend_thumbnails(&self, app: &AppWindow) {
+        if let Some(worker) = &self.thumbnails {
+            worker.cancel();
+        }
+        let rows = app.global::<FilesModel>().get_entries();
+        for (index, mut row) in rows.iter().enumerate() {
+            if row.has_thumbnail {
+                row.has_thumbnail = false;
+                row.thumbnail = Default::default();
+                rows.set_row_data(index, row);
+            }
+        }
+    }
+    pub(crate) fn resume_thumbnails(&self, app: &AppWindow) {
+        if app.global::<Nav>().get_current_screen() != "server"
+            || app.global::<ServerView>().get_active_tab() != "files"
+        {
+            return;
+        }
+        let (first, last) = {
+            let s = self.session();
+            (s.thumb_first, s.thumb_last)
+        };
+        self.thumbnail_range(app, first as i32, last as i32);
+    }
+
     pub(super) fn thumbnail_range(&self, app: &AppWindow, first: i32, last: i32) {
+        if !self.core.ui_visible.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
         let Some(snapshot) = self.snapshot() else {
             return;
         };

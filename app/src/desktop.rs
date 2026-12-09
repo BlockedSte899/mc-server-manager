@@ -17,6 +17,7 @@ use std::{
     },
     time::Duration,
 };
+pub(crate) mod presentation;
 thread_local! {static CONTROLLERS:RefCell<HashMap<u64,std::rc::Weak<Controller>>>=RefCell::new(HashMap::new());}
 static NEXT: AtomicU64 = AtomicU64::new(1);
 struct State {
@@ -71,8 +72,12 @@ impl Controller {
         app.window().set_minimized(false);
         // Best effort only: Wayland compositor activation policy is respected.
         app.window().with_winit_window(|w| w.focus_window());
-        self.core.ui_visible.store(true, Ordering::Release);
+        let was_visible = self.core.ui_visible.swap(true, Ordering::AcqRel);
         app.global::<DesktopModel>().set_window_visible(true);
+        if !was_visible {
+            app.global::<DesktopModel>()
+                .invoke_presentation_visibility_changed(true);
+        }
         app.global::<crate::ModsModel>().invoke_window_shown();
         true
     }
@@ -200,7 +205,12 @@ impl Controller {
             && !self.core.quitting.load(Ordering::Acquire)
         {
             if app.hide().is_ok() {
-                self.core.ui_visible.store(false, Ordering::Release);
+                let was_visible = self.core.ui_visible.swap(false, Ordering::AcqRel);
+                app.global::<DesktopModel>().set_window_visible(false);
+                if was_visible {
+                    app.global::<DesktopModel>()
+                        .invoke_presentation_visibility_changed(false);
+                }
                 app.global::<crate::WizardModel>()
                     .invoke_suspend_import_picker();
                 // Retire delayed catalog work before a quick hide/show can
@@ -210,7 +220,6 @@ impl Controller {
                 app.global::<crate::WorldsModel>().invoke_suspend_settings();
                 app.global::<crate::WorldsModel>().invoke_cancel();
                 app.global::<crate::ServerBackupsModel>().invoke_cancel();
-                app.global::<DesktopModel>().set_window_visible(false);
             }
         } else {
             self.quit(app);

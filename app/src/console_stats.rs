@@ -119,6 +119,9 @@ fn current(r: &Reading, epoch: u64, root: &std::path::Path, session: Instant) ->
         && r.at.elapsed() <= Duration::from_secs(4)
 }
 fn project(app: &AppWindow, state: &CoreState, cache: &Cache) {
+    if !state.ui_visible.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let m = app.global::<ConsoleStats>();
     let v = app.global::<ServerView>();
     let id = v.get_server_id();

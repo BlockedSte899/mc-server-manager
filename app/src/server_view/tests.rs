@@ -527,11 +527,97 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     assert_eq!(app.get_logs_total(), "650");
     assert!(app.get_logs_truncated());
     assert!(poll_allowed(&app, &core));
-    core.ui_visible
-        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let _desktop = crate::desktop::tests::connect_ready(&app, core.clone()).await;
+    let console_before = lines(&app);
+    let console = app.global::<ConsoleModel>();
+    let command_before = console.get_command();
+    console.set_command("unsent hidden-window fixture".into());
+    console.set_following(false);
+    console.set_selection_held(true);
+    let retained_console_pages = console.get_pages();
+    // Hold a completed read across native hide/show. The same server/selection
+    // must not accept an old visibility generation on restoration.
+    let (read_ready, read_wait) = tokio::sync::oneshot::channel();
+    let (read_release, read_resume) = tokio::sync::oneshot::channel();
+    fs::write(
+        fixture.0.join("alpha/logs/latest.log"),
+        "retired-generation\n",
+    )
+    .unwrap();
+    bridge.server_view().data.lock().unwrap().logs_read_gate = Some(LogsReadGate {
+        ready: read_ready,
+        release: read_resume,
+    });
+    app.global::<LogsModel>().invoke_refresh();
+    tokio::time::timeout(Duration::from_secs(5), read_wait)
+        .await
+        .unwrap()
+        .unwrap();
+    app.global::<crate::DesktopModel>().invoke_request_close();
+    assert!(!app.get_desktop_window_visible());
     assert!(!poll_allowed(&app, &core));
-    core.ui_visible
-        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(console.get_pages(), retained_console_pages);
+    assert!(console.get_selection_held(), "native selection is not disposable");
+    bridge.server_view().event(
+        &app,
+        &SinkEvent::ConsoleRecord {
+            id: "alpha".into(),
+            sequence: crate::services::utils::ringbuffer::next_sequence(),
+            line: "synthetic-hidden-live".into(),
+        },
+    );
+    bridge.server_view().flush(&app);
+    assert_eq!(lines(&app), console_before, "hidden view is not rebuilt");
+    fs::write(
+        fixture.0.join("alpha/logs/latest.log"),
+        "fresh-visible-generation\n",
+    )
+    .unwrap();
+    // Stop the replacement read before publication so the rejected old reply
+    // cannot be masked by a later, successful fresh refresh.
+    let (fresh_ready, fresh_wait) = tokio::sync::oneshot::channel();
+    let (fresh_release, fresh_resume) = tokio::sync::oneshot::channel();
+    bridge.server_view().data.lock().unwrap().logs_read_gate = Some(LogsReadGate {
+        ready: fresh_ready,
+        release: fresh_resume,
+    });
+    app.global::<crate::DesktopModel>().invoke_show();
+    assert_eq!(console.get_command(), "unsent hidden-window fixture");
+    assert!(console.get_selection_held());
+    console.set_selection_held(false);
+    console.set_following(true);
+    console.set_command(command_before);
+    assert!(lines(&app).iter().any(|l| l == "synthetic-hidden-live"));
+    read_release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), fresh_wait)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        app.get_logs_total(),
+        "650",
+        "stale reply must not replace cached metadata"
+    );
+    fresh_release.send(()).unwrap();
+    until("fresh restored log view", || {
+        !app.get_logs_loading() && app.get_logs_total() == "1"
+    })
+    .await;
+    assert_eq!(
+        app.global::<LogsModel>().get_lines().row_data(0).unwrap(),
+        "fresh-visible-generation"
+    );
+    // Restore the fixture for the remaining independent viewer scenarios.
+    fs::write(
+        fixture.0.join("alpha/logs/latest.log"),
+        (0..650).map(|i| format!("line {i}\n")).collect::<String>(),
+    )
+    .unwrap();
+    app.global::<LogsModel>().invoke_refresh();
+    until("restored large log fixture", || {
+        !app.get_logs_loading() && app.get_logs_count() == 600
+    })
+    .await;
     until("shared log pages", || {
         app.global::<LogsModel>().get_display_count() == 600
     })
@@ -773,6 +859,137 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     crate::display_name_view::checks().await;
     crate::provision_view::tests::wizard_picker_uses_current_intent_and_restores_draft_without_provisioning().await;
     acceptance::checks().await;
+    hidden_stopped_console_stats_checks().await;
+    crate::bridge::card_stats_publication_checks();
     app.hide().unwrap();
     crate::desktop::tests::checks().await
+}
+
+/// Synthetic lifecycle only: no child, sampler, scheduler, notification delivery,
+/// network or user metadata. Check immediately after Show, before yielding to
+/// any asynchronous inventory delivery that could otherwise mask this defect.
+async fn hidden_stopped_console_stats_checks() {
+    let fixture = tempfile::tempdir().unwrap();
+    let core = Arc::new(CoreState::new(Settings {
+        servers_dir: fixture.path().to_string_lossy().into_owned(),
+        tray_enabled: true,
+        notify_desktop: false,
+        ..Settings::default()
+    }));
+    let app = AppWindow::new().unwrap();
+    let initial_items = app.global::<ServersModel>().get_items();
+    let (sink, bridge) = crate::bridge::connect_with_settings(
+        &app,
+        core.clone(),
+        crate::settings_view::SettingsDependencies {
+            path: fixture.path().join("unused-settings.json"),
+            autostart: Arc::new(crate::services::autostart::DesktopAutostart {
+                config_root: fixture.path().join("unused-xdg"),
+                executable: fixture.path().join("unused-executable"),
+            }),
+            discover: Arc::new(|| Box::pin(async { vec![] })),
+            pick_folder: Arc::new(|_| Box::pin(async { None })),
+        },
+    );
+    bridge.stop_card_timer();
+    app.show().unwrap();
+    until("synthetic stats initial empty inventory delivered", || {
+        app.global::<ServersModel>().get_items() != initial_items
+    })
+    .await;
+    let _desktop = crate::desktop::tests::connect_ready(&app, core.clone()).await;
+
+    for exit in [false, true] {
+        app.global::<ServersModel>()
+            .set_items(ModelRc::new(VecModel::from(vec![crate::ServerItem {
+                id: "synthetic".into(),
+                name: "Synthetic".into(),
+                core: "vanilla".into(),
+                status: "running".into(),
+                players_online: 3,
+                mem_max_mib: 2048,
+                ..Default::default()
+            }])));
+        app.global::<ServersModel>()
+            .invoke_open_server("synthetic".into());
+        until("synthetic console snapshot ready", || {
+            app.get_console_booted()
+        })
+        .await;
+        let console = app.global::<ConsoleModel>();
+        console.invoke_search("preserved query".into());
+        console.set_command("preserved unsent command".into());
+        console.set_following(false);
+        console.set_selection_held(true);
+        app.global::<crate::EditorModel>()
+            .set_content("preserved unsaved editor".into());
+        let pages = console.get_pages();
+        let stats = app.global::<crate::ConsoleStats>();
+        // Known presentation precondition, deliberately without creating a
+        // tracked OS process or relying on a real metrics sampling deadline.
+        stats.set_uptime("00:10:00".into());
+        stats.set_players("3".into());
+        stats.set_server_ram("512 MiB".into());
+        stats.set_system_ram("2.0 GiB / 8.0 GiB".into());
+        stats.set_server_cpu("25.0%".into());
+        stats.set_system_cpu("50.0%".into());
+        stats.set_server_ram_percent(25.);
+        stats.set_system_ram_percent(25.);
+        stats.set_server_cpu_percent(25.);
+        stats.set_system_cpu_percent(50.);
+        assert_eq!(stats.get_limit(), "2.0 GiB");
+
+        app.global::<crate::DesktopModel>().invoke_request_close();
+        assert!(!core.ui_visible.load(std::sync::atomic::Ordering::Acquire));
+        if exit {
+            sink.exit("synthetic", Some(1));
+        } else {
+            sink.status("synthetic", "stopped", Some(0));
+        }
+        until("hidden synthetic lifecycle event consumed", || {
+            app.get_selected_status() == "stopped"
+        })
+        .await;
+        // Explicit calls remain cheap no-ops hidden, including after stop.
+        stats.invoke_refresh();
+        assert_eq!(stats.get_server_cpu(), "25.0%");
+        assert_eq!(stats.get_players(), "3");
+        assert_eq!(stats.get_server_cpu_percent(), 25.);
+
+        app.global::<crate::DesktopModel>().invoke_show();
+        // NO await here: only the production restore hook can clear these.
+        assert!(app.get_desktop_window_visible());
+        assert_eq!(app.get_selected_status(), "stopped");
+        assert_eq!(stats.get_uptime(), "—");
+        assert_eq!(stats.get_players(), "—");
+        assert_eq!(stats.get_server_ram(), "—");
+        assert_eq!(stats.get_system_ram(), "—");
+        assert_eq!(stats.get_server_cpu(), "—");
+        assert_eq!(stats.get_system_cpu(), "—");
+        assert_eq!(stats.get_server_ram_percent(), 0.);
+        assert_eq!(stats.get_system_ram_percent(), 0.);
+        assert_eq!(stats.get_server_cpu_percent(), 0.);
+        assert_eq!(stats.get_system_cpu_percent(), 0.);
+        assert_eq!(stats.get_limit(), "2.0 GiB");
+        assert_eq!(app.get_current_screen(), "server");
+        assert_eq!(app.get_selected_server(), "synthetic");
+        assert_eq!(app.get_active_tab(), "console");
+        assert_eq!(console.get_query(), "preserved query");
+        assert_eq!(console.get_command(), "preserved unsent command");
+        assert!(!console.get_following());
+        assert!(console.get_selection_held());
+        assert_eq!(console.get_pages(), pages);
+        assert_eq!(
+            app.global::<crate::EditorModel>().get_content(),
+            "preserved unsaved editor"
+        );
+        assert!(core.process.running.lock().await.is_empty());
+        // Drain this restore's real empty inventory before the next case seeds
+        // synthetic rows; no timer/sleep or filesystem race in the precondition.
+        until("synthetic stats restore inventory delivered", || {
+            app.get_server_count() == 0
+        })
+        .await;
+    }
+    app.hide().unwrap();
 }

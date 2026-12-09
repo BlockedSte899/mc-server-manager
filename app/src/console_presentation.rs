@@ -198,6 +198,12 @@ macro_rules! connect_channel {
                 let metadata = metadata.clone();
                 ctx.deliver(serial, move || {
                     if let Some(app) = weak.upgrade() {
+                        if !app.global::<crate::DesktopModel>().get_window_visible()
+                            || !app.window().is_visible()
+                        {
+                            retry.store(true, Ordering::Release);
+                            return;
+                        }
                         let m = app.global::<$model>();
                         if app.global::<crate::ServerView>().get_server_id() != job.server
                             || m.get_source_server() != job.server
@@ -310,6 +316,21 @@ macro_rules! connect_channel {
                     m.set_following(true);
                 }
             });
+            let weak = app.as_weak();
+            let cancel = worker.clone();
+            let pending = dirty.clone();
+            app.global::<$model>().on_suspend_output(move || {
+                cancel.cancel(); // retires queued deliveries, including hide/show ABA
+                pending.store(true, Ordering::Release);
+                if let Some(app) = weak.upgrade() {
+                    let m = app.global::<$model>();
+                    // A manual viewport/native selection can contain historical
+                    // text no longer in the bounded ring. It is NOT disposable.
+                    if disposable(m.get_following(), m.get_selection_held(), m.get_pinned_page()) {
+                        m.invoke_reset_output();
+                    }
+                }
+            });
             let timer = slint::Timer::default();
             let weak = app.as_weak();
             let submit = worker.clone();
@@ -319,6 +340,7 @@ macro_rules! connect_channel {
                 move || {
                     let Some(app) = weak.upgrade() else { return };
                     if !app.global::<crate::DesktopModel>().get_window_visible()
+                        || !app.window().is_visible()
                         || app.global::<crate::Nav>().get_current_screen() != "server"
                         || app.global::<crate::ServerView>().get_active_tab() != $tab
                     {
@@ -361,9 +383,19 @@ macro_rules! connect_channel {
 }
 connect_channel!(connect, ConsoleModel, "console");
 connect_channel!(connect_logs, LogsModel, "logs");
+fn disposable(following: bool, selection_held: bool, pinned_page: i32) -> bool {
+    following && !selection_held && pinned_page < 0
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_reconstructable_following_pages_are_disposable() {
+        assert!(disposable(true, false, -1));
+        assert!(!disposable(false, false, -1));
+        assert!(!disposable(true, true, -1));
+        assert!(!disposable(true, false, 0));
+    }
     #[test]
     fn identity_anchor_counts_oversize_visual_rows_not_text_overlap() {
         let lines = vec![

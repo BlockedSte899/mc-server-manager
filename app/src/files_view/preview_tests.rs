@@ -19,6 +19,9 @@ pub(super) async fn checks() {
     metadata(root, "alpha");
     metadata(root, "beta");
     for (id, color) in [("alpha", [0, 0, 255, 255]), ("beta", [255, 0, 0, 255])] {
+        image::RgbaImage::from_pixel(64, 64, image::Rgba(color))
+            .save(root.join(id).join("server-icon.png"))
+            .unwrap();
         image::RgbaImage::from_pixel(320, 160, image::Rgba(color))
             .save(root.join(id).join("sample.png"))
             .unwrap();
@@ -70,6 +73,7 @@ pub(super) async fn checks() {
         deps,
     );
     app.show().unwrap();
+    let _desktop = crate::desktop::tests::connect_ready(&app, core.clone()).await;
     app.window().set_size(slint::LogicalSize::new(1280., 820.));
     until("preview cards", || app.get_server_count() == 2).await;
     open(&app, "alpha").await;
@@ -89,6 +93,58 @@ pub(super) async fn checks() {
         1,
         "sort/selection do not spawn another decoder"
     );
+    let card_icon = || {
+        app.global::<ServersModel>()
+            .get_items()
+            .iter()
+            .find(|r| r.id == "alpha")
+            .unwrap()
+            .icon
+    };
+    assert_eq!(card_icon().size().width, 64);
+    let (old_card_ready, old_card_release) = core.refresh_delivery.arm();
+    app.global::<crate::SettingsModel>().invoke_server_icon_policy_changed();
+    tokio::time::timeout(Duration::from_secs(5), old_card_ready)
+        .await
+        .unwrap()
+        .unwrap();
+    // The real tray controller cancels only passive previews. The installed
+    // entries/selection and full document/viewer controllers remain intact.
+    app.global::<crate::DesktopModel>().invoke_request_close();
+    assert!(!app.get_desktop_window_visible());
+    assert_eq!(
+        card_icon().size().width,
+        0,
+        "model image ownership is released too"
+    );
+    assert!(!row(&app, "sample.png").has_thumbnail);
+    app.global::<FilesModel>().invoke_thumbnail_range(0, 96);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // Quick restore while the old worker is still held: its serial must not
+    // paint/refill the evicted cache. A new current job reconstructs the range.
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 255, 0, 255]))
+        .save(root.join("alpha/server-icon.png"))
+        .unwrap();
+    let (fresh_card_ready, fresh_card_release) = core.refresh_delivery.arm();
+    app.global::<crate::DesktopModel>().invoke_show();
+    assert_eq!(model, app.global::<FilesModel>().get_entries());
+    assert!(row(&app, "sample.png").selected);
+    old_card_release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), fresh_card_ready)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        card_icon().size().width,
+        0,
+        "queued old generation cannot repaint"
+    );
+    fresh_card_release.send(()).unwrap();
+    until("fresh restored card icon", || card_icon().size().width == 64).await;
+    assert_eq!(
+        &card_icon().to_rgba8().unwrap().as_bytes()[..4],
+        &[0, 255, 0, 255]
+    );
     first.release();
     until("real RGBA preview", || {
         row(&app, "sample.png").has_thumbnail
@@ -104,6 +160,10 @@ pub(super) async fn checks() {
     assert_eq!(pixel(&row(&app, "sample.png")), [0, 0, 255, 255]);
     let size = row(&app, "sample.png").thumbnail.size();
     assert_eq!((size.width, size.height), (96, 48));
+    assert!(
+        calls.load(Ordering::SeqCst) > 1,
+        "restoration uses fresh work"
+    );
     until("transparent SVG preview", || {
         row(&app, "clear.svg").has_thumbnail
     })

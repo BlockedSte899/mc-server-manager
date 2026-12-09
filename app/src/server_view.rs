@@ -31,6 +31,7 @@ struct ViewState {
     sending: HashSet<(String, u64)>,
     logs_inflight: bool,
     logs_pending: bool,
+    presentation_generation: u64,
     #[cfg(test)]
     logs_read_gate: Option<LogsReadGate>,
     dirty: bool,
@@ -950,6 +951,11 @@ impl ServerBridge {
     /// Synchronize changed rows only, once per channel batch. No joined text,
     /// and unchanged prefixes of the virtual ListView retain their model rows.
     pub fn flush(&self, app: &AppWindow) {
+        // Keep the ordered console state/live markers, but do not clone,
+        // lowercase, filter and republish up to 8000 rows while in the tray.
+        if !self.core.ui_visible.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
         let Ok(mut d) = self.data.lock() else {
             return;
         };
@@ -1070,15 +1076,35 @@ impl ServerBridge {
         }
     }
 
+    pub(crate) fn presentation_visibility_changed(&self, app: &AppWindow, visible: bool) {
+        if let Ok(mut d) = self.data.lock() {
+            d.presentation_generation = d.presentation_generation.wrapping_add(1);
+            d.logs_pending = false;
+            d.dirty = true;
+        }
+        if visible {
+            self.flush(app);
+            app.global::<ConsoleModel>().invoke_present();
+            app.global::<LogsModel>().invoke_present();
+            if app.global::<ServerView>().get_active_tab() == "logs" {
+                self.refresh_logs(app); // refresh stopped servers too, without waiting for a poll
+            }
+        } else {
+            app.global::<LogsModel>().set_loading(false);
+        }
+    }
+
     fn refresh_logs(&self, app: &AppWindow) {
-        if app.global::<Nav>().get_current_screen() != "server" {
+        if app.global::<Nav>().get_current_screen() != "server"
+            || !self.core.ui_visible.load(std::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
         let epoch = self
             .core
             .directory_epoch
             .load(std::sync::atomic::Ordering::SeqCst);
-        let (id, selection) = {
+        let (id, selection, presentation_generation) = {
             let Ok(mut d) = self.data.lock() else {
                 return;
             };
@@ -1092,7 +1118,7 @@ impl ServerBridge {
             }
             d.logs_inflight = true;
             d.logs_pending = false;
-            (d.console.server.clone(), d.selection)
+            (d.console.server.clone(), d.selection, d.presentation_generation)
         };
         app.global::<LogsModel>().set_loading(true);
         let b = self.clone();
@@ -1134,21 +1160,26 @@ impl ServerBridge {
                 let Some(app) = b.weak.upgrade() else {
                     return;
                 };
-                let (same_selection, pending) = if let Ok(mut d) = b.data.lock() {
+                let (same_selection, same_presentation, pending) = if let Ok(mut d) = b.data.lock() {
                     d.logs_inflight = false;
                     (
                         d.selection == selection,
+                        d.presentation_generation == presentation_generation,
                         std::mem::take(&mut d.logs_pending),
                     )
                 } else {
                     return;
                 };
+                let same_directory = b
+                    .core
+                    .directory_epoch
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    == epoch;
                 let current = same_selection
-                    && b.core
-                        .directory_epoch
-                        .load(std::sync::atomic::Ordering::SeqCst)
-                        == epoch;
-                if same_selection && !current {
+                    && same_directory
+                    && same_presentation
+                    && b.core.ui_visible.load(std::sync::atomic::Ordering::Acquire);
+                if same_selection && !same_directory {
                     let model = app.global::<LogsModel>();
                     model.invoke_reset_output();
                     model.set_loading(false);
@@ -1212,6 +1243,7 @@ impl ServerBridge {
                     }
                 }
                 if pending
+                    && b.core.ui_visible.load(std::sync::atomic::Ordering::Acquire)
                     && app.global::<Nav>().get_current_screen() == "server"
                     && app.global::<ServerView>().get_active_tab() == "logs"
                 {
@@ -1234,6 +1266,13 @@ fn poll_allowed(app: &AppWindow, core: &CoreState) -> bool {
 }
 
 pub(crate) fn sync_header(app: &AppWindow) {
+    sync_header_fields(app);
+    app.global::<crate::ConsoleStats>().invoke_refresh();
+}
+
+/// Inventory publication synchronizes these fields before its explicitly
+/// guarded stats refresh; other event paths retain `sync_header` above.
+pub(crate) fn sync_header_fields(app: &AppWindow) {
     let view = app.global::<ServerView>();
     let id = view.get_server_id();
     if let Some(item) = app
@@ -1256,7 +1295,6 @@ pub(crate) fn sync_header(app: &AppWindow) {
         view.set_version("".into());
         view.set_loader("".into());
     }
-    app.global::<crate::ConsoleStats>().invoke_refresh();
 }
 
 fn set_core_identity(app: &AppWindow, core: &str, proxy: bool) {

@@ -137,6 +137,9 @@ impl FilesController {
                         .load(std::sync::atomic::Ordering::Acquire)
             })
         {
+            // A tray transition can evict previews while this retained Files
+            // session is on another tab. Same-ID reopen must refill its range.
+            self.resume_thumbnails(app);
             return;
         }
         self.close(app);

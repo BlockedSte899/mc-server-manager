@@ -176,6 +176,7 @@ export global ConsoleModel {
     in-out property <int> command-bytes;
     callback present();
     callback reset-output();
+    callback suspend-output();
     changed following => { if self.following {self.selection-held=false;self.pinned-page=-1;} self.present(); }
     changed lines => { self.present(); }
     callback send();
@@ -227,6 +228,7 @@ export global LogsModel {
     in-out property <bool> presentation-available;
     callback present();
     callback reset-output();
+    callback suspend-output();
     callback copy-all();
     in-out property <[string]> lines;
     changed lines => { self.present(); }

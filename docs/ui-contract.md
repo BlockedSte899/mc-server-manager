@@ -2820,6 +2820,102 @@ and theme previews/discard do not start/stop/relabel a tray or change the
 notification policy. The snapshot is independent of the async Settings lock:
 there is no `try_lock().unwrap_or(true)` close-to-tray fallback.
 
+Internal adapter `presentation-visibility-changed(bool)` (Rust
+`on_presentation_visibility_changed` / `invoke_presentation_visibility_changed`)
+is emitted **only on a changed, successfully shown/hidden native window**, after
+`CoreState.ui_visible` and `window-visible` agree. It does not admit service work
+or acknowledge tray readiness. Repeated Show is not a new transition; failed
+show/hide does not evict or resume presentation state. Focus loss, minimization
+and compositor occlusion do not opt into this policy.
+
+### Hidden-window presentation resource policy
+
+This is a deliberately partial, reconstructable-UI-only optimization:
+
+- The 4s card refresh timer still wakes, but admits no inventory scan/status
+  assembly/icon IO while explicitly hidden. Hide clears the bounded decoded-card
+  icon cache **and** images held by existing rows; metadata, physical origins,
+  names and status rows remain. A visible/hidden generation retires old refresh
+  assembly and queued publication even on immediate hide/show. Icon collection
+  checks cancellation between files/before decode and under the cache-install
+  lock, so late work cannot refill an evicted cache. An already executing bounded
+  decode/read is not forcibly interrupted; its result is dropped.
+- Passive Files thumbnails cancel pending/queued worker generations, clear
+  their LRU and row images, and reject hidden viewport requests. Restore requests
+  the retained range with the worker's fresh serial and current Files snapshot.
+  Entries, selection, clipboard, paths, editor drafts, and the explicit full-image
+  viewer are NOT discarded. A retained Files session on another tab refills on
+  its normal same-ID reopen. Installed-file transactions are not cancelled.
+- Ordered console events and bounded `ConsoleState` continue to collect live
+  lines, sequence identities, EOF/stopped markers and pending tail results.
+  Hidden `flush` skips row cloning/search/filtering/Slint publication, leaving
+  the dirty bit set. Restore flushes that retained state once. It does NOT reload
+  a smaller process ring or clear history, command/query, selection identity,
+  drafts or in-flight sends. This intentionally retains non-reconstructable data.
+- Console/Logs `suspend-output()` (`on_suspend_output` / `invoke_suspend_output`)
+  cancels only text-projection workers and retires their serials. Joined text,
+  pages, tones, offsets and frozen-source duplicates are released only when
+  following=true, selection-held=false and pinned-page<0. A manual viewport or
+  native selection may contain historical text no longer in the bounded source:
+  these pages are deliberately retained. Source models remain. Restore marks
+  projection dirty for the existing coalesced presentation timer (≤350ms nominal
+  interval, not a service-control delay). No new `@testable` state is added.
+- Log-view reads are not admitted hidden. Existing reads complete off-thread,
+  but cannot publish across visibility generations. On restore, the active Logs
+  tab requests a fresh read even for a stopped server, coalesced behind any old
+  in-flight read. Existing file-rotation/checkpoint reset semantics still apply.
+  Disk logs, pipe readers and persistence are untouched. Nonactive Logs retains
+  its last source until selected/refreshed normally.
+- Metrics/player presentation patches and ConsoleStats formatting are skipped
+  hidden; service caches/events are retained and cards are refreshed on restore.
+  Every successful restore explicitly refreshes ConsoleStats synchronously,
+  before the asynchronous card refresh: hidden Exit/stopped transitions must
+  immediately change known readings to unknown/zero, without waiting for a
+  sampler, another event, or the next inventory publication. This does not
+  resume formatting while hidden or clear console/editor/user draft state.
+  After a fenced card inventory is accepted and its rows/header installed, an
+  explicit post-publication ConsoleStats refresh projects the updated running
+  player count (including known→unknown). It runs only with both native and core
+  visibility, the Server route and a nonempty matching Nav/ServerView selection.
+  This explicit hook is skipped for rejected inventories and hidden/other-route
+  publication, without adding background formatting.
+  Header field synchronization is separate on this path to avoid a duplicate
+  indirect refresh; other event paths retain their existing header/stats hook.
+  Existing process metrics sampling behavior is unchanged (it can still wait
+  out its pre-existing hidden sleep); a fresh UI generation is not a promise of
+  an immediate new CPU/RAM sample.
+
+No scheduler, automatic/manual backup job, watchdog, process, CLI request,
+notification delivery, mutation, service reservation or shutdown path is
+suspended by this adapter. Existing hide-time catalog/picker/confirmation
+invalidation remains separate. Tray-unavailable/disabled/reconfigured recovery
+uses the same successful Show path, rebuilding UI; failure to Show keeps its
+previous hidden state and the existing registration/retry behavior.
+
+Not all UI memory is disposable: renderer/font/internal GPU caches, explicit
+image viewer, draft models, historical selections, console data and other screen
+caches are retained. No allocator/RSS return, numeric CPU/RAM saving or native
+visual PASS is asserted from source changes.
+
+Synthetic regressions added to the existing headless test chain cover real
+desktop transition idempotence/tray-loss recovery, blocked thumbnail/card work
+across hide/show, eviction of row images, fresh icon reconstruction, hidden
+console ingestion without row publication, and blocked old Logs replies followed
+by a fresh read. A synthetic stopped/Exit restore regression seeds known stats,
+consumes each event hidden, then checks unknown/zero values immediately on Show
+without yielding to inventory/timers, while retaining console/editor state.
+Synthetic publication checks cover running counts, known→unknown, current
+selection, both inventory fences, hidden/native visibility and other-route guards.
+Pure tests cover visible-generation ABA and cancelled icon cache
+installation/page-disposal policy. **NOT RUN for this change**: build, clippy,
+Cargo tests, GUI and before/after measurements (explicit OOM safety restriction).
+Native checkpoint, when authorized: Servers + Console/Logs + Files, 1280×820 and
+940×620; running/stopped, manual selection, unsent/unsaved drafts, repeated rapid
+hide/show, host loss/recovery, and pending reads. Measure the same built binary
+with owned synthetic fixtures before/hidden/after restoration (idle and log burst),
+report elapsed settling interval, CPU/RSS and renderer/platform; never use
+source counts or a saved PNG as measured resource savings.
+
 ### Actual lifecycle routes / readiness
 
 OS `WindowEvent::CloseRequested` and `request-close` enter the same controller.

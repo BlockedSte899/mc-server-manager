@@ -15,4 +15,6 @@ export global DesktopModel {
     callback quit();
     callback preferences-changed();
     callback test-notification();
+    // Desktop -> presentation bridge; only after a successful explicit transition.
+    callback presentation-visibility-changed(bool);
 }

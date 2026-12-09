@@ -103,6 +103,7 @@ struct Caches {
     metrics: Arc<Mutex<HashMap<String, (f32, i32)>>>,
     icons: Arc<Mutex<IconCache>>,
     refresh: Arc<Mutex<Refresh>>,
+    visibility: Arc<crate::desktop::presentation::Visibility>,
 }
 
 #[derive(Default)]
@@ -292,6 +293,47 @@ pub(crate) fn connect_with_stage5d_dependencies(
     crate::backups_view::connect(window, state.clone(), server_view.clone());
     let console_presentation = crate::console_presentation::connect(window);
     let logs_presentation = crate::console_presentation::connect_logs(window);
+    window
+        .global::<crate::DesktopModel>()
+        .on_presentation_visibility_changed({
+            let state = state.clone();
+            let weak = weak.clone();
+            let caches = caches.clone();
+            let view = server_view.clone();
+            let files = files_view.clone();
+            move |visible| {
+                // This callback is an internal adapter, not authority to change
+                // native visibility or pause any service.
+                if state.ui_visible.load(std::sync::atomic::Ordering::Acquire) != visible {
+                    return;
+                }
+                caches.visibility.set(visible);
+                let Some(app) = weak.upgrade() else { return };
+                view.presentation_visibility_changed(&app, visible);
+                if visible {
+                    // Hidden Exit/stopped events retire readings without
+                    // projecting them. Reconcile before any asynchronous card
+                    // refresh (or another metrics event) can mask stale values.
+                    app.global::<crate::ConsoleStats>().invoke_refresh();
+                    spawn_refresh(state.clone(), weak.clone(), caches.clone());
+                    files.resume_thumbnails(&app);
+                } else {
+                    if let Ok(mut icons) = caches.icons.lock() {
+                        icons.clear();
+                    }
+                    let rows = app.global::<crate::ServersModel>().get_items();
+                    for (index, mut row) in rows.iter().enumerate() {
+                        if row.icon.size().width != 0 {
+                            row.icon = Default::default();
+                            rows.set_row_data(index, row);
+                        }
+                    }
+                    app.global::<crate::ConsoleModel>().invoke_suspend_output();
+                    app.global::<crate::LogsModel>().invoke_suspend_output();
+                    files.suspend_thumbnails(&app);
+                }
+            }
+        });
     let provision_view =
         crate::provision_view::connect(window, state.clone(), provision_dependencies);
     crate::display_name_view::connect(window, state.clone());
@@ -616,12 +658,18 @@ fn apply_event(state: &Arc<CoreState>, caches: &Caches, weak: &Weak<AppWindow>, 
                 cache.insert(m.id.clone(), (cpu, mem));
             }
             let id = m.id.clone();
+            if !state.ui_visible.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
             update_row(&app, &id, |item| {
                 item.cpu_percent = cpu;
                 item.mem_used_mib = mem;
             });
         }
         SinkEvent::Players { id, names, max: _ } | SinkEvent::PlayersScoped { id, names, .. } => {
+            if !state.ui_visible.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
             let online = names.len() as i32;
             update_row(&app, &id, |item| item.players_online = online);
         }
@@ -686,6 +734,12 @@ fn mem_field(mem_bytes: Option<u64>) -> i32 {
 /// Spawns [`refresh`] on the tokio runtime (safe from the UI thread: the
 /// runtime context is entered for the whole event loop).
 fn spawn_refresh(state: Arc<CoreState>, weak: Weak<AppWindow>, caches: Caches) {
+    if caches.visibility.ticket().is_none()
+        || !state.ui_visible.load(std::sync::atomic::Ordering::Acquire)
+        || state.quitting.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
     {
         let Ok(mut phase) = caches.refresh.lock() else {
             return;
@@ -794,7 +848,20 @@ fn publish_cards(
     drop(installed);
     app.global::<crate::ServersModel>()
         .set_items(slint::ModelRc::new(VecModel::from(items)));
-    crate::server_view::sync_header(app);
+    crate::server_view::sync_header_fields(app);
+    // This is AFTER both publication fences and row/header installation.
+    // The synchronous restore refresh handles stopped readings immediately,
+    // but running player counts need the newly accepted card snapshot too.
+    // Do not double-refresh through sync_header, or format hidden/other routes.
+    let selected = app.global::<crate::ServerView>().get_server_id();
+    if state.ui_visible.load(std::sync::atomic::Ordering::Acquire)
+        && app.window().is_visible()
+        && app.global::<crate::Nav>().get_current_screen() == "server"
+        && !selected.is_empty()
+        && app.global::<crate::Nav>().get_server_id() == selected
+    {
+        app.global::<crate::ConsoleStats>().invoke_refresh();
+    }
     true
 }
 
@@ -830,16 +897,25 @@ pub(crate) fn publish_created_cards(
 /// Rebuilds the whole card model off the UI thread, then swaps it in on the
 /// UI thread through the same fenced publication used by Create/Import.
 async fn refresh(state: &Arc<CoreState>, weak: &Weak<AppWindow>, caches: &Caches) {
+    let Some(ticket) = caches.visibility.ticket() else {
+        return;
+    };
+    if !state.ui_visible.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let Ok(snapshot) = scan_cards(state).await else {
         return;
     };
-    if !snapshot.current(state) {
+    if !snapshot.current(state) || !caches.visibility.current(ticket) {
         return;
     }
     let settings = snapshot.settings.clone();
     let metas = snapshot.metas.clone();
     let mut statuses: HashMap<String, StatusInfo> = HashMap::new();
     for meta in &metas {
+        if !caches.visibility.current(ticket) {
+            return;
+        }
         statuses.insert(
             meta.id.clone(),
             process::status(&state.process, &meta.id).await,
@@ -867,10 +943,17 @@ async fn refresh(state: &Arc<CoreState>, weak: &Weak<AppWindow>, caches: &Caches
         let settings = settings.clone();
         let metas = metas.clone();
         let caches = caches.clone();
-        move || collect_icons(&settings, &metas, &caches.icons)
+        move || {
+            collect_icons_if_current(&settings, &metas, &caches.icons, || {
+                caches.visibility.current(ticket)
+            })
+        }
     })
     .await
     .unwrap_or_default();
+    if !caches.visibility.current(ticket) {
+        return;
+    }
 
     let metrics: HashMap<String, (f32, i32)> = caches
         .metrics
@@ -883,11 +966,17 @@ async fn refresh(state: &Arc<CoreState>, weak: &Weak<AppWindow>, caches: &Caches
     let (delivered, done) = tokio::sync::oneshot::channel::<()>();
     let state = state.clone();
     let weak = weak.clone();
+    let visibility = caches.visibility.clone();
     if slint::invoke_from_event_loop(move || {
         // Release the single-flight worker only after the queued snapshot
         // is consumed or discarded, not just after scheduling this closure.
         let _delivery = delivered;
         let Some(app) = weak.upgrade() else { return };
+        if !visibility.current(ticket)
+            || !state.ui_visible.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         let images: HashMap<String, slint::Image> = icons
             .iter()
             .filter(|(_, entry)| entry.allowed(strict))
@@ -910,6 +999,11 @@ pub(crate) fn refresh_for_test(
     weak: Weak<AppWindow>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move { refresh(&state, &weak, &Caches::default()).await })
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn card_stats_publication_checks() {
+    tests::card_stats_publication_checks();
 }
 
 /// Builds the UI card rows from service-side snapshots.
@@ -981,16 +1075,29 @@ fn build_items(
 
 /// Returns the (id → decoded icon) map for all servers, re-decoding a file
 /// only when its mtime changed since the last refresh.
+#[cfg(test)]
 fn collect_icons(
     settings: &crate::services::settings::Settings,
     metas: &[manager::ServerMeta],
     cache: &Mutex<IconCache>,
+) -> HashMap<String, IconEntry> {
+    collect_icons_if_current(settings, metas, cache, || true)
+}
+
+fn collect_icons_if_current(
+    settings: &crate::services::settings::Settings,
+    metas: &[manager::ServerMeta],
+    cache: &Mutex<IconCache>,
+    current: impl Fn() -> bool,
 ) -> HashMap<String, IconEntry> {
     let mut out = HashMap::new();
     let mut next = IconCache::new();
     let mut remaining = CARD_ICON_BYTES;
     let strict = settings.require_64px_server_icons;
     for meta in metas {
+        if !current() {
+            return HashMap::new();
+        }
         if out.len() >= CARD_ICON_COUNT || remaining < 4 {
             break;
         }
@@ -1040,6 +1147,9 @@ fn collect_icons(
                 ) else {
                     continue;
                 };
+                if !current() {
+                    return HashMap::new();
+                }
                 let Ok(Some(image)) =
                     crate::services::server::config::icon_for_display(&bytes, strict)
                 else {
@@ -1064,6 +1174,11 @@ fn collect_icons(
         out.insert(meta.id.clone(), entry);
     }
     if let Ok(mut cache) = cache.lock() {
+        // Check while holding the cache lock: hide sets the generation BEFORE
+        // clearing this cache, so a cancelled decoder cannot refill it.
+        if !current() {
+            return HashMap::new();
+        }
         *cache = next;
     }
     out
@@ -1104,6 +1219,181 @@ mod tests {
     use super::*;
     use crate::services::settings::Settings;
     use manager::ServerMeta;
+
+    /// Runs on the existing single-backend test chain. Only synthetic rows and
+    /// inventory fences: no OS process, metrics sampler, disk scan or network.
+    #[cfg(unix)]
+    pub(super) fn card_stats_publication_checks() {
+        use crate::{ConsoleModel, ConsoleStats, EditorModel, Nav, ServerView, ServersModel};
+        use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            servers_dir: fixture.path().to_string_lossy().into_owned(),
+            notify_desktop: false,
+            ..Default::default()
+        };
+        let state = Arc::new(CoreState::new(settings.clone()));
+        let app = AppWindow::new().unwrap();
+        crate::console_stats::connect(&app, state.clone(), Default::default());
+        app.show().unwrap();
+        app.global::<Nav>().set_current_screen("server".into());
+        app.global::<Nav>().set_server_id("a".into());
+        app.global::<ServerView>().invoke_select_identity("a".into());
+        let console = app.global::<ConsoleModel>();
+        console.set_command("retained command".into());
+        console.set_query("retained query".into());
+        console.set_following(false);
+        console.set_selection_held(true);
+        app.global::<EditorModel>().set_content("retained draft".into());
+        let stats = app.global::<ConsoleStats>();
+        let inventory = || CardInventory {
+            settings: settings.clone(),
+            epoch: state.directory_epoch.load(Acquire),
+            revision: state.servers_revision.load(Acquire),
+            metas: vec![meta("a", "Alpha", 2048), meta("b", "Beta", 1024)],
+            origins: HashMap::new(),
+        };
+        let rows = |metas, counts: [i32; 2]| {
+            build_items(
+                metas,
+                [
+                    ("a".into(), status("running")),
+                    ("b".into(), status("running")),
+                ]
+                .into_iter()
+                .collect(),
+                [("a".into(), counts[0]), ("b".into(), counts[1])]
+                    .into_iter()
+                    .collect(),
+                &HashMap::new(),
+                &HashMap::new(),
+            )
+        };
+        let publish = |snapshot, counts| {
+            publish_cards(&app, &state, snapshot, |metas| rows(metas, counts))
+        };
+        assert!(publish(inventory(), [1, 10]));
+        assert_eq!(stats.get_players(), "1");
+        assert_eq!(app.global::<ServerView>().get_status(), "running");
+
+        app.hide().unwrap();
+        state.ui_visible.store(false, Release);
+        // Commit publication can still install authoritative metadata hidden;
+        // the post-publication formatting hook must remain dormant.
+        assert!(publish(inventory(), [2, 20]));
+        assert_eq!(stats.get_players(), "1");
+        state.ui_visible.store(true, Release);
+        assert!(publish(inventory(), [3, 30]));
+        assert_eq!(
+            stats.get_players(),
+            "1",
+            "native visibility is required too"
+        );
+        app.show().unwrap();
+        // Model the immediate restore refresh before the next accepted
+        // inventory, as in the production restore path. No event-loop yield.
+        stats.invoke_refresh();
+        assert_eq!(stats.get_players(), "3");
+
+        // An accidental refresh even against unchanged rows would erase this
+        // sentinel, so rejection tests check absence of formatting, not merely
+        // absence of a different count in the rejected inventory.
+        stats.set_players("retained across rejection".into());
+        let stale = inventory();
+        state.directory_epoch.fetch_add(1, AcqRel);
+        assert!(!publish(stale, [99, 99]));
+        assert_eq!(stats.get_players(), "retained across rejection");
+        // Exercise the second fence too, not only admission of an old epoch.
+        assert!(!publish_cards(&app, &state, inventory(), |metas| {
+            state.servers_revision.fetch_add(1, AcqRel);
+            rows(metas, [98, 98])
+        }));
+        assert_eq!(stats.get_players(), "retained across rejection");
+        assert_eq!(
+            app.global::<ServersModel>()
+                .get_items()
+                .row_data(0)
+                .unwrap()
+                .players_online,
+            3
+        );
+        assert!(publish(inventory(), [4, 40]));
+        // Immediate assertion: no timer/metrics event can mask a missing hook.
+        assert_eq!(stats.get_players(), "4");
+
+        app.global::<Nav>().set_current_screen("settings".into());
+        assert!(publish(inventory(), [5, 50]));
+        assert_eq!(
+            stats.get_players(),
+            "4",
+            "other routes do not format stats"
+        );
+        app.global::<Nav>().set_current_screen("server".into());
+        app.global::<Nav>().set_server_id("b".into());
+        app.global::<ServerView>().invoke_select_identity("b".into());
+        assert!(publish(inventory(), [6, 60]));
+        assert_eq!(
+            stats.get_players(),
+            "60",
+            "use the current selected server"
+        );
+        app.global::<Nav>().set_server_id("a".into());
+        assert!(publish(inventory(), [7, 70]));
+        assert_eq!(
+            stats.get_players(),
+            "60",
+            "mismatched selection is not projected"
+        );
+        app.global::<Nav>().set_server_id("b".into());
+        assert!(publish(inventory(), [8, -1]));
+        assert_eq!(
+            stats.get_players(),
+            "—",
+            "missing current player data clears known count"
+        );
+        assert_eq!(console.get_command(), "retained command");
+        assert_eq!(console.get_query(), "retained query");
+        assert!(!console.get_following());
+        assert!(console.get_selection_held());
+        assert_eq!(app.global::<EditorModel>().get_content(), "retained draft");
+        app.global::<Nav>().set_server_id("".into());
+        app.global::<ServerView>().invoke_select_identity("".into());
+        stats.set_players("no selected server".into());
+        assert!(publish(inventory(), [9, 90]));
+        assert_eq!(stats.get_players(), "no selected server");
+        app.hide().unwrap();
+    }
+
+    #[test]
+    fn retired_icon_worker_cannot_refill_evicted_cache() {
+        let (mut settings, dir) = test_settings();
+        settings.require_64px_server_icons = false;
+        let folder = settings.server_folder("srv");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("server-icon.png");
+        write_test_png(&path, &[[7, 7, 7, 255]; 4]);
+        let original = std::fs::read(&path).unwrap();
+        let visibility = crate::desktop::presentation::Visibility::default();
+        let ticket = visibility.ticket().unwrap();
+        let checks = Cell::new(0);
+        let cache = Mutex::new(IconCache::new());
+        let icons =
+            collect_icons_if_current(&settings, &[meta("srv", "Srv", 1024)], &cache, || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 3 {
+                    // After decode, just before cache installation under its lock.
+                    visibility.set(false);
+                    visibility.set(true);
+                }
+                visibility.current(ticket)
+            });
+        assert_eq!(checks.get(), 3);
+        assert!(icons.is_empty());
+        assert!(cache.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// A minimal valid meta with the given id/name.
     fn meta(id: &str, name: &str, max_ram: i64) -> ServerMeta {
