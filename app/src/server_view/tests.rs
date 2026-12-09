@@ -557,7 +557,10 @@ async fn checks() -> (AppWindow, crate::desktop::Desktop, Arc<CoreState>) {
     assert!(!app.get_desktop_window_visible());
     assert!(!poll_allowed(&app, &core));
     assert_eq!(console.get_pages(), retained_console_pages);
-    assert!(console.get_selection_held(), "native selection is not disposable");
+    assert!(
+        console.get_selection_held(),
+        "native selection is not disposable"
+    );
     bridge.server_view().event(
         &app,
         &SinkEvent::ConsoleRecord {

@@ -953,7 +953,11 @@ impl ServerBridge {
     pub fn flush(&self, app: &AppWindow) {
         // Keep the ordered console state/live markers, but do not clone,
         // lowercase, filter and republish up to 8000 rows while in the tray.
-        if !self.core.ui_visible.load(std::sync::atomic::Ordering::Acquire) {
+        if !self
+            .core
+            .ui_visible
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
         let Ok(mut d) = self.data.lock() else {
@@ -1096,7 +1100,10 @@ impl ServerBridge {
 
     fn refresh_logs(&self, app: &AppWindow) {
         if app.global::<Nav>().get_current_screen() != "server"
-            || !self.core.ui_visible.load(std::sync::atomic::Ordering::Acquire)
+            || !self
+                .core
+                .ui_visible
+                .load(std::sync::atomic::Ordering::Acquire)
         {
             return;
         }
@@ -1118,7 +1125,11 @@ impl ServerBridge {
             }
             d.logs_inflight = true;
             d.logs_pending = false;
-            (d.console.server.clone(), d.selection, d.presentation_generation)
+            (
+                d.console.server.clone(),
+                d.selection,
+                d.presentation_generation,
+            )
         };
         app.global::<LogsModel>().set_loading(true);
         let b = self.clone();
@@ -1160,7 +1171,8 @@ impl ServerBridge {
                 let Some(app) = b.weak.upgrade() else {
                     return;
                 };
-                let (same_selection, same_presentation, pending) = if let Ok(mut d) = b.data.lock() {
+                let (same_selection, same_presentation, pending) = if let Ok(mut d) = b.data.lock()
+                {
                     d.logs_inflight = false;
                     (
                         d.selection == selection,

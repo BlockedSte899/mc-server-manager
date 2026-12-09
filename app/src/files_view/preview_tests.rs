@@ -103,7 +103,8 @@ pub(super) async fn checks() {
     };
     assert_eq!(card_icon().size().width, 64);
     let (old_card_ready, old_card_release) = core.refresh_delivery.arm();
-    app.global::<crate::SettingsModel>().invoke_server_icon_policy_changed();
+    app.global::<crate::SettingsModel>()
+        .invoke_server_icon_policy_changed();
     tokio::time::timeout(Duration::from_secs(5), old_card_ready)
         .await
         .unwrap()
@@ -140,7 +141,10 @@ pub(super) async fn checks() {
         "queued old generation cannot repaint"
     );
     fresh_card_release.send(()).unwrap();
-    until("fresh restored card icon", || card_icon().size().width == 64).await;
+    until("fresh restored card icon", || {
+        card_icon().size().width == 64
+    })
+    .await;
     assert_eq!(
         &card_icon().to_rgba8().unwrap().as_bytes()[..4],
         &[0, 255, 0, 255]

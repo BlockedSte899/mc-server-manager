@@ -297,7 +297,11 @@ impl FilesController {
     }
 
     pub(super) fn thumbnail_range(&self, app: &AppWindow, first: i32, last: i32) {
-        if !self.core.ui_visible.load(std::sync::atomic::Ordering::Acquire) {
+        if !self
+            .core
+            .ui_visible
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
         let Some(snapshot) = self.snapshot() else {

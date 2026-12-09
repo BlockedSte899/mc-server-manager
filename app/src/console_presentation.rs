@@ -326,7 +326,11 @@ macro_rules! connect_channel {
                     let m = app.global::<$model>();
                     // A manual viewport/native selection can contain historical
                     // text no longer in the bounded ring. It is NOT disposable.
-                    if disposable(m.get_following(), m.get_selection_held(), m.get_pinned_page()) {
+                    if disposable(
+                        m.get_following(),
+                        m.get_selection_held(),
+                        m.get_pinned_page(),
+                    ) {
                         m.invoke_reset_output();
                     }
                 }

@@ -90,10 +90,11 @@ pub(crate) async fn checks() -> (AppWindow, Desktop, Arc<CoreState>) {
     let backend = Rc::new(FakeBackend::default());
     let desktop = connect_with_backend(&app, core.clone(), Arc::new(StderrSink), backend.clone());
     let transitions = Rc::new(RefCell::new(Vec::new()));
-    app.global::<DesktopModel>().on_presentation_visibility_changed({
-        let transitions = transitions.clone();
-        move |visible| transitions.borrow_mut().push(visible)
-    });
+    app.global::<DesktopModel>()
+        .on_presentation_visibility_changed({
+            let transitions = transitions.clone();
+            move |visible| transitions.borrow_mut().push(visible)
+        });
     app.global::<DesktopModel>().invoke_preferences_changed();
     app.global::<SettingsModel>().set_notify_desktop(true);
     app.global::<DesktopModel>().invoke_test_notification();
@@ -120,11 +121,7 @@ pub(crate) async fn checks() -> (AppWindow, Desktop, Arc<CoreState>) {
     assert_eq!(*transitions.borrow(), [false, true]);
     first(Event::Show);
     tick().await;
-    assert_eq!(
-        *transitions.borrow(),
-        [false, true],
-        "show is idempotent"
-    );
+    assert_eq!(*transitions.borrow(), [false, true], "show is idempotent");
     assert_eq!(
         app.global::<ConsoleModel>().get_command(),
         "preserved console draft"
