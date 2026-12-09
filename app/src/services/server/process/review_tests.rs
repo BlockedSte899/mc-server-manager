@@ -98,6 +98,7 @@ async fn full_restore_retires_prechecked_aba_watchdog_and_console_under_reservat
             &meta,
             Arc::default(),
             Some(&ticket),
+            None,
         )
         .await;
         assert_eq!(result.unwrap_err(), "Watchdog instance was superseded");
