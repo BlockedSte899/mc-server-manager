@@ -40,6 +40,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Rust clippy
         shell: bash
+        env:
+          RUST_BACKTRACE: '1'
         run: |
           if cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee "$RUNNER_TEMP/brassmc-clippy.log"; then
             exit 0
