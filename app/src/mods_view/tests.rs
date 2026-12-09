@@ -442,7 +442,7 @@ pub(crate) async fn checks() {
     let (search_tx, mut search_rx) = tokio::sync::mpsc::unbounded_channel();
     let (gal_tx, mut gal_rx) = tokio::sync::mpsc::unbounded_channel();
     let (pick_tx, mut pick_rx) =
-        tokio::sync::mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<Option<String>>>();
+        tokio::sync::mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<Option<PathBuf>>>();
     let stub = Arc::new(Stub {
         browser_fail: AtomicBool::new(false),
         opened: Mutex::default(),
@@ -524,6 +524,7 @@ pub(crate) async fn checks() {
             let publication = publication.clone();
             move |kind, publish| hold_publication(&publication, kind, publish)
         }),
+        before_native_commit: Arc::new(|| {}),
         media_waiting: Arc::new(|| {}),
         icon_attempt: Arc::new(|| {}),
         before_image_decode: Arc::new(|_, _| {}),
@@ -552,6 +553,9 @@ pub(crate) async fn checks() {
         Default::default(),
         deps,
     );
+    // run() installs this owner after bridge::connect too. Registration alone
+    // performs no inspect/download and all fixture settings point at temp data.
+    let _core_change = crate::core_change_view::connect(&app, core.clone());
     app.show().unwrap();
     until("server cards", || app.get_server_count() == 4).await;
     for id in ["plain", "proxy"] {
@@ -583,7 +587,7 @@ pub(crate) async fn checks() {
         .recv()
         .await
         .unwrap()
-        .send(Some(local.to_string_lossy().into_owned()))
+        .send(Some(local.clone()))
         .unwrap();
     settled(&app).await;
     assert_eq!(app.get_mods_installed_count(), 1);
@@ -642,7 +646,7 @@ pub(crate) async fn checks() {
         .recv()
         .await
         .unwrap()
-        .send(Some(local.to_string_lossy().into_owned()))
+        .send(Some(local.clone()))
         .unwrap();
     settled(&app).await;
     click(&app, "ModsTab::local");
@@ -650,7 +654,7 @@ pub(crate) async fn checks() {
         .recv()
         .await
         .unwrap()
-        .send(Some(local.to_string_lossy().into_owned()))
+        .send(Some(local.clone()))
         .unwrap();
     settled(&app).await;
     assert!(root.join("alpha/mods/local (1).jar").exists());
@@ -659,7 +663,7 @@ pub(crate) async fn checks() {
         .recv()
         .await
         .unwrap()
-        .send(Some(zip.to_string_lossy().into_owned()))
+        .send(Some(zip.clone()))
         .unwrap();
     settled(&app).await;
     assert!(root.join("alpha/mods/artifact.zip").exists());
@@ -913,13 +917,13 @@ pub(crate) async fn checks() {
     open_installed(&app, "beta").await;
     assert_eq!(app.get_mods_folder(), "plugins");
     open(&app, "alpha", &mut search_rx).await;
-    let _ = late.send(Some(local.to_string_lossy().into_owned()));
+    let _ = late.send(Some(local.clone()));
     turn().await;
     assert!(!root.join("beta/plugins").exists());
     click(&app, "ModsTab::local");
     let late = pick_rx.recv().await.unwrap();
     click(&app, "ModsTab::cancel-work");
-    let _ = late.send(Some(local.to_string_lossy().into_owned()));
+    let _ = late.send(Some(local.clone()));
     settled(&app).await;
     assert!(!root.join("alpha/mods/local (2).jar").exists());
     // Admission persists inside an already-running blocking transaction even
@@ -974,7 +978,7 @@ pub(crate) async fn checks() {
     )
     .await
     .unwrap();
-    let _ = late.send(Some(local.to_string_lossy().into_owned()));
+    let _ = late.send(Some(local.clone()));
     until("epoch picker dismissed", || !app.get_mods_picking()).await;
     assert!(!app.get_mods_ready());
     assert!(!next_root.join("alpha/mods").exists());
@@ -995,9 +999,356 @@ pub(crate) async fn checks() {
         b"preserve editor"
     );
     hidden_work_checks(&app, &core, &root, &publication).await;
+    native_drop_checks(&app, &core, &root, &_bridge, &gate, &publication).await;
     assert!(core.process.running.lock().await.is_empty());
     app.hide().unwrap();
     review_regressions().await;
+}
+
+// Synthetic WindowEvents through the SOLE production router. Local temporary
+// JARs only: this does not test a file manager, OLE/XDND or native Wayland.
+async fn native_drop_checks(
+    app: &AppWindow,
+    core: &CoreState,
+    root: &std::path::Path,
+    bridge: &crate::bridge::Bridge,
+    gate: &Arc<Mutex<Option<Arc<Gate>>>>,
+    publication: &PublicationSlot,
+) {
+    use slint::winit_030::winit::event::WindowEvent as NativeEvent;
+    let native = crate::native_events::Router::new(
+        bridge.files_view().clone(),
+        bridge.details_view().clone(),
+        bridge.mods_view().clone(),
+    );
+    let source_root = root.parent().unwrap().join("native-drop-fixtures");
+    fs::create_dir(&source_root).unwrap();
+    let source = source_root.join("native.jar");
+    jar(&source, &[("fixture", b"native copied, never moved")]);
+    let source_bytes = fs::read(&source).unwrap();
+    let m = app.global::<ModsModel>();
+    let drop = NativeEvent::DroppedFile(source.clone());
+    let hover = NativeEvent::HoveredFile(source.clone());
+    for (id, folder) in [("alpha", "mods"), ("beta", "plugins")] {
+        open_installed(app, id).await;
+        native.event(app, &hover);
+        assert!(app.get_mods_dragging());
+        native.event(app, &NativeEvent::HoveredFileCancelled);
+        assert!(!app.get_mods_dragging());
+        // Multiple files observed before admission fail closed: nothing copied.
+        native.event(app, &drop);
+        native.event(app, &drop);
+        turn().await;
+        assert!(!root.join(id).join(folder).join("native.jar").exists());
+        assert!(m.get_error().contains("one JAR"));
+        m.invoke_dismiss_error();
+        let barrier = Arc::new(Gate::new());
+        *gate.lock().unwrap() = Some(barrier.clone());
+        native.event(app, &drop);
+        until("native single admitted", || {
+            barrier.entered.load(Ordering::Acquire)
+        })
+        .await;
+        assert!(app.get_mods_busy());
+        assert!(!root.join(id).join(folder).join("native.jar").exists());
+        assert!(!app
+            .global::<ToastsModel>()
+            .get_items()
+            .iter()
+            .any(|t| { t.kind == "success" && t.message == "Installed native.jar" }));
+        barrier.release();
+        settled(app).await;
+        assert_eq!(
+            fs::read(root.join(id).join(folder).join("native.jar")).unwrap(),
+            source_bytes
+        );
+        assert_eq!(fs::read(&source).unwrap(), source_bytes);
+        // Existing destination is not overwritten; service supplies a suffix.
+        native.event(app, &drop);
+        turn().await;
+        settled(app).await;
+        assert_eq!(
+            fs::read(root.join(id).join(folder).join("native (1).jar")).unwrap(),
+            source_bytes
+        );
+        // Avoid a previous actual result confusing the next pending-result check.
+        app.global::<ToastsModel>().set_items(ModelRc::default());
+    }
+    open_installed(app, "alpha").await;
+    let blocked = source_root.join("blocked.jar");
+    jar(&blocked, &[("fixture", b"must not be published")]);
+    let blocked_bytes = fs::read(&blocked).unwrap();
+    let blocked_drop = NativeEvent::DroppedFile(blocked.clone());
+    // Wrong route, workspace, modal, hidden and busy states never admit IO.
+    app.global::<ServerView>()
+        .invoke_select_tab("console".into());
+    native.event(app, &blocked_drop);
+    turn().await;
+    open_installed(app, "alpha").await;
+    show_search(app);
+    native.event(app, &hover);
+    assert!(!app.get_mods_dragging());
+    native.event(app, &blocked_drop);
+    turn().await;
+    show_installed(app);
+    for flag in ["loading", "picking", "busy", "modal", "viewer", "hidden"] {
+        match flag {
+            "loading" => m.set_loading(true),
+            "picking" => m.set_picking(true),
+            "busy" => m.set_busy(true),
+            "modal" => m.set_delete_confirm(true),
+            "viewer" => m.set_viewer_index(0),
+            _ => core.ui_visible.store(false, Ordering::Release),
+        }
+        native.event(app, &blocked_drop);
+        turn().await;
+        m.set_loading(false);
+        m.set_picking(false);
+        m.set_busy(false);
+        m.set_delete_confirm(false);
+        m.set_viewer_index(-1);
+        core.ui_visible.store(true, Ordering::Release);
+    }
+    assert!(!root.join("alpha/mods/blocked.jar").exists());
+    // Queue admission is invalidated before its timer (including scope ABA).
+    for retire in ["cancel", "close", "route", "screen", "workspace"] {
+        open_installed(app, "alpha").await;
+        native.event(app, &blocked_drop);
+        match retire {
+            "cancel" => native.event(app, &NativeEvent::HoveredFileCancelled),
+            "close" => native.event(app, &NativeEvent::CloseRequested),
+            "workspace" => {
+                show_search(app);
+                show_installed(app);
+            }
+            "screen" => {
+                app.global::<Nav>().invoke_show_screen("settings".into());
+                app.global::<Nav>().invoke_show_screen("server".into());
+            }
+            _ => {
+                app.global::<ServerView>().invoke_back();
+                open_installed(app, "alpha").await;
+            }
+        }
+        turn().await;
+        assert!(!root.join("alpha/mods/blocked.jar").exists());
+    }
+    for name in [
+        "invalid.zip",
+        "invalid.jar.disabled",
+        "not-an-archive.jar",
+        "directory.jar",
+    ] {
+        let path = source_root.join(name);
+        if name == "directory.jar" {
+            fs::create_dir(&path).unwrap();
+        } else {
+            fs::write(&path, b"invalid archive").unwrap();
+        }
+        native.event(app, &NativeEvent::DroppedFile(path));
+        turn().await;
+        settled(app).await;
+        assert!(!root.join("alpha/mods").join(name).exists());
+        assert!(!m.get_error().is_empty());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::{ffi::OsStringExt, fs::symlink};
+        let path = source_root.join(std::ffi::OsString::from_vec(b"bad-\xff.jar".to_vec()));
+        jar(&path, &[("fixture", b"invalid filename")]);
+        native.event(app, &NativeEvent::DroppedFile(path.clone()));
+        turn().await;
+        assert!(!root
+            .join("alpha/mods")
+            .join(path.file_name().unwrap())
+            .exists());
+        let link = source_root.join("symlink-parent");
+        symlink(&source_root, &link).unwrap();
+        native.event(app, &NativeEvent::DroppedFile(link.join("blocked.jar")));
+        turn().await;
+        settled(app).await;
+        assert!(m.get_error().contains("symlink"));
+        assert!(!root.join("alpha/mods/blocked.jar").exists());
+    }
+    for retire in [
+        "workspace",
+        "route",
+        "screen",
+        "epoch",
+        "hidden",
+        "second-file",
+        "cancel-work",
+    ] {
+        open_installed(app, "alpha").await;
+        let barrier = Arc::new(Gate::new());
+        *gate.lock().unwrap() = Some(barrier.clone());
+        native.event(app, &blocked_drop);
+        until("native worker held", || {
+            barrier.entered.load(Ordering::Acquire)
+        })
+        .await;
+        match retire {
+            "workspace" => show_search(app),
+            "route" => app.global::<ServerView>().invoke_back(),
+            "screen" => app.global::<Nav>().invoke_show_screen("settings".into()),
+            "epoch" => {
+                core.directory_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            "hidden" => {
+                core.ui_visible.store(false, Ordering::Release);
+                m.invoke_suspend_search();
+            }
+            "second-file" => native.event(app, &blocked_drop),
+            _ => m.invoke_cancel_work(),
+        }
+        if retire == "screen" {
+            // This fixture now has run()'s real Nav owner, not a no-op callback.
+            assert!(bridge.mods_view().session().native_drops.work.is_none());
+        }
+        barrier.release();
+        until("native reservation released", || {
+            !core.process.busy("alpha")
+        })
+        .await;
+        turn().await;
+        core.ui_visible.store(true, Ordering::Release);
+        m.invoke_window_shown();
+        assert!(!root.join("alpha/mods/blocked.jar").exists(), "{retire}");
+        assert_eq!(fs::read(&blocked).unwrap(), blocked_bytes);
+    }
+    open_installed(app, "alpha").await;
+    // Actual durable success with its UI publication withheld: workspace ABA
+    // retires the report, not the already committed file. Never pretend rollback.
+    let queued = source_root.join("late-result.jar");
+    jar(&queued, &[("fixture", b"durable before UI delivery")]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    *publication.lock().unwrap() = Some(("work", tx));
+    native.event(app, &NativeEvent::DroppedFile(queued.clone()));
+    let publish = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(root.join("alpha/mods/late-result.jar").exists());
+    assert!(queued.exists());
+    show_search(app);
+    show_installed(app);
+    publish();
+    settled(app).await;
+    assert!(!app
+        .global::<ToastsModel>()
+        .get_items()
+        .iter()
+        .any(|t| t.kind == "success" && t.message == "Installed late-result.jar"));
+    native_route_snapshot_without_nav_owner_checks().await;
+}
+
+// Deliberately *no* core_change/ServerBridge navigation owner here. This is an
+// independent fail-closed test, not a substitute for the fully wired router
+// fixture above: the actual service precommit must read a fresh UI snapshot.
+async fn native_route_snapshot_without_nav_owner_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("servers");
+    fs::create_dir(&root).unwrap();
+    metadata(&root, "alpha", "fabric");
+    let core = Arc::new(CoreState::new(Settings {
+        servers_dir: root.to_string_lossy().into_owned(),
+        notify_desktop: false,
+        ..Default::default()
+    }));
+    core.ui_visible.store(true, Ordering::Release);
+    let app = AppWindow::new().unwrap();
+    let commit_gate = Arc::new(Mutex::new(None::<Arc<Gate>>));
+    let (controller, timer) = connect(
+        &app,
+        core.clone(),
+        ModsDependencies {
+            catalog: Arc::new(OfflineCatalog),
+            game_versions: Arc::new(|| Box::pin(async { Ok(vec![]) })),
+            image: Arc::new(|_| Box::pin(async { Err("offline fixture".into()) })),
+            before_native_commit: Arc::new({
+                let gate = commit_gate.clone();
+                move || {
+                    let current = gate.lock().unwrap().take();
+                    if let Some(gate) = current {
+                        gate.wait();
+                    }
+                }
+            }),
+            ..Default::default()
+        },
+    );
+    for transition in [
+        "screen-away",
+        "screen-aba",
+        "tab-away",
+        "tab-aba",
+        "raw-screen-away",
+        "raw-tab-away",
+        "identity-aba",
+    ] {
+        app.global::<ModsModel>().invoke_close();
+        app.global::<Nav>().invoke_show_screen("server".into());
+        app.global::<ServerView>().invoke_show_tab("mods".into());
+        app.global::<ServerView>()
+            .invoke_select_identity("alpha".into());
+        app.global::<ModsModel>().invoke_open("alpha".into());
+        settled(&app).await;
+        assert!(app.get_mods_ready());
+        let source = temp.path().join(format!("{transition}.jar"));
+        jar(
+            &source,
+            &[("fixture", b"source retained across rejected publication")],
+        );
+        let original = fs::read(&source).unwrap();
+        let gate = Arc::new(Gate::new());
+        *commit_gate.lock().unwrap() = Some(gate.clone());
+        controller.dropped_file(&app, source.clone());
+        until("native service precommit held after staging", || {
+            gate.entered.load(Ordering::Acquire)
+        })
+        .await;
+        let destination = root.join("alpha/mods").join(source.file_name().unwrap());
+        assert!(!destination.exists());
+        match transition {
+            "screen-away" => app.global::<Nav>().invoke_show_screen("settings".into()),
+            "screen-aba" => {
+                app.global::<Nav>().invoke_show_screen("settings".into());
+                app.global::<Nav>().invoke_show_screen("server".into());
+            }
+            "tab-away" => app.global::<ServerView>().invoke_show_tab("console".into()),
+            "tab-aba" => {
+                app.global::<ServerView>().invoke_show_tab("console".into());
+                app.global::<ServerView>().invoke_show_tab("mods".into());
+            }
+            "raw-screen-away" => app.global::<Nav>().set_current_screen("settings".into()),
+            "raw-tab-away" => app.global::<ServerView>().set_active_tab("console".into()),
+            _ => {
+                app.global::<ServerView>()
+                    .invoke_select_identity("beta".into());
+                app.global::<ServerView>()
+                    .invoke_select_identity("alpha".into());
+            }
+        }
+        // No external handler has cancelled it: snapshot/revision validation,
+        // not an incidental callback, must reject this staged file.
+        assert!(!controller
+            .session()
+            .native_drops
+            .work
+            .as_ref()
+            .unwrap()
+            .load(Ordering::Acquire));
+        gate.release();
+        until("snapshot-rejected reservation released", || {
+            !core.process.busy("alpha")
+        })
+        .await;
+        turn().await;
+        assert!(!destination.exists(), "{transition}");
+        assert_eq!(fs::read(&source).unwrap(), original, "{transition}");
+        assert_eq!(fs::read_dir(root.join("alpha/mods")).unwrap().count(), 0);
+    }
+    timer.stop();
 }
 
 async fn gallery_workspace_checks(
@@ -1674,8 +2025,8 @@ async fn next_search(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Search>) -> S
 }
 
 async fn next_pick(
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<String>>>,
-) -> tokio::sync::oneshot::Sender<Option<String>> {
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<PathBuf>>>,
+) -> tokio::sync::oneshot::Sender<Option<PathBuf>> {
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("picker request deadline")
@@ -1689,7 +2040,7 @@ async fn queued_publication_checks(
     app: &AppWindow,
     core: &CoreState,
     searches: &mut tokio::sync::mpsc::UnboundedReceiver<Search>,
-    picks: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<String>>>,
+    picks: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<PathBuf>>>,
     images: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Reply<Vec<u8>>)>,
     block_images: &AtomicBool,
     slot: &PublicationSlot,
@@ -1786,7 +2137,7 @@ async fn interrupted_search_checks(
     app: &AppWindow,
     core: &Arc<CoreState>,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Search>,
-    picks: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<String>>>,
+    picks: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<PathBuf>>>,
     work_gate: &Mutex<Option<Arc<Gate>>>,
     root: &std::path::Path,
 ) {
@@ -2044,7 +2395,7 @@ async fn debounce_checks(
     app: &AppWindow,
     core: &Arc<CoreState>,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Search>,
-    picks: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<String>>>,
+    picks: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<PathBuf>>>,
 ) {
     let m = app.global::<ModsModel>();
     until("game catalog", || !m.get_versions_loading()).await;
@@ -2309,7 +2660,7 @@ async fn debounce_checks(
 async fn m_guarded_gallery(
     app: &AppWindow,
     galleries: &mut tokio::sync::mpsc::UnboundedReceiver<Gallery>,
-    picks: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<String>>>,
+    picks: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<PathBuf>>>,
     searches: &mut tokio::sync::mpsc::UnboundedReceiver<Search>,
 ) {
     let m = app.global::<ModsModel>();

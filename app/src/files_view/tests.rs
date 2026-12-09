@@ -694,6 +694,7 @@ pub(crate) async fn checks() {
     let native = crate::native_events::Router::new(
         bridge.files_view().clone(),
         bridge.details_view().clone(),
+        bridge.mods_view().clone(),
     );
     let drop_event = slint::winit_030::winit::event::WindowEvent::DroppedFile(source.clone());
     app.global::<ServerView>()

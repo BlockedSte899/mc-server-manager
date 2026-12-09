@@ -100,11 +100,13 @@ export global ToastsModel {
 
 export struct CommandSuggestion { name: string, hint: string }
 export global ServerView {
+    // Synchronous, independent of Nav's optional Rust callback owner.
+    out property <int> view-revision: 0;
     public function select-identity(id: string) {
-        if id != self.server-id { Nav.scope-invalidated(); self.server-id = id; }
+        if id != self.server-id { self.view-revision += 1; Nav.scope-invalidated(); self.server-id = id; }
     }
     public function show-tab(tab: string) {
-        if tab != self.active-tab { Nav.scope-invalidated(); self.active-tab = tab; }
+        if tab != self.active-tab { self.view-revision += 1; Nav.scope-invalidated(); self.active-tab = tab; }
     }
     changed server-id => { ConsoleStats.refresh(); ConsoleModel.reset-output(); }
     changed status => { ConsoleStats.refresh(); }

@@ -98,6 +98,9 @@ component ModGallery inherits Rectangle {
     }
 }
 export component ModsTab inherits Rectangle {
+    // Tab-level feedback only: native file events carry no hit coordinates.
+    border-width: ModsModel.dragging && root.available && !root.search-page ? 1px : 0px;
+    border-color: Theme.accent;
     private property <bool> available: ModsModel.ready && !ModsModel.loading && !ModsModel.busy && !ModsModel.picking && !ModsModel.delete-confirm && ModsModel.viewer-index < 0;
     private property <bool> custom-open: false;
     private property <bool> search-page: ModsModel.active-page == "search";
@@ -109,6 +112,11 @@ export component ModsTab inherits Rectangle {
                     search-tab := DashboardTab { label: @tr("Search"); icon: Icons.list; selected: root.search-page; enabled: ModsModel.ready && !ModsModel.delete-confirm; clicked => { ModsModel.select-page("search"); } }
                 }
             }
+        }
+        if ModsModel.dragging && root.available && !root.search-page : drop-hint := Text {
+            text: @tr("Drop one JAR to copy into this tab. Source is kept.");
+            accessible-label: self.text; color: Theme.accent; wrap: word-wrap;
+            vertical-stretch: 0;
         }
         if root.search-page : VerticalLayout { spacing: 8px; vertical-stretch: 0;
         filters := HorizontalLayout { spacing: 12px; vertical-stretch: 0;
@@ -181,6 +189,7 @@ export component ModsTab inherits Rectangle {
                         installed-title := SectionTitle { text: ModsModel.is-plugins ? @tr("Installed Plugins") : @tr("Installed Mods"); font-size: 16px; vertical-alignment: center; horizontal-stretch: 0; }
                         installed-count := Text { text: "\{ModsModel.installed.length}"; accessible-role: text; accessible-label: @tr("{0} installed",ModsModel.installed.length); color: Theme.fg-dim; font-size: 16px; vertical-alignment: center; horizontal-stretch: 0; }
                         Rectangle { horizontal-stretch: 1; }
+                        installed-local := FileAction { label: @tr("Local file"); icon: Icons.upload; control-height: 34px; enabled: root.available; clicked => { ModsModel.install-local(); } }
                         if ModsModel.selecting : Text { text: @tr("Selected: {0}",ModsModel.selected-count); color: Theme.fg; vertical-alignment: center; }
                         if ModsModel.selecting : batch-update := FileAction { label: @tr("Update selected"); icon: Icons.refresh; icon-only: true; control-height: 34px; enabled: root.available && ModsModel.selected-count > 0; clicked => { ModsModel.request-batch("update"); } }
                         if ModsModel.selecting : batch-delete := FileAction { label: @tr("Delete selected"); icon: Icons.trash; icon-only: true; control-height: 34px; danger: true; enabled: root.available && ModsModel.selected-count > 0; clicked => { ModsModel.request-batch("delete"); } }

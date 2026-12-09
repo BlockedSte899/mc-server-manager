@@ -401,6 +401,7 @@ export component AppWindow inherits Window {
     out property <bool> mods-refreshing: ModsModel.refreshing;
     out property <bool> mods-busy: ModsModel.busy;
     out property <bool> mods-picking: ModsModel.picking;
+    out property <bool> mods-dragging: ModsModel.dragging;
     out property <string> mods-error: ModsModel.error;
     out property <string> mods-source: ModsModel.source;
     out property <bool> mods-searching: ModsModel.searching;
@@ -426,6 +427,7 @@ export component AppWindow inherits Window {
     probe-mods-refreshing := TestProbe { value: root.mods-refreshing ? "true" : "false"; }
     probe-mods-busy := TestProbe { value: root.mods-busy ? "true" : "false"; }
     probe-mods-picking := TestProbe { value: root.mods-picking ? "true" : "false"; }
+    probe-mods-dragging := TestProbe { value: root.mods-dragging ? "true" : "false"; }
     probe-mods-error := TestProbe { value: root.mods-error; }
     probe-mods-source := TestProbe { value: root.mods-source; }
     probe-mods-searching := TestProbe { value: root.mods-searching ? "true" : "false"; }

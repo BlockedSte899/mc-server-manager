@@ -144,6 +144,30 @@ fn symlink_folder_file_and_dangling_destinations_rejected() {
     assert!(delete(&id, "fixture.jar.disabled").is_err());
 }
 #[tokio::test]
+async fn local_copy_precommit_scope_fence_and_collision_keep_source_and_existing_files() {
+    let (t, s, id, pm) = fixture("fabric");
+    let op = prepare(&pm, s, id.clone()).await.unwrap();
+    let source = t.path().join("guarded.jar");
+    jar(&source, &[("fixture", b"retained source")]);
+    let bytes = fs::read(&source).unwrap();
+    let flag = AtomicBool::new(false);
+    assert_eq!(
+        install_local_checked(&op, &source, &flag, || Err("stale scope".into())).unwrap_err(),
+        "stale scope"
+    );
+    assert!(list(&id).unwrap().is_empty());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    let destination = id.root.join("mods/guarded.jar");
+    assert!(install_local_checked(&op, &source, &flag, || {
+        fs::write(&destination, b"concurrent collision").unwrap();
+        Ok(())
+    })
+    .is_err());
+    assert_eq!(fs::read(&destination).unwrap(), b"concurrent collision");
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read_dir(id.root.join("mods")).unwrap().count(), 1);
+}
+#[tokio::test]
 async fn cancel_and_invalid_archives_never_publish_and_zip_is_copied() {
     let (t, s, id, pm) = fixture("fabric");
     let op = prepare(&pm, s, id.clone()).await.unwrap();

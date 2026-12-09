@@ -592,6 +592,16 @@ fn unique(id: &Identity, name: &str) -> Result<String, String> {
     Err("Too many filename collisions".into())
 }
 pub fn install_local(op: &Prepared, source: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    install_local_checked(op, source, cancel, || Ok(()))
+}
+/// Same local-copy transaction with a caller scope fence immediately before
+/// publication. The fence cannot replace any source/content/destination check.
+pub fn install_local_checked(
+    op: &Prepared,
+    source: &Path,
+    cancel: &AtomicBool,
+    precommit: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
     op.check()?;
     cancelled(cancel)?;
     for ancestor in source.ancestors().filter(|p| !p.as_os_str().is_empty()) {
@@ -607,6 +617,7 @@ pub fn install_local(op: &Prepared, source: &Path, cancel: &AtomicBool) -> Resul
     let folder = dir(&op.identity, true)?;
     let temp = copy_stage(source, &folder, cancel)?;
     let name = unique(&op.identity, name)?;
+    precommit()?;
     op.check()?;
     cancelled(cancel)?;
     temp.persist_noclobber(path(&op.identity, &name)?)

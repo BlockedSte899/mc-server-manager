@@ -12,6 +12,7 @@ use crate::{
     AppWindow, GalleryImage, InstalledMod, ModProject, ModsModel, Nav, ServerView, ToastsModel,
 };
 use mods::media;
+mod native_drop;
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -81,7 +82,7 @@ fn cf(p: curseforge::CfMod) -> Project {
     }
 }
 type Fetch = Arc<dyn Fn(String, u64) -> Job<Result<tempfile::NamedTempFile, String>> + Send + Sync>;
-type Pick = Arc<dyn Fn() -> Job<Option<String>> + Send + Sync>;
+type Pick = Arc<dyn Fn() -> Job<Option<PathBuf>> + Send + Sync>;
 type ImageFetch = Arc<dyn Fn(String) -> Job<Result<Vec<u8>, String>> + Send + Sync>;
 type GameVersions = Arc<dyn Fn() -> Job<Result<Vec<String>, String>> + Send + Sync>;
 #[derive(Clone, Debug)]
@@ -333,6 +334,8 @@ pub(crate) struct ModsDependencies {
     #[cfg(test)]
     pub before_publish: PublishHook,
     #[cfg(test)]
+    pub before_native_commit: Arc<dyn Fn() + Send + Sync>,
+    #[cfg(test)]
     pub media_waiting: Arc<dyn Fn() + Send + Sync>,
     #[cfg(test)]
     pub icon_attempt: Arc<dyn Fn() + Send + Sync>,
@@ -357,7 +360,7 @@ impl Default for ModsDependencies {
                         .add_filter("JAR or ZIP", &["jar", "zip"])
                         .pick_file()
                         .await
-                        .map(|f| f.path().to_string_lossy().into_owned())
+                        .map(|f| f.path().to_path_buf())
                 })
             }),
             image: Arc::new(|url| Box::pin(async move { media::image_bytes(&url).await })),
@@ -365,6 +368,8 @@ impl Default for ModsDependencies {
             after_list: Arc::new(|| {}),
             #[cfg(test)]
             before_publish: Arc::new(|_, publish| publish()),
+            #[cfg(test)]
+            before_native_commit: Arc::new(|| {}),
             #[cfg(test)]
             media_waiting: Arc::new(|| {}),
             #[cfg(test)]
@@ -390,6 +395,7 @@ enum RefreshIntent {
 }
 #[derive(Default)]
 struct Session {
+    native_drops: native_drop::Drops,
     browser_request: u64,
     generation: u64,
     revision: u64,
@@ -574,6 +580,7 @@ impl ModsController {
             && self.scope().is_some_and(|s| self.accepted(app, &s))
     }
     fn close(&self, app: &AppWindow) {
+        self.cancel_native_drop(app);
         {
             let mut d = self.session();
             if let Some(s) = &d.scope {
@@ -634,6 +641,7 @@ impl ModsController {
         m.set_installed_snapshot(false);
         m.set_busy(false);
         m.set_picking(false);
+        m.set_dragging(false);
         self.dismiss_error(app);
         m.set_search_error("".into());
         m.set_searching(false);
@@ -977,6 +985,7 @@ impl ModsController {
         {
             return;
         }
+        self.cancel_native_drop(app);
         if !search {
             self.suspend_for_modal(app);
             let mut d = self.session();
@@ -1910,6 +1919,7 @@ impl ModsController {
             return None;
         }
         let s = self.scope()?;
+        self.cancel_native_drop(app);
         self.suspend_for_modal(app);
         let flag = Arc::new(AtomicBool::new(false));
         {
@@ -1920,6 +1930,7 @@ impl ModsController {
             d.listing_revision += 1;
         }
         let m = app.global::<ModsModel>();
+        m.set_dragging(false);
         m.set_busy(true);
         self.dismiss_error(app);
         m.set_progress(crate::settings_view::translate(app, "Preparing artifact…").into());
@@ -1961,6 +1972,13 @@ impl ModsController {
                         return;
                     }
                     d.work = None;
+                    if d.native_drops
+                        .work
+                        .as_ref()
+                        .is_some_and(|f| Arc::ptr_eq(f, &flag))
+                    {
+                        d.native_drops.work = None;
+                    }
                     d.listing_revision += 1;
                 }
                 let m = app.global::<ModsModel>();
@@ -1984,7 +2002,7 @@ impl ModsController {
         });
     }
     fn local(&self, app: &AppWindow) {
-        if !self.searching_page(app) {
+        if !self.foreground(app) {
             return;
         }
         let Some((s, flag)) = self.begin(app) else {
@@ -1994,9 +2012,31 @@ impl ModsController {
         let this = self.clone();
         tokio::spawn(async move {
             let work_flag = flag.clone();
-            let result=async{let picked=tokio::select!{p=(this.deps.pick)()=>p,_=mods::wait_cancel(flag.clone())=>return Err("Operation cancelled".into()),_=mods::wait_cancel(s.cancel.clone())=>return Err("Operation cancelled".into())};let Some(source)=picked else{return Ok("".into());};this.validate(&s).await?;mods::cancelled(&flag)?;
-                let op=mods::prepare(&this.core.process,s.settings.clone(),s.identity.clone()).await?;this.validate(&s).await?;let c=this.clone();let scope=s.clone();tokio::task::spawn_blocking(move||{let _op=op;(c.deps.before_work)();c.validate_blocking(&scope)?;mods::install_local(&_op,&PathBuf::from(source),&flag)}).await.map_err(|e|e.to_string())?
-            }.await;
+            let result = async {
+                let picked = tokio::select! {
+                    p = (this.deps.pick)() => p,
+                    _ = mods::wait_cancel(flag.clone()) => return Err("Operation cancelled".into()),
+                    _ = mods::wait_cancel(s.cancel.clone()) => return Err("Operation cancelled".into()),
+                };
+                let Some(source) = picked else {
+                    return Ok("".into());
+                };
+                this.validate(&s).await?;
+                mods::cancelled(&flag)?;
+                let op = mods::prepare(&this.core.process, s.settings.clone(), s.identity.clone())
+                    .await?;
+                this.validate(&s).await?;
+                let c = this.clone();
+                let scope = s.clone();
+                tokio::task::spawn_blocking(move || {
+                    (c.deps.before_work)();
+                    c.validate_blocking(&scope)?;
+                    mods::install_local(&op, &source, &flag)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
+            .await;
             this.finish(s, work_flag, result, "Installed {0}");
         });
     }
@@ -2362,6 +2402,7 @@ impl ModsController {
             });
             (ticket, count, target)
         };
+        self.cancel_native_drop(app);
         let m = app.global::<ModsModel>();
         m.set_target(target.into());
         m.set_confirm_kind(action.kind().into());
@@ -2506,6 +2547,7 @@ impl ModsController {
         out
     }
     fn cancel_work(&self, app: &AppWindow) {
+        self.cancel_native_drop(app);
         if self.core.quitting.load(Ordering::Acquire) {
             self.session().pending_report = None;
         }
@@ -2791,6 +2833,7 @@ pub(crate) fn connect(
         }};
     }
     noarg!(on_close, close);
+    noarg!(on_cancel_native_drop, cancel_native_drop);
     noarg!(on_refresh, refresh);
     noarg!(on_install_local, local);
     noarg!(on_cancel_work, cancel_work);
@@ -2867,6 +2910,7 @@ pub(crate) fn connect(
         let c = c.clone();
         move || {
             if let Some(a) = c.weak.upgrade() {
+                c.cancel_native_drop(&a);
                 c.cancel_confirmation(&a);
                 c.suspend_search(&a);
                 let mut d = c.session();

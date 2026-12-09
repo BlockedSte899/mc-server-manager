@@ -89,6 +89,10 @@ impl Bridge {
         &self._files_view
     }
     #[cfg(test)]
+    pub(crate) fn mods_view(&self) -> &crate::mods_view::ModsController {
+        &self._mods_view
+    }
+    #[cfg(test)]
     pub(crate) fn worlds_view(&self) -> &crate::worlds_view::WorldsController {
         &self._worlds_view
     }
@@ -256,7 +260,12 @@ pub(crate) fn connect_with_stage5d_dependencies(
     let (worlds_view, worlds_timer) = crate::worlds_view::connect(window, state.clone(), worlds);
     let (mods_view, mods_timer) = crate::mods_view::connect(window, state.clone(), mods);
     let details_view = crate::details_view::connect(window, state.clone(), details);
-    crate::native_events::connect(window, files_view.clone(), details_view.clone());
+    crate::native_events::connect(
+        window,
+        files_view.clone(),
+        details_view.clone(),
+        mods_view.clone(),
+    );
     let (players_view, players_timer) =
         crate::players_view::connect(window, state.clone(), players);
     let caches = Caches::default();
@@ -1239,13 +1248,15 @@ mod tests {
         app.show().unwrap();
         app.global::<Nav>().set_current_screen("server".into());
         app.global::<Nav>().set_server_id("a".into());
-        app.global::<ServerView>().invoke_select_identity("a".into());
+        app.global::<ServerView>()
+            .invoke_select_identity("a".into());
         let console = app.global::<ConsoleModel>();
         console.set_command("retained command".into());
         console.set_query("retained query".into());
         console.set_following(false);
         console.set_selection_held(true);
-        app.global::<EditorModel>().set_content("retained draft".into());
+        app.global::<EditorModel>()
+            .set_content("retained draft".into());
         let stats = app.global::<ConsoleStats>();
         let inventory = || CardInventory {
             settings: settings.clone(),
@@ -1270,9 +1281,8 @@ mod tests {
                 &HashMap::new(),
             )
         };
-        let publish = |snapshot, counts| {
-            publish_cards(&app, &state, snapshot, |metas| rows(metas, counts))
-        };
+        let publish =
+            |snapshot, counts| publish_cards(&app, &state, snapshot, |metas| rows(metas, counts));
         assert!(publish(inventory(), [1, 10]));
         assert_eq!(stats.get_players(), "1");
         assert_eq!(app.global::<ServerView>().get_status(), "running");
@@ -1324,20 +1334,13 @@ mod tests {
 
         app.global::<Nav>().set_current_screen("settings".into());
         assert!(publish(inventory(), [5, 50]));
-        assert_eq!(
-            stats.get_players(),
-            "4",
-            "other routes do not format stats"
-        );
+        assert_eq!(stats.get_players(), "4", "other routes do not format stats");
         app.global::<Nav>().set_current_screen("server".into());
         app.global::<Nav>().set_server_id("b".into());
-        app.global::<ServerView>().invoke_select_identity("b".into());
+        app.global::<ServerView>()
+            .invoke_select_identity("b".into());
         assert!(publish(inventory(), [6, 60]));
-        assert_eq!(
-            stats.get_players(),
-            "60",
-            "use the current selected server"
-        );
+        assert_eq!(stats.get_players(), "60", "use the current selected server");
         app.global::<Nav>().set_server_id("a".into());
         assert!(publish(inventory(), [7, 70]));
         assert_eq!(

@@ -307,11 +307,18 @@ Historical native-renderer results do not validate this new default.
 
 ## 9. ServerScreen / Console / Logs (этап 3)
 
-Имена глобалов реэкспортированы appwindow.slint. Все свойства `in-out`.
+Имена глобалов реэкспортированы appwindow.slint. Свойства `in-out`, кроме явно
+помеченных `out`.
 Rust: kebab-case → snake_case, `get_*` / `set_*` / `on_*` / `invoke_*`.
 Существующий контракт этапа 2 сохранён. Kill не добавлен.
 
 ### ServerView
+
+| Свойство | Тип / начальное значение | Доступ / семантика |
+|---|---|---|
+| `server-id`, `name`, `status` | string / `""` | in-out; выбранный сервер и его header state |
+| `active-tab` | string / `"console"` | in-out; активная вкладка, расширения допустимых значений описаны ниже |
+| `view-revision` | int / `0` | out, Rust `get_view_revision()`; синхронно увеличивается при изменении identity через `select-identity` или вкладки через `show-tab`; без root mirror/`@testable` |
 
 `server-id`, `name`, `status`: string (по умолчанию пустые),
 `active-tab`: string (`"console"`). `select-tab(string)` принимает только
@@ -1792,6 +1799,127 @@ Files dirty-editor navigation guard остаётся перед сменой в�
 Launch drafts и существующие Console/Logs/Files/Worlds callbacks сохранены.
 Mods.close вызывается при уходе/Back/смене сервера, отменяет pending работу.
 
+### Native external JAR copy (2026-12-10)
+
+Mods/Plugins use the **existing sole** `native_events.rs` Winit router, alongside
+Files and physical shortcuts; no second native filter. Files' batching,
+admission and `upload_many` are unchanged. Config icon DnD remains deferred.
+Native Mods admission is restricted to screen=server, tab=mods,
+workspace=Installed, visible/not quitting, ready, not loading/busy/picking,
+no delete/update confirmation or image viewer, and the accepted server identity,
+generation and directory epoch. Search is not a drop target.
+The existing `Nav.scope-invalidated` owner also calls the internal
+`ModsModel.cancel-native-drop()` / `on_cancel_native_drop` callback synchronously;
+it is extended, not replaced by a competing navigation callback.
+This callback is an eager cancellation path, **not the only precommit guard**.
+The blocking worker requests a fresh snapshot through
+`Weak::upgrade_in_event_loop` both before staging and inside the service's actual
+precommit. Only that UI-thread closure reads `AppWindow`/`active_route`, selected
+server, Installed workspace, ready/busy/loading/picking/modal/viewer state and
+visibility. The worker receives an owned boolean and rechecks its shared
+scope/generation/epoch/cancel token after receiving it. Missing/disconnected
+snapshot, dropped UI or a two-second timeout fails closed. The bounded wait
+occurs exclusively in `spawn_blocking`, never on the UI thread.
+
+Snapshots also compare admission-time `Nav.screen-revision` and new read-only
+`ServerView.view-revision:int=0` (`get_view_revision`, no root mirror/`@testable`).
+`select-identity` and `show-tab` synchronously increment view-revision on a
+change, independently of the Rust Nav callback; `show-screen` already increments
+screen-revision. A supported screen/tab/identity ABA completed before the
+corresponding queued-drop check, worker UI snapshot or result check is rejected
+by the changed revision, even without the optional Nav owner. The callback-free
+staged-copy tests place navigation after staging but **before** the precommit UI
+snapshot; they do not establish atomicity between that snapshot and publication.
+Direct raw property setters are not navigation APIs; a currently wrong raw-set
+screen/tab is still refused by the fresh snapshot. Navigation after the snapshot
+or final check can race with persist; cancellation is best-effort and a durable
+copy may remain. This is not a UI/filesystem atomic compare-and-swap or rollback.
+
+`ModsModel.dragging:bool=false` (`get/set_dragging`) mirrors to root
+`mods-dragging` / `get_mods_dragging()` and permanent
+`AppWindow::probe-mods-dragging` (`true|false`). There is no new `@testable`.
+Hover uses only a cheap absolute-path/JAR/Unicode-leaf shape check, **not** a
+promise that the file is valid. `ModsTab::drop-hint` and the tab outline mean
+“copy into this tab”: there is no cursor hit-testing, row target or fake Upload
+button highlight because native file events carry no coordinates.
+
+The first iteration is **one JAR at a time, copy only**: no source deletion,
+move, merge, replacement or automatic server reload. ZIP/disabled artifacts,
+directories and special files are not accepted by DnD. The chooser's existing
+JAR/ZIP policy is unchanged. The native path stays a lossless `PathBuf` throughout;
+non-Unicode parent components are not rewritten, and non-Unicode filenames are
+explicitly refused (the destination service requires a Unicode name). The app
+does not canonicalize the incoming source or bypass ancestor/reparse checks.
+The crate-private chooser dependency also now carries `Option<PathBuf>` instead
+of `Option<String>`; chooser source paths no longer use lossy Unicode conversion.
+This changes no Slint callback or persisted format.
+
+Events observed before the next UI turn are grouped with bounded storage
+(one path; a second event marks the whole group rejected). More than one event
+in that group publishes **nothing**. No IO occurs before admission. A late event
+while a native copy is in flight is refused and cancels remaining work, with an
+explicit “earlier copy may have completed” error. Winit has no gesture ID/end
+event: events split over multiple turns **cannot be treated atomically**. A first
+file may already be durably copied; if its completion was already delivered,
+another event is a new admission. Never promise whole-gesture rejection/rollback
+or batch atomicity; drop one file and wait for its result before the next.
+
+The worker uses `mods::prepare` and the **same** `install_local` transaction,
+extended by `install_local_checked` with an additional caller precommit fence.
+Ancestor/reparse, regular-file, 256MiB, archive limits/CRC, staging/hash comparison,
+unique-name and `persist_noclobber` checks are retained. Source and existing
+destination files are never removed. A concurrent destination collision fails
+closed; the existing service's suffix policy handles pre-existing names.
+Scope/cancellation is checked before/after async admission, before blocking IO,
+immediately before publication, and again before result presentation. Closing,
+navigation/generation/epoch changes, workspace changes, hide/suspend, cancel,
+native cancellation/leave/close/occlusion retire pending work. Cancellation cannot
+undo a completed persist or close the tiny check-to-persist race with external
+programs; filesystem-wide transactional rollback/locking is not promised.
+No success toast is shown on hover/drop/admission: only a completed copy result.
+Stale results cannot report into another selection/workspace, including workspace
+ABA: the report also checks its native admission serial. Installed refresh
+reconciles admitted work; retired native reports (including hide cancellation)
+are discarded rather than replaying a success on Show.
+
+**Keyboard/fallback:** `ModsTab::installed-local` offers the existing
+`install-local()` chooser on Installed as well as Search (`ModsTab::local`).
+Tab/Shift+Tab reach Local file with the existing focus ring; Enter/Space activate
+the same chooser. Native chooser Cancel is non-mutating. Cancel pending work
+remains available while copying. No drag is needed to install a local artifact.
+
+**Platforms / evidence:** pinned Winit0.30.13 delivers one HoveredFile/DroppedFile
+per path on Windows and X11, with no file-event coordinates. X11 canonicalizes
+paths **upstream**, so this layer cannot recover/reject the original symlink
+spelling that Winit already resolved. Native Windows OLE/file-manager behavior,
+effect/cursor negotiation, reparse/UNC cases and real native X11 delivery are
+**NOT VERIFIED**; source retention describes app behavior, not an OS-wide move
+guarantee. Native Wayland generation of these events was not found in the pinned
+implementation: **unavailable in this route / NOT VERIFIED**, not supported by
+synthetic tests. Use Local file (portal chooser) instead. No new Wayland bridge,
+Windows hook or macOS validation is included.
+
+Local synthetic coverage is added to `mods_view::tests::checks` through
+`Router::event`: Mods and Plugins success/source retention, no early success,
+suffix collision, multi-event rejection, wrong route/workspace/state,
+pending cancellation/ABA, invalid archives/directories/symlink ancestors,
+non-Unicode filename rejection, and blocked-worker cancellation/workspace/route/
+epoch/hidden/second-file races. Pure native-path tests and service precommit/
+no-clobber tests are also added. The production fixture now connects the real
+`core_change_view::connect` Nav owner in the same order as `run()`; registration
+does not inspect a server or fetch anything. An additional isolated controller
+fixture intentionally has **no Nav/ServerBridge owner**: a test-only hook holds
+the actual `install_local_checked` precommit after staging, then screen/tab leave,
+screen/tab/identity ABA and raw-set wrong routes must refuse publication using
+the fresh snapshot itself, retain source bytes and clean the stage. A pure
+route-stamp unit test covers active-route and ABA rejection. These tests,
+build/clippy and live GUI are
+**NOT RUN** under the OOM restriction; no runtime or visual PASS is claimed.
+Future GUI checkpoint:1280×820 and940×620, EN/RU, Mods/Plugins Installed normal/
+hover/pending/error/result, Local file keyboard Cancel, Search rejection, hide/
+Back/navigation and Files DnD regression; Windows and X11 separately. Native
+Wayland requires a separately approved transport, not a PASS from this checkpoint.
+
 ### Types, defaults, callbacks
 
 Все свойства `ModsModel` in-out. Строки по умолчанию `""`, bool=false,
@@ -1800,7 +1928,7 @@ models=[], int=0, кроме `source="modrinth"`:
 | Type | Properties |
 |---|---|
 | string | server-id, core, folder, error, mc-version, query, source, search-error, expanded-key, gallery-error, target, progress, confirm-kind, active-page (`installed`) |
-| bool | is-plugins, ready, loading, installed-snapshot, refreshing, busy, picking, can-search, searching, search-completed, gallery-loading, delete-confirm, selecting |
+| bool | is-plugins, ready, loading, installed-snapshot, refreshing, busy, picking, dragging, can-search, searching, search-completed, gallery-loading, delete-confirm, selecting |
 | int | cache-count, selected-count, confirm-count, confirm-ticket, expanded-index (`-1` when closed) |
 | [InstalledMod] | installed |
 | [ModProject] | remote-results |

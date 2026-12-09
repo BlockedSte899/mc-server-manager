@@ -306,6 +306,9 @@ fn connect_impl(
     let shared = state.clone();
     app.global::<Nav>().on_scope_invalidated(move || {
         let Some(app) = weak.upgrade() else { return };
+        // Preserve this sole synchronous Nav scope owner. Retire native JAR
+        // admission even when the navigation destination does not close Mods.
+        app.global::<crate::ModsModel>().invoke_cancel_native_drop();
         let mut s = lock(&shared);
         s.serial += 1;
         s.ticket.invalidate();

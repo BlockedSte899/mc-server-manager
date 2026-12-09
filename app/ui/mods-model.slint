@@ -11,6 +11,7 @@ export global ModsModel {
     in-out property <int> selected-count;
     in-out property <bool> refreshing; in-out property <bool> busy;
     in-out property <bool> picking; in-out property <string> error;
+    in-out property <bool> dragging;
     in-out property <string> mc-version; in-out property <string> query;
     in-out property <[string]> mc-versions;
     in-out property <bool> versions-loading;
@@ -53,4 +54,6 @@ export global ModsModel {
     callback query-edited(string);
     callback source-selected(string); callback version-selected(string);
     callback load-versions(); callback suspend-search(); callback window-shown();
+    // Synchronous navigation fence; the existing Nav scope router calls this.
+    callback cancel-native-drop();
 }

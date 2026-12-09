@@ -6,6 +6,18 @@ msgstr ""
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
 # Migrated from src/lib/i18n.svelte.ts; new native UI messages below.
+msgid "Drop one JAR to copy into this tab. Source is kept."
+msgstr "Перетащите один JAR во вкладку для копирования. Исходник сохранится."
+
+msgid "Drop one JAR at a time; this group was not copied."
+msgstr "Перетаскивайте по одному JAR: эта группа не скопирована."
+
+msgid "Drop one JAR at a time. An earlier copy may have completed; refresh Installed."
+msgstr "Перетаскивайте по одному JAR. Предыдущий файл мог скопироваться; обновите список установленных."
+
+msgid "Drop a JAR with a Unicode filename, or use Local file."
+msgstr "Перетащите JAR с именем в Unicode или нажмите «Локальный файл»."
+
 msgid "MOTD"
 msgstr "MOTD"
 
