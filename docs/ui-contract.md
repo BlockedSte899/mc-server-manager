@@ -343,6 +343,19 @@ Callbacks буквально: `send()`, `clear()`, `search(string)`,
 `input-edited(string)`, `history-up()`, `history-down()`, `suggest-next()`,
 `suggest-previous()`, `accept-suggestion(int)`, `dismiss-hints()`.
 
+Search input uses `text <=> ConsoleModel.query`; its edited notification then
+calls `search(text)` to update the Rust `ConsoleState.query` filter. The callback
+alone is not a setter of the bound UI property. A programmatic fixture must
+establish both sides, or use the actual keyboard/accessibility input path.
+The hide/restore regression uses the production accessibility set-value action
+(bound text update followed by edited/search, without changing native focus) and
+checks nonempty UI query, Rust filter and matching rows before hiding, while
+hidden, immediately on Show and after accepted asynchronous inventory/deferred UI
+work. It also
+checks that selection/console session generation did not change: hide/restore
+does not reopen the server or clear its query. An actual new open remains the
+existing query-reset boundary.
+
 TextInput принимает Enter; Tab — подсказка, Ctrl+Up/Down — выбор,
 Escape — скрыть, обычные Up/Down — история с восстановлением draft.
 Успешные отправки сохраняются отдельно по серверу (≤50), ошибки — toast,

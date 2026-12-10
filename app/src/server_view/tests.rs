@@ -920,8 +920,45 @@ async fn hidden_stopped_console_stats_checks() {
         })
         .await;
         let console = app.global::<ConsoleModel>();
-        console.invoke_search("preserved query".into());
+        let session = || {
+            let data = bridge.server_view().data.lock().unwrap();
+            (
+                data.selection,
+                data.console.generation,
+                data.console.server.clone(),
+            )
+        };
+        let original_session = session();
+        sink.console_line("synthetic", "preserved query fixture record".into());
+        sink.console_line("synthetic", "unrelated fixture record".into());
+        until("synthetic search source records delivered", || {
+            app.get_console_total() == 2
+        })
+        .await;
+        // The production accessibility action writes the two-way-bound text,
+        // then emits edited -> search(text), without stealing native focus.
+        // Calling search alone does NOT set ConsoleModel.query; the former
+        // fixture never established the UI state it later claimed was lost.
+        element(&app, "Console::search").set_accessible_value("preserved query");
+        until("synthetic real search edit filtered records", || {
+            app.get_console_visible() == 1
+        })
+        .await;
         console.set_command("preserved unsent command".into());
+        // Let binding notifications from the actual input action and initial
+        // selection settle BEFORE establishing the hide/restore baseline.
+        turn().await;
+        assert_eq!(console.get_query(), "preserved query");
+        assert_eq!(
+            bridge.server_view().data.lock().unwrap().console.query,
+            "preserved query"
+        );
+        assert_eq!(
+            lines(&app),
+            vec!["preserved query fixture record".to_string()]
+        );
+        assert_eq!(console.get_command(), "preserved unsent command");
+        assert_eq!(session(), original_session);
         console.set_following(false);
         console.set_selection_held(true);
         app.global::<crate::EditorModel>()
@@ -944,6 +981,8 @@ async fn hidden_stopped_console_stats_checks() {
 
         app.global::<crate::DesktopModel>().invoke_request_close();
         assert!(!core.ui_visible.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(console.get_query(), "preserved query");
+        assert_eq!(session(), original_session);
         if exit {
             sink.exit("synthetic", Some(1));
         } else {
@@ -953,6 +992,16 @@ async fn hidden_stopped_console_stats_checks() {
             app.get_selected_status() == "stopped"
         })
         .await;
+        assert_eq!(console.get_query(), "preserved query");
+        assert_eq!(
+            bridge.server_view().data.lock().unwrap().console.query,
+            "preserved query"
+        );
+        assert_eq!(session(), original_session);
+        assert_eq!(
+            lines(&app),
+            vec!["preserved query fixture record".to_string()]
+        );
         // Explicit calls remain cheap no-ops hidden, including after stop.
         stats.invoke_refresh();
         assert_eq!(stats.get_server_cpu(), "25.0%");
@@ -978,6 +1027,15 @@ async fn hidden_stopped_console_stats_checks() {
         assert_eq!(app.get_selected_server(), "synthetic");
         assert_eq!(app.get_active_tab(), "console");
         assert_eq!(console.get_query(), "preserved query");
+        assert_eq!(
+            bridge.server_view().data.lock().unwrap().console.query,
+            "preserved query"
+        );
+        assert_eq!(session(), original_session);
+        assert_eq!(
+            lines(&app),
+            vec!["preserved query fixture record".to_string()]
+        );
         assert_eq!(console.get_command(), "preserved unsent command");
         assert!(!console.get_following());
         assert!(console.get_selection_held());
@@ -993,6 +1051,26 @@ async fn hidden_stopped_console_stats_checks() {
             app.get_server_count() == 0
         })
         .await;
+        turn().await;
+        // Keep the requirement after the accepted async inventory and deferred
+        // UI notifications too, not only in the synchronous Show transaction.
+        assert_eq!(console.get_query(), "preserved query");
+        assert_eq!(
+            bridge.server_view().data.lock().unwrap().console.query,
+            "preserved query"
+        );
+        assert_eq!(session(), original_session);
+        assert_eq!(
+            lines(&app),
+            vec!["preserved query fixture record".to_string()]
+        );
+        assert_eq!(console.get_command(), "preserved unsent command");
+        assert!(!console.get_following());
+        assert!(console.get_selection_held());
+        assert_eq!(
+            app.global::<crate::EditorModel>().get_content(),
+            "preserved unsaved editor"
+        );
     }
     app.hide().unwrap();
 }
