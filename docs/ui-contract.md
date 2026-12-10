@@ -5412,6 +5412,19 @@ preset selection, peer/model consistency, Backtab to native text, Escape to the
 preset anchor, distinct accessibility SetValue and forward Tab to EULA. Wrapper,
 native input and arrow must fit the real viewport. These updated assertions are
 **NOT RUN** locally under the OOM restriction; no runtime/visual PASS is claimed.
+`wizard_redesign_ui.rs` uses the same two-stop RAM order. After revealing/clicking
+the manual-Java disclosure, focus traversal uses ONLY native keyboard input and
+non-scrolling `focused_element` lookups (public edit actions separately restore
+drafts): Java → min text → min preset → max text
+→ max preset → EULA → Create. It asserts exact non-preset MB edits, peer/model
+consistency, Home/Down/Return preset selection, editable text after Backtab,
+Shift+Tab/Backtab through max text/min preset/min text/Java, and full native/preset
+frames inside the real viewport. EULA is toggled/restored by Space; all RAM/Java/
+consent drafts and Java disclosure/touched state are restored between scenarios.
+The later pointer-consent phase explicitly clicks native max text, preserves its
+focus on EULA click, then traverses max preset before EULA. Busy also blocks both
+RAM arrows. EN/RU, dark/light and both sizes remain; these updated assertions are
+**NOT RUN** locally. No production focus, animation, callback or ID changes.
 `Field::input` and `LaunchField::input` ids remain, including for RAM. The optional
 RAM control inherits ThemedLineEdit; the native input remains
 `ThemedLineEdit::input`, and its arrow is `ThemedRamEdit::presets`. Other fields

@@ -115,6 +115,62 @@ fn modifier_key(app: &AppWindow, modifier: Key, text: impl Into<SharedString>) {
     });
 }
 
+fn ram_frame(app: &AppWindow, name: &str, body: &ElementHandle) -> (ElementHandle, ElementHandle) {
+    // Never use the scrolling reachability lookup to prove keyboard reveal.
+    let input = focused_element(app, name);
+    let native = input
+        .query_descendants()
+        .match_id("ThemedLineEdit::input")
+        .find_first()
+        .unwrap();
+    let presets = input
+        .query_descendants()
+        .match_id("ThemedRamEdit::presets")
+        .find_first()
+        .unwrap();
+    compact(&input);
+    assert_eq!(native.size().height, 34.);
+    assert_eq!(presets.size(), slint::LogicalSize::new(34., 34.));
+    inside(&input, body);
+    inside(&native, &input);
+    inside(&presets, &input);
+    inside(&native, body);
+    inside(&presets, body);
+    assert!(native.absolute_position().x + native.size().width <= presets.absolute_position().x);
+    (input, presets)
+}
+fn ram_values(app: &AppWindow, min: &str, max: &str) {
+    let w = app.global::<WizardModel>();
+    assert_eq!(w.get_min_ram(), min);
+    assert_eq!(w.get_max_ram(), max);
+    assert_eq!(
+        focused_element(app, "min-ram")
+            .accessible_value()
+            .as_deref(),
+        Some(min)
+    );
+    assert_eq!(
+        focused_element(app, "max-ram")
+            .accessible_value()
+            .as_deref(),
+        Some(max)
+    );
+}
+fn replace_text(app: &AppWindow, value: &str) {
+    modifier_key(app, Key::Control, "a");
+    key(app, value);
+}
+async fn preset_roundtrip(app: &AppWindow, presets: &ElementHandle) {
+    // Keyboard opening proves the arrow really owns focus; geometry alone
+    // could describe an adjacent but unfocused control.
+    key(app, Key::Return);
+    event_turn().await;
+    assert_eq!(presets.accessible_expanded(), Some(true));
+    key(app, Key::Escape);
+    event_turn().await;
+    assert_eq!(presets.accessible_expanded(), Some(false));
+}
+
 // Separate from layout fixtures: prove the native editor's text/caret, not only
 // model metadata. Each callback records the OLD authoritative value it receives.
 async fn controlled_draft_inputs() {
@@ -262,6 +318,10 @@ async fn keyboard_reveals_outer_inputs(app: &AppWindow, scenario: &str) {
     let old_javas = wizard.get_javas();
     let old_touched = wizard.get_java_touched();
     let old_manual = wizard.get_manual_java_open();
+    let old_java = wizard.get_java_major();
+    let old_min = wizard.get_min_ram();
+    let old_max = wizard.get_max_ram();
+    let old_eula = wizard.get_accept_eula();
     wizard.set_javas(strings(&["8", "17", "21", "25"]));
     wizard.set_manual_java_open(false);
     let body = element(app, "body");
@@ -277,13 +337,21 @@ async fn keyboard_reveals_outer_inputs(app: &AppWindow, scenario: &str) {
     );
     toggle.single_click(PointerEventButton::Left).await;
     assert!(wizard.get_manual_java_open());
-    for (name, tabs) in [("java", 1), ("min-ram", 1), ("max-ram", 1)] {
-        for _ in 0..tabs {
-            key(app, Key::Tab);
-        }
-        let input = focused_element(app, name);
-        compact(&input);
-        inside(&input, &body);
+    key(app, Key::Tab); // Disclosure -> native Java text, still one stop.
+    let java = focused_element(app, "java");
+    compact(&java);
+    inside(&java, &body);
+    replace_text(app, "42");
+    assert_eq!(java.accessible_value().as_deref(), Some("42"));
+    assert_eq!(wizard.get_java_major(), "42");
+    java.set_accessible_value(old_java.clone());
+    assert_eq!(wizard.get_java_major(), old_java);
+    // Native MB text -> its preset arrow -> next MB text -> its preset arrow.
+    // Previously the second single Tab landed on MIN's arrow while the test
+    // inspected MAX's unchanged "4096". No pointer/wheel refocusing below.
+    for (name, arbitrary) in [("min-ram", "2304"), ("max-ram", "5632")] {
+        key(app, Key::Tab);
+        let (input, presets) = ram_frame(app, name, &body);
         eprintln!(
             "{scenario} Tab {name}: {:?} {:?}; body {:?} {:?}",
             input.absolute_position(),
@@ -292,37 +360,91 @@ async fn keyboard_reveals_outer_inputs(app: &AppWindow, scenario: &str) {
             body.size()
         );
         let original = input.accessible_value().unwrap();
-        key(app, "9");
-        let edited = input.accessible_value().unwrap();
-        assert_ne!(edited, original, "Tab must focus editable {name}");
-        assert!(edited.contains('9'));
-        inside(&input, &body);
+        let check = |value: &str| {
+            if name == "min-ram" {
+                ram_values(app, value, old_max.as_str());
+            } else {
+                ram_values(app, old_min.as_str(), value);
+            }
+            ram_frame(app, name, &body);
+        };
+        replace_text(app, arbitrary);
+        check(arbitrary); // Exact non-preset value, not just a changed wrapper.
+        key(app, Key::Tab);
+        key(app, Key::Return);
+        event_turn().await;
+        assert_eq!(presets.accessible_expanded(), Some(true));
+        key(app, Key::Home);
+        key(app, Key::DownArrow);
+        key(app, Key::Return);
+        event_turn().await;
+        assert_eq!(presets.accessible_expanded(), Some(false));
+        check("1024");
+        key(app, Key::Backtab); // Preset anchor -> this field's native input.
+                                // Still editable after a preset selection.
+        replace_text(app, arbitrary);
+        check(arbitrary);
         // Restore through the same public edit action, including the draft
         // callback, rather than assigning a host value behind an active edit.
         input.set_accessible_value(original.clone());
-        assert_eq!(input.accessible_value().unwrap(), original);
+        check(original.as_str());
+        key(app, Key::Tab);
+        preset_roundtrip(app, &presets).await; // Leave this arrow focused.
         inside(&eula, &footer);
         inside(&submit, &footer);
     }
-    // Reverse traversal must reveal the full frame at the top as well.
-    for (name, tabs) in [("min-ram", 1), ("java", 1)] {
-        for _ in 0..tabs {
-            app.window().dispatch_event(WindowEvent::KeyPressed {
-                text: Key::Shift.into(),
-            });
-            key(app, Key::Tab);
-            app.window().dispatch_event(WindowEvent::KeyReleased {
-                text: Key::Shift.into(),
-            });
-        }
-        inside(&focused_element(app, name), &body);
+    // Reverse every stop: max arrow -> max input -> min arrow -> min input
+    // -> Java. Prove text/arrow destinations, not just wrapper visibility.
+    modifier_key(app, Key::Shift, Key::Tab);
+    let (max, _) = ram_frame(app, "max-ram", &body);
+    replace_text(app, "5888");
+    ram_values(app, old_min.as_str(), "5888");
+    max.set_accessible_value(old_max.clone());
+    modifier_key(app, Key::Shift, Key::Tab);
+    let (_, min_presets) = ram_frame(app, "min-ram", &body);
+    preset_roundtrip(app, &min_presets).await;
+    key(app, Key::Backtab);
+    let (min, _) = ram_frame(app, "min-ram", &body);
+    replace_text(app, "2816");
+    ram_values(app, "2816", old_max.as_str());
+    min.set_accessible_value(old_min.clone());
+    modifier_key(app, Key::Shift, Key::Tab);
+    let java = focused_element(app, "java");
+    inside(&java, &body);
+    replace_text(app, "43");
+    assert_eq!(java.accessible_value().as_deref(), Some("43"));
+    assert_eq!(wizard.get_java_major(), "43");
+    java.set_accessible_value(old_java.clone());
+    ram_values(app, old_min.as_str(), old_max.as_str());
+    // Forward again, including BOTH arrows before reaching card actions.
+    for name in ["min-ram", "max-ram"] {
+        key(app, Key::Tab);
+        let (_, presets) = ram_frame(app, name, &body);
+        key(app, Key::Tab);
+        preset_roundtrip(app, &presets).await;
     }
     // Actions now belong to the card, not a fixed window footer. Native focus
     // must reveal their WHOLE frames too, including the full-width primary.
-    for name in ["min-ram", "max-ram", "eula", "submit"] {
-        key(app, Key::Tab);
-        inside(&focused_element(app, name), &body);
-    }
+    key(app, Key::Tab);
+    inside(&focused_element(app, "eula"), &body);
+    inside(&eula, &footer);
+    key(app, " ");
+    assert_eq!(
+        wizard.get_accept_eula(),
+        !old_eula,
+        "{scenario}: Tab reaches EULA"
+    );
+    key(app, " ");
+    assert_eq!(
+        wizard.get_accept_eula(),
+        old_eula,
+        "restore consent via keyboard"
+    );
+    key(app, Key::Tab);
+    inside(&focused_element(app, "submit"), &body);
+    inside(&submit, &footer); // Do not submit a synthetic form in this helper.
+    assert_eq!(wizard.get_java_major(), old_java);
+    ram_values(app, old_min.as_str(), old_max.as_str());
     wizard.set_javas(old_javas);
     wizard.set_java_touched(old_touched);
     wizard.set_manual_java_open(old_manual);
@@ -918,14 +1040,33 @@ async fn check_presentation() {
     body.scroll(0., -10000.);
     let max_ram = element(&app, "max-ram");
     inside(&max_ram, &body);
-    max_ram.single_click(PointerEventButton::Left).await;
+    // Target native MB text explicitly, not the composite wrapper's center.
+    let native_max = max_ram
+        .query_descendants()
+        .match_id("ThemedLineEdit::input")
+        .find_first()
+        .unwrap();
+    inside(&native_max, &body);
+    native_max.single_click(PointerEventButton::Left).await;
+    let original_max = wizard.get_max_ram();
     element(&app, "eula")
         .single_click(PointerEventButton::Left)
         .await;
     assert!(wizard.get_accept_eula());
     key(&app, " ");
     assert!(wizard.get_accept_eula(), "pointer does not focus consent");
+    assert_ne!(
+        wizard.get_max_ram(),
+        original_max,
+        "Space still edits the previously focused native RAM input"
+    );
+    max_ram.set_accessible_value(original_max.clone());
+    assert_eq!(wizard.get_max_ram(), original_max);
+    key(&app, Key::Tab); // Max native input -> max preset, NOT EULA yet.
+    let (_, presets) = ram_frame(&app, "max-ram", &body);
+    preset_roundtrip(&app, &presets).await;
     key(&app, Key::Tab);
+    inside(&focused_element(&app, "eula"), &body);
     key(&app, " ");
     assert!(!wizard.get_accept_eula(), "Tab+Space changes consent");
     element(&app, "submit").invoke_accessible_default_action();
@@ -959,11 +1100,18 @@ async fn check_presentation() {
     }
     body.scroll(0., -10000.);
     for name in ["java", "min-ram", "max-ram"] {
-        assert_eq!(
-            element(&app, name).accessible_enabled(),
-            Some(false),
-            "busy locks {name}"
-        );
+        let input = element(&app, name);
+        assert_eq!(input.accessible_enabled(), Some(false), "busy locks {name}");
+        if name.ends_with("ram") {
+            let presets = input
+                .query_descendants()
+                .match_id("ThemedRamEdit::presets")
+                .find_first()
+                .unwrap();
+            assert_eq!(presets.accessible_enabled(), Some(false));
+            presets.invoke_accessible_expand_action();
+            assert_eq!(presets.accessible_expanded(), Some(false));
+        }
     }
     assert!(element(&app, "progress")
         .accessible_label()
