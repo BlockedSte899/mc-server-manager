@@ -5532,7 +5532,22 @@ No document mirror/token overlay or second editing state. Existing raw draft,
 `raw-edited(string)`, read/Save/conflict guards and Quick synchronization remain.
 The component exposes read-only `content-y/content-height/visible-height` for the
 existing raw-scroll probe. `ThemedTextEdit::paint-probe` exposes fill RGB and focus,
-**never document text**. Raw/outer columns retain their prior sole-height authority.
+**never document text**. Its RGB uses the same private color binding that paints
+the editor background. This existing1×1 TestProbe is explicitly at x/y1px outside
+the inner scroll content, not auto-centered halfway down the tall editor.
+The pinned testing backend excludes fully Flickable-clipped elements from id
+searches; opacity0 does not itself exclude this probe. Its qualified id is
+unchanged; no alias fallback, duplicate probe or @testable was added.
+`config_redesign_ui.rs` first verifies server/config/ready context, reveals the
+editor's top with outer-gutter wheel input, then queries that live editor's
+descendants and checks probe bounds/schema. It checks unfocused→focused→unfocused
+fill equality, clicks the visible native input instead of the offscreen full
+editor center, and asserts Ctrl+A/native multiline replacement, native selection
+replacement, Quick/model synchronization and retained native handles. Visibility
+is re-established after native focus/caret auto-scroll, without setting focus.
+The synthetic matrix is EN/RU, dark/light,1280×820/940×620. Updated assertions are
+**NOT RUN** locally under the OOM restriction, not runtime or visual evidence.
+Raw/outer columns retain their prior sole-height authority.
 
 ### Evidence and checkpoint scope
 

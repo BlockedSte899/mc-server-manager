@@ -31,6 +31,9 @@ fn click_element(a: &AppWindow, e: &ElementHandle) {
     let p = e.absolute_position();
     let s = e.size();
     let position = slint::LogicalPosition::new(p.x + s.width / 2., p.y + s.height / 2.);
+    click_at(a, position);
+}
+fn click_at(a: &AppWindow, position: slint::LogicalPosition) {
     a.window()
         .dispatch_event(WindowEvent::PointerMoved { position });
     a.window().dispatch_event(WindowEvent::PointerPressed {
@@ -76,6 +79,124 @@ fn scroll_state(a: &AppWindow, id: &str) -> Vec<f32> {
         .split(';')
         .map(|s| s.replace(',', ".").parse().unwrap())
         .collect()
+}
+fn raw_paint(raw: &ElementHandle, viewport: &ElementHandle) -> (String, bool) {
+    // Scope the public id to THIS live editor, not another window/instance or
+    // an arbitrary TestProbe alias. Search deliberately requires visibility.
+    let probes = raw
+        .query_descendants()
+        .match_id("ThemedTextEdit::paint-probe")
+        .find_all();
+    assert_eq!(
+        probes.len(),
+        1,
+        "one visible raw paint probe: editor {:?}/{:?}, viewport {:?}/{:?}",
+        raw.absolute_position(),
+        raw.size(),
+        viewport.absolute_position(),
+        viewport.size()
+    );
+    let probe = &probes[0];
+    assert_eq!(probe.size(), slint::LogicalSize::new(1., 1.));
+    let p = probe.absolute_position();
+    let v = viewport.absolute_position();
+    let s = viewport.size();
+    assert!(p.x >= v.x && p.y >= v.y && p.x + 1. <= v.x + s.width && p.y + 1. <= v.y + s.height);
+    let value = probe.accessible_label().unwrap();
+    let (rgb, focus) = value.split_once(';').unwrap();
+    let channels: Vec<u8> = rgb.split(',').map(|v| v.parse().unwrap()).collect();
+    assert_eq!(channels.len(), 3, "probe contains RGB only, never raw text");
+    let focused = match focus {
+        "focused" => true,
+        "unfocused" => false,
+        _ => panic!("invalid paint focus state"),
+    };
+    (rgb.to_owned(), focused)
+}
+fn reveal_raw_top(a: &AppWindow, raw: &ElementHandle, viewport: &ElementHandle) {
+    let v = viewport.absolute_position();
+    // Wheel in the left gutter, never inside Raw's nested ScrollView.
+    // This changes visibility, not focus, and leaves the real editor mounted.
+    a.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(v.x + 2., v.y + viewport.size().height / 2.),
+        delta_x: 0.,
+        delta_y: v.y + 8. - raw.absolute_position().y,
+    });
+}
+async fn raw_focus_and_native_edit(a: &AppWindow) {
+    assert_eq!(a.get_current_screen(), "server");
+    assert_eq!(a.global::<ServerView>().get_active_tab(), "config");
+    let c = a.global::<ConfigModel>();
+    assert!(c.get_ready() && !c.get_loading());
+    let body = e(a, "ConfigTab::body");
+    let raw = e(a, "ConfigTab::raw");
+    let native = raw
+        .query_descendants()
+        .match_id("ThemedTextEdit::input")
+        .find_first()
+        .unwrap();
+    let viewport = body
+        .query_descendants()
+        .match_id("ScrollView::flickable")
+        .find_first()
+        .unwrap();
+    // Deliberately blur first; SetValue does not prove either focus state.
+    body.scroll(0., 10000.);
+    turn().await;
+    click(a, "ConfigTab::motd");
+    turn().await;
+    reveal_raw_top(a, &raw, &viewport);
+    turn().await;
+    let (fill, focused) = raw_paint(&raw, &viewport);
+    assert!(!focused, "MOTD, not Raw, owns native focus");
+    let p = raw.absolute_position();
+    let point = slint::LogicalPosition::new(p.x + 20., p.y + 20.);
+    let v = viewport.absolute_position();
+    let s = viewport.size();
+    assert!(point.x > v.x && point.y > v.y && point.x < v.x + s.width && point.y < v.y + s.height);
+    // The full-height Raw center can be offscreen. Click the visible native
+    // input, not that center, and re-reveal after native focus auto-scroll.
+    click_at(a, point);
+    turn().await;
+    reveal_raw_top(a, &raw, &viewport);
+    turn().await;
+    assert_eq!(raw_paint(&raw, &viewport), (fill.clone(), true));
+    a.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    key(a, "a");
+    a.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let text = "# keep\nmax-players=23\nmotd=Native 😀\nunknown=keep\n";
+    key(a, text); // Actual native selection replacement, no SetValue/clipboard.
+    assert!(raw.is_valid() && native.is_valid());
+    assert_eq!(c.get_raw(), text);
+    assert_eq!(raw.accessible_value().as_deref(), Some(text));
+    assert_eq!(c.get_motd(), "Native 😀");
+    assert!(c.get_dirty());
+    // Public selection action targets the same native input, then native
+    // typing must update Quick without replacing the editor or leaking text
+    // into the paint/focus-only probe.
+    let start = text.find("23").unwrap() as i32;
+    raw.set_accessible_selection_offsets(start, start + 2);
+    key(a, "24");
+    assert_eq!(c.get_raw(), text.replacen("23", "24", 1));
+    assert!(c
+        .get_quick()
+        .iter()
+        .any(|r| r.key == "max-players" && r.value == "24"));
+    assert!(raw.is_valid() && native.is_valid());
+    reveal_raw_top(a, &raw, &viewport);
+    turn().await;
+    assert_eq!(raw_paint(&raw, &viewport), (fill.clone(), true));
+    body.scroll(0., 10000.);
+    turn().await;
+    click(a, "ConfigTab::motd");
+    turn().await;
+    reveal_raw_top(a, &raw, &viewport);
+    turn().await;
+    assert_eq!(raw_paint(&raw, &viewport), (fill, false));
 }
 fn columns_disjoint(a: &AppWindow) {
     let container = e(a, "ConfigTab::columns");
@@ -304,6 +425,7 @@ async fn scenarios() {
                 // Outer page returns to the genuine native MOTD/format controls.
                 e(&a, "ConfigTab::body").scroll(0., 10000.);
                 turn().await;
+                raw_focus_and_native_edit(&a).await;
                 c.invoke_raw_edited(baseline.clone());
             }
         }
@@ -406,21 +528,7 @@ async fn scenarios() {
         .get_quick()
         .iter()
         .any(|r| r.key == "max-players" && r.value == "23"));
-    let paints = || {
-        e(&a, "ThemedTextEdit::paint-probe")
-            .accessible_label()
-            .unwrap()
-    };
-    let before = paints().split(';').next().unwrap().to_owned();
-    click(&a, "ConfigTab::raw");
-    turn().await;
-    let focused = paints();
-    assert_eq!(
-        focused.split(';').next().unwrap(),
-        before,
-        "focus must never change the editor fill"
-    );
-    assert!(focused.ends_with(";focused"));
+    raw_focus_and_native_edit(&a).await;
     click(&a, "ConfigTab::save");
     assert!(!c.get_dirty());
     c.invoke_quick_edited("motd".into(), "discard me".into());

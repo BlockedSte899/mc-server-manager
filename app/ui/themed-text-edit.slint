@@ -13,7 +13,8 @@ export component ThemedTextEdit inherits Rectangle {
     out property <length> content-y: scroll.content-y;
     out property <length> content-height: scroll.content-height;
     out property <length> visible-height: scroll.visible-height;
-    background: Theme.surface2; border-radius: 6px; border-width: 1px;
+    private property <color> fill: Theme.surface2;
+    background: root.fill; border-radius: 6px; border-width: 1px;
     border-color: input.has-focus ? IconColors.accent-ink(Theme.surface2,Theme.accent) : Theme.control-border;
     forward-focus: input;
     accessible-role: text-input; accessible-value: root.text; accessible-enabled: root.enabled;
@@ -46,6 +47,8 @@ export component ThemedTextEdit inherits Rectangle {
             }
         }
     }
-    // Paint/focus only, never expose raw document content through a probe.
-    paint-probe := TestProbe { value: "\{Theme.surface2.red},\{Theme.surface2.green},\{Theme.surface2.blue};" + (input.has-focus ? "focused" : "unfocused"); }
+    // Explicitly anchor outside the inner scroll content. Default centering in
+    // this tall editor can put a 1px probe below the OUTER visible scrollport.
+    // The same fill binding paints the editor; never mirror document content.
+    paint-probe := TestProbe { x: 1px; y: 1px; value: "\{root.fill.red},\{root.fill.green},\{root.fill.blue};" + (input.has-focus ? "focused" : "unfocused"); }
 }
