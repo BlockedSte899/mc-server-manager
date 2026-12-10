@@ -4,7 +4,11 @@ use i_slint_backend_testing::ElementHandle;
 use mc_server_manager_lib::{
     AppWindow, GalleryImage, InstalledMod, ModProject, ModsModel, Nav, ServerView,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{
+    platform::{Key, PointerEventButton, WindowEvent},
+    ComponentHandle, Model, ModelRc, VecModel,
+};
+use std::{cell::RefCell, rc::Rc};
 fn element(app: &AppWindow, id: &str) -> ElementHandle {
     ElementHandle::find_by_element_id(app, id)
         .next()
@@ -31,6 +35,71 @@ fn bounded(app: &AppWindow, id: &str, w: f32, h: f32) -> ElementHandle {
 }
 fn no_overlap(a: &ElementHandle, b: &ElementHandle) {
     assert!(a.absolute_position().x + a.size().width <= b.absolute_position().x + 0.1);
+}
+fn inside(child: &ElementHandle, parent: &ElementHandle) {
+    let p = child.absolute_position();
+    let s = child.size();
+    let v = parent.absolute_position();
+    let vs = parent.size();
+    assert!(
+        p.x >= v.x - 0.1
+            && p.y >= v.y - 0.1
+            && p.x + s.width <= v.x + vs.width + 0.1
+            && p.y + s.height <= v.y + vs.height + 0.1,
+        "{:?} {p:?}/{s:?} outside {:?} {v:?}/{vs:?}",
+        child.id(),
+        parent.id()
+    );
+}
+fn compact_switch(toggle: &ElementHandle) {
+    // Shared motion redesign: the compact HITBOX is still 44x34; only the
+    // track/thumb changed from 38x20/16 to 40x24/18 (ui-contract §31).
+    assert_eq!(toggle.size(), slint::LogicalSize::new(44., 34.));
+    let track = toggle
+        .query_descendants()
+        .match_id("ConfigSwitch::track")
+        .find_first()
+        .unwrap();
+    let knob = track
+        .query_descendants()
+        .match_id("ConfigSwitch::knob")
+        .find_first()
+        .unwrap();
+    assert_eq!(track.size(), slint::LogicalSize::new(40., 24.));
+    assert_eq!(knob.size(), slint::LogicalSize::new(18., 18.));
+    inside(&track, toggle);
+    inside(&knob, &track);
+    let t = track.absolute_position();
+    let k = knob.absolute_position();
+    let p = toggle.absolute_position();
+    assert!((t.x - p.x - 2.).abs() < 0.1);
+    assert!((t.y - p.y - 5.).abs() < 0.1);
+    assert!((k.y - t.y - 3.).abs() < 0.1);
+    // Keep production animations enabled: either endpoint AND all intermediate
+    // positions must leave >=3px inside both track edges.
+    assert!(k.x >= t.x + 3. - 0.1 && k.x + knob.size().width <= t.x + 40. - 3. + 0.1);
+}
+fn key(app: &AppWindow, text: impl Into<slint::SharedString>) {
+    let text = text.into();
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+fn click(app: &AppWindow, item: &ElementHandle) {
+    let p = item.absolute_position();
+    let s = item.size();
+    let position = slint::LogicalPosition::new(p.x + s.width / 2., p.y + s.height / 2.);
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    app.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    app.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
 }
 #[test]
 fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
@@ -87,6 +156,11 @@ fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
         modified: "2026-11-02T00:00:00Z".into(),
         ..Default::default()
     }])));
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let recorded = calls.clone();
+    m.on_toggle(move |target, enabled| {
+        recorded.borrow_mut().push((target.to_string(), enabled));
+    });
     for language in ["ru", "en"] {
         slint::select_bundled_translation(language).unwrap();
         for (w, h) in [(940., 620.), (1280., 820.)] {
@@ -108,13 +182,27 @@ fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
             let delete = bounded(&app, "InstalledModRow::delete", w, h);
             no_overlap(&toggle, &update);
             no_overlap(&update, &delete);
-            assert_eq!(toggle.accessible_checked(), Some(false));
-            let switch = toggle
+            let row = bounded(&app, "ModsTab::installed-row", w, h);
+            assert_eq!(row.size().height, 48., "switch must not expand the row");
+            for button in [&toggle, &update, &delete] {
+                inside(button, &row);
+            }
+            let artwork = row
                 .query_descendants()
-                .match_id("ConfigSwitch::track")
+                .match_type_name("ModIcon")
                 .find_first()
                 .unwrap();
-            assert_eq!(switch.size().width, 38.);
+            let title = element(&app, "InstalledModRow::name");
+            assert_eq!(artwork.size(), slint::LogicalSize::new(32., 32.));
+            inside(&artwork, &row);
+            inside(&title, &row);
+            no_overlap(&toggle, &artwork);
+            no_overlap(&artwork, &title);
+            no_overlap(&title, &update);
+            assert_eq!(toggle.accessible_checkable(), Some(true));
+            assert_eq!(toggle.accessible_enabled(), Some(true));
+            assert_eq!(toggle.accessible_checked(), Some(false));
+            compact_switch(&toggle);
             for button in [&toggle, &update, &delete] {
                 assert!(button.accessible_label().unwrap().contains(&name));
             }
@@ -132,6 +220,59 @@ fn mods_ru_en_geometry_probes_and_catalog_only_controls() {
                     .unwrap();
                 assert_eq!(caption.size().width, 0.);
             }
+            // Controlled intent only: no production controller/filesystem is
+            // connected. A callback alone must not commit a local checked bit.
+            calls.borrow_mut().clear();
+            toggle.invoke_accessible_default_action();
+            assert_eq!(*calls.borrow(), vec![(name.clone(), true)]);
+            assert_eq!(toggle.accessible_checked(), Some(false));
+            let installed = m.get_installed();
+            let mut entry = installed.row_data(0).unwrap();
+            entry.enabled = true;
+            installed.set_row_data(0, entry.clone());
+            assert_eq!(toggle.accessible_checked(), Some(true));
+            compact_switch(&toggle);
+            // Pointer focus on the next real row action, then native reverse
+            // traversal must reach this switch and accept Space/Return.
+            click(&app, &update);
+            key(&app, Key::Backtab);
+            key(&app, " ");
+            key(&app, Key::Return);
+            assert_eq!(
+                *calls.borrow(),
+                vec![
+                    (name.clone(), true),
+                    (name.clone(), false),
+                    (name.clone(), false)
+                ]
+            );
+            assert_eq!(toggle.accessible_checked(), Some(true));
+            let ring = toggle
+                .query_descendants()
+                .match_id("ConfigSwitch::focus-ring")
+                .find_first()
+                .unwrap();
+            assert_eq!(ring.size(), slint::LogicalSize::new(44., 28.));
+            inside(&ring, &toggle);
+            for selecting in [true, false] {
+                m.set_selecting(selecting);
+                m.set_busy(!selecting);
+                assert_eq!(toggle.accessible_enabled(), Some(false));
+                toggle.invoke_accessible_default_action();
+                assert_eq!(
+                    calls.borrow().len(),
+                    3,
+                    "disabled switch cannot emit intent"
+                );
+                assert_eq!(toggle.accessible_checked(), Some(true));
+                compact_switch(&toggle);
+            }
+            m.set_busy(false);
+            entry.enabled = false;
+            installed.set_row_data(0, entry);
+            assert_eq!(toggle.accessible_enabled(), Some(true));
+            assert_eq!(toggle.accessible_checked(), Some(false));
+            compact_switch(&toggle);
             m.set_delete_confirm(true);
             m.set_target(name.clone().into());
             bounded(&app, "ModDeleteDialog::confirm", w, h);

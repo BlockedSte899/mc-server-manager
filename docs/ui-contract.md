@@ -4526,10 +4526,11 @@ visual proof. Additive ConfigModel properties `icon-choosing/icon-path-open:bool
 serve chooser recovery only. No geometry callback, hover or pending-drop state is
 shipped; ALL Config DnD is deferred (§15). New IDs: `ConfigTab::icon-target|motd-column|
 motd-frame|icon-path|import-icon`. No @testable/private Slint backend access added.
-`QuickPropertyRow::toggle` is Config-only `ConfigSwitch`:38×20 track,16px knob,
+`QuickPropertyRow::toggle` uses the shared `ConfigSwitch`: the original38×20
+track/16px knob were superseded by40×24/18px in §31, including compact Mods rows.
 Theme surfaces/accent and contrast ink, visible keyboard focus, checkbox role,
 checked/enabled state, Space/Enter/Tab and guarded accessible activation. Other
-screens' checkbox geometry and FileAction defaults stay untouched.
+checkbox families and FileAction defaults stay untouched.
 
 Players' five-segment group now centers on the WHOLE body with symmetric flexible
 34px reserved wings;34px Refresh anchors to the right wing. RU and all five pages
@@ -5352,6 +5353,14 @@ are not rewritten. DashboardTab selected fill/ink and semantic state stay
 instantaneous (avoids transient text-contrast failures); only a small selection
 cue fades. Existing server-card hover and console suggestion fade use the same
 motion tokens. No delayed activation, focus animation or animated layout/input.
+`mods_ui.rs` follows this shared design, not the old38px track assertion: at both
+940×620/1280×820 and EN/RU it requires the unchanged44×34 compact hitbox,40×24
+track at(2,5),18×18 thumb with3px insets throughout its animated travel, and a
+contained44×28 keyboard ring. The48px installed row,32px artwork and non-overlap
+of switch/artwork/title/update/delete remain checked. Synthetic callbacks verify
+exact filename/desired-state intent, controlled checked state, native Backtab/
+Space/Return and disabled selection/busy guards without a controller or IO.
+These updated assertions are **NOT RUN** locally under the OOM restriction.
 
 ### Dropdown frames and memory editing
 
