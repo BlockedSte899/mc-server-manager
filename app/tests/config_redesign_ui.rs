@@ -80,6 +80,82 @@ fn scroll_state(a: &AppWindow, id: &str) -> Vec<f32> {
         .map(|s| s.replace(',', ".").parse().unwrap())
         .collect()
 }
+fn config_viewport(a: &AppWindow) -> ElementHandle {
+    e(a, "ConfigTab::body")
+        .query_descendants()
+        .match_id("ScrollView::flickable")
+        .find_first()
+        .unwrap()
+}
+fn outer_wheel(a: &AppWindow, viewport: &ElementHandle, delta_y: f32) {
+    let v = viewport.absolute_position();
+    assert!(viewport.size().width > 4. && viewport.size().height > 4.);
+    // Unlike ElementHandle::scroll at the body center, this cannot land in
+    // Raw's nested scrollport. It is genuine wheel input, not a property write.
+    a.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(v.x + 2., v.y + viewport.size().height / 2.),
+        delta_x: 0.,
+        delta_y,
+    });
+}
+fn inside_viewport(item: &ElementHandle, viewport: &ElementHandle) {
+    let p = item.absolute_position();
+    let s = item.size();
+    let v = viewport.absolute_position();
+    let vs = viewport.size();
+    assert!(
+        p.x >= v.x - 0.1
+            && p.y >= v.y - 0.1
+            && p.x + s.width <= v.x + vs.width + 0.1
+            && p.y + s.height <= v.y + vs.height + 0.1,
+        "{:?}: {p:?}/{s:?} outside Config viewport {v:?}/{vs:?}",
+        item.id()
+    );
+}
+async fn outer_top(a: &AppWindow) -> ElementHandle {
+    let viewport = config_viewport(a);
+    outer_wheel(a, &viewport, 100000.);
+    turn().await;
+    assert!(
+        scroll_state(a, "ConfigTab::scroll-probe")[0].abs() < 0.1,
+        "Config phase requires a measured outer top, not an assumed fixture reset"
+    );
+    viewport
+}
+async fn reveal_config_control(a: &AppWindow, id: &str, property: Option<&str>) -> ElementHandle {
+    let viewport = outer_top(a).await;
+    // Searches omit fully clipped items. Discover with bounded real wheel
+    // input, then retain the actual handle while aligning its visible top.
+    for _ in 0..32 {
+        if let Some(item) = ElementHandle::find_by_element_id(a, id).find(|item| {
+            property.is_none_or(|key| {
+                item.accessible_label()
+                    .is_some_and(|label| label.ends_with(&format!(" · {key}")))
+            })
+        }) {
+            outer_wheel(
+                a,
+                &viewport,
+                viewport.absolute_position().y + 8. - item.absolute_position().y,
+            );
+            turn().await;
+            if item.size().height <= viewport.size().height - 16. {
+                inside_viewport(&item, &viewport);
+            } else {
+                // Raw is deliberately taller than the viewport. Its top,
+                // paint probe and native click point must still be visible.
+                let top = item.absolute_position().y;
+                let v = viewport.absolute_position().y;
+                assert!(top >= v && top + 40. <= v + viewport.size().height);
+            }
+            assert!(item.is_valid());
+            return item;
+        }
+        outer_wheel(a, &viewport, -viewport.size().height / 2.);
+        turn().await;
+    }
+    panic!("cannot scroll to required Config control {id}, property {property:?}");
+}
 fn raw_paint(raw: &ElementHandle, viewport: &ElementHandle) -> (String, bool) {
     // Scope the public id to THIS live editor, not another window/instance or
     // an arbitrary TestProbe alias. Search deliberately requires visibility.
@@ -114,35 +190,27 @@ fn raw_paint(raw: &ElementHandle, viewport: &ElementHandle) -> (String, bool) {
     (rgb.to_owned(), focused)
 }
 fn reveal_raw_top(a: &AppWindow, raw: &ElementHandle, viewport: &ElementHandle) {
-    let v = viewport.absolute_position();
     // Wheel in the left gutter, never inside Raw's nested ScrollView.
     // This changes visibility, not focus, and leaves the real editor mounted.
-    a.window().dispatch_event(WindowEvent::PointerScrolled {
-        position: slint::LogicalPosition::new(v.x + 2., v.y + viewport.size().height / 2.),
-        delta_x: 0.,
-        delta_y: v.y + 8. - raw.absolute_position().y,
-    });
+    outer_wheel(
+        a,
+        viewport,
+        viewport.absolute_position().y + 8. - raw.absolute_position().y,
+    );
 }
 async fn raw_focus_and_native_edit(a: &AppWindow) {
     assert_eq!(a.get_current_screen(), "server");
     assert_eq!(a.global::<ServerView>().get_active_tab(), "config");
     let c = a.global::<ConfigModel>();
     assert!(c.get_ready() && !c.get_loading());
-    let body = e(a, "ConfigTab::body");
-    let raw = e(a, "ConfigTab::raw");
+    let raw = reveal_config_control(a, "ConfigTab::raw", None).await;
     let native = raw
         .query_descendants()
         .match_id("ThemedTextEdit::input")
         .find_first()
         .unwrap();
-    let viewport = body
-        .query_descendants()
-        .match_id("ScrollView::flickable")
-        .find_first()
-        .unwrap();
+    let viewport = outer_top(a).await;
     // Deliberately blur first; SetValue does not prove either focus state.
-    body.scroll(0., 10000.);
-    turn().await;
     click(a, "ConfigTab::motd");
     turn().await;
     reveal_raw_top(a, &raw, &viewport);
@@ -190,13 +258,17 @@ async fn raw_focus_and_native_edit(a: &AppWindow) {
     reveal_raw_top(a, &raw, &viewport);
     turn().await;
     assert_eq!(raw_paint(&raw, &viewport), (fill.clone(), true));
-    body.scroll(0., 10000.);
-    turn().await;
+    outer_top(a).await;
     click(a, "ConfigTab::motd");
     turn().await;
     reveal_raw_top(a, &raw, &viewport);
     turn().await;
     assert_eq!(raw_paint(&raw, &viewport), (fill, false));
+    // Postcondition for callers: the final paint read revealed Raw again,
+    // hiding the icon/format controls. Restore TOP without moving focus.
+    let viewport = outer_top(a).await;
+    inside_viewport(&e(a, "ConfigTab::icon-preview"), &viewport);
+    inside_viewport(&e(a, "ConfigTab::motd"), &viewport);
 }
 fn columns_disjoint(a: &AppWindow) {
     let container = e(a, "ConfigTab::columns");
@@ -292,6 +364,9 @@ async fn scenarios() {
                 gallery::palette_named(&a, palette);
                 a.window().set_size(slint::LogicalSize::new(w, h));
                 ex.set_result_path("".into());
+                // gallery-reset -> server can be coalesced before Slint
+                // evaluates the conditional. Never assume a remounted body.
+                let viewport = outer_top(&a).await;
                 assert_eq!(c.get_quick().row_count(), 19);
                 for id in [
                     "ConfigTab::save",
@@ -306,6 +381,7 @@ async fn scenarios() {
                     e(&a, "ConfigTab::icon-preview").size(),
                     slint::LogicalSize::new(64., 64.)
                 );
+                inside_viewport(&e(&a, "ConfigTab::icon-preview"), &viewport);
                 let save = e(&a, "ConfigTab::save");
                 let save_at = save.absolute_position();
                 let save_size = save.size();
@@ -372,7 +448,7 @@ async fn scenarios() {
                 c.set_quick(all_quick);
                 turn().await;
                 assert_eq!(e(&a, "ConfigTab::quick-panel").size(), size);
-                e(&a, "ConfigTab::body").scroll(0., -10000.);
+                outer_wheel(&a, &viewport, -100000.);
                 turn().await;
                 columns_disjoint(&a);
                 visible_quick_rows_contained(&a);
@@ -423,8 +499,7 @@ async fn scenarios() {
                     "raw wheel must not scroll outer form"
                 );
                 // Outer page returns to the genuine native MOTD/format controls.
-                e(&a, "ConfigTab::body").scroll(0., 10000.);
-                turn().await;
+                outer_top(&a).await;
                 raw_focus_and_native_edit(&a).await;
                 c.invoke_raw_edited(baseline.clone());
             }
@@ -433,6 +508,7 @@ async fn scenarios() {
     gallery::show(&a, "config-reference", "en", false).unwrap();
     ex.set_result_path("".into());
     a.window().set_size(slint::LogicalSize::new(1280., 820.));
+    outer_top(&a).await;
     let motd = e(&a, "ConfigTab::motd");
     click(&a, "ConfigTab::motd");
     motd.set_accessible_value("a😀Жz");
@@ -469,9 +545,7 @@ async fn scenarios() {
     assert_eq!(c.get_preview(), "Mz");
     assert!(c.get_raw().contains("unknown-extension=preserve"));
     assert!(c.get_raw().contains("# Synthetic settings only"));
-    let port = ElementHandle::find_by_element_id(&a, "QuickPropertyRow::value")
-        .find(|p| p.accessible_label().unwrap().ends_with(" · server-port"))
-        .unwrap();
+    let port = reveal_config_control(&a, "QuickPropertyRow::value", Some("server-port")).await;
     click_element(&a, &port);
     a.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Control.into(),
@@ -491,10 +565,9 @@ async fn scenarios() {
         services::utils::props::parse(c.get_raw().as_str()).unwrap()["server-port"],
         "25566"
     );
-    // Scroll enough to reveal the first real switch, without recreating it.
-    e(&a, "ConfigTab::body").scroll(0., -300.);
-    turn().await;
-    let t = toggle(&a);
+    // Focus auto-scroll may have moved the page while editing the port.
+    // Reveal the actual switch instead of assuming a fixed -300px offset.
+    let t = reveal_config_control(&a, "QuickPropertyRow::toggle", Some("online-mode")).await;
     let old = t.accessible_checked().unwrap();
     assert_eq!(t.accessible_checkable(), Some(true));
     click_element(&a, &t);
@@ -514,14 +587,15 @@ async fn scenarios() {
     // Invalid raw input stays authoritative and locks the last valid quick form.
     c.invoke_raw_edited("motd=\\uD800".into());
     assert!(!c.get_quick_valid());
+    // The error Notice and invalid-form heading change the viewport/row y.
+    reveal_config_control(&a, "QuickPropertyRow::toggle", Some("online-mode")).await;
     assert_eq!(toggle(&a).accessible_enabled(), Some(false));
     c.invoke_quick_edited("online-mode".into(), "false".into());
     assert_eq!(c.get_raw(), "motd=\\uD800");
     assert!(!c.get_error().is_empty());
     c.invoke_raw_edited("# keep\nmax-players=20\nmotd=Gallery\nunknown=keep\n".into());
-    e(&a, "ConfigTab::body").scroll(0., 10000.);
-    turn().await;
-    e(&a, "ConfigTab::raw")
+    reveal_config_control(&a, "ConfigTab::raw", None)
+        .await
         .set_accessible_value("# keep\nmax-players=23\nmotd=Native 😀\nunknown=keep\n");
     assert_eq!(c.get_motd(), "Native 😀");
     assert!(c

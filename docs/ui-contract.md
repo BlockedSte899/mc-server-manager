@@ -5545,6 +5545,16 @@ fill equality, clicks the visible native input instead of the offscreen full
 editor center, and asserts Ctrl+A/native multiline replacement, native selection
 replacement, Quick/model synchronization and retained native handles. Visibility
 is re-established after native focus/caret auto-scroll, without setting focus.
+The raw-focus helper now explicitly restores the measured outer scroll offset
+to0 after its final paint read, then requires fresh visible icon-preview/MOTD
+handles inside the actual Flickable. Each fixture/resize phase also establishes
+that top precondition: route reset writes are not proof of conditional remount
+or scroll reset. Outer scrolling uses wheel input in the left gutter, not the
+body center that could target nested Raw. Server-port/online-mode and Raw
+targets are revealed through bounded wheel discovery with mandatory bounds/
+existence assertions, including after the invalid-syntax Notice changes layout;
+missing targets always fail. Fixed-toolbar/export-details/modal checks stay
+separate from this content viewport. No production UI or focus behavior changes.
 The synthetic matrix is EN/RU, dark/light,1280×820/940×620. Updated assertions are
 **NOT RUN** locally under the OOM restriction, not runtime or visual evidence.
 Raw/outer columns retain their prior sole-height authority.
