@@ -5395,6 +5395,14 @@ clamped to available hardware or replaced with a default. Existing Rust
 validators remain the sole Save/creation admission (including min/max relation).
 It is used for min/max in Launch, Settings defaults, Wizard and Import.
 Existing outer min/max ids, accessible labels, model strings and callbacks remain.
+RAM keyboard order is native MB text → its preset arrow → the next control;
+both stops remain reachable. `app_redesign_ui.rs` accounts for both Import RAM
+stops after the long-summary scroll at940×620/1280×820, RU/EN, dark/light. It
+requires exact Ctrl+A replacement with non-preset values before/after keyboard
+preset selection, peer/model consistency, Backtab to native text, Escape to the
+preset anchor, distinct accessibility SetValue and forward Tab to EULA. Wrapper,
+native input and arrow must fit the real viewport. These updated assertions are
+**NOT RUN** locally under the OOM restriction; no runtime/visual PASS is claimed.
 `Field::input` and `LaunchField::input` ids remain, including for RAM. The optional
 RAM control inherits ThemedLineEdit; the native input remains
 `ThemedLineEdit::input`, and its arrow is `ThemedRamEdit::presets`. Other fields

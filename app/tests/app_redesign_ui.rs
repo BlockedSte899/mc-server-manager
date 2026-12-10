@@ -251,11 +251,29 @@ fn button(app: &AppWindow, id: &str, w: f32, h: f32) {
         e.size()
     );
 }
-fn key(app: &AppWindow, key: Key) {
+fn key(app: &AppWindow, text: impl Into<slint::SharedString>) {
+    let text = text.into();
     app.window()
-        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     app.window()
-        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+fn replace_text(app: &AppWindow, value: &str) {
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    key(app, "a");
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    key(app, value);
+}
+async fn turn() {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    slint::Timer::single_shot(std::time::Duration::from_millis(2), move || {
+        let _ = tx.send(());
+    });
+    rx.await.unwrap();
 }
 fn inside(e: &ElementHandle, body: &ElementHandle) {
     let p = e.absolute_position();
@@ -352,23 +370,118 @@ async fn shared_focus(app: &AppWindow, lang: &str, light: bool, w: f32, h: f32) 
     element(app, "ImportScreen::inspect")
         .single_click(PointerEventButton::Left)
         .await;
-    for id in [
-        "ImportScreen::name",
-        "ImportScreen::java",
-        "ImportScreen::min-ram",
-        "ImportScreen::max-ram",
-    ] {
+    for id in ["ImportScreen::name", "ImportScreen::java"] {
         key(app, Key::Tab);
         let input = element(app, id);
         inside(&input, &body);
-        if id.ends_with("ram") {
-            let old = input.accessible_value().unwrap();
-            edit_key(app);
-            assert_ne!(input.accessible_value().unwrap(), old);
-            inside(&input, &body);
-            input.set_accessible_value(old);
-        }
     }
+    // RAM is now TWO native Tab stops: MB text, then its preset arrow.
+    // The old one-stop-per-field loop typed "9" into min's arrow while
+    // inspecting max's unchanged "4096". Do not click/refocus the inputs here:
+    // exact text replacement and model assertions must prove real Tab focus.
+    for (id, arbitrary, other_id, other_value, minimum) in [
+        (
+            "ImportScreen::min-ram",
+            "2304",
+            "ImportScreen::max-ram",
+            "4096",
+            true,
+        ),
+        (
+            "ImportScreen::max-ram",
+            "5632",
+            "ImportScreen::min-ram",
+            "2048",
+            false,
+        ),
+    ] {
+        key(app, Key::Tab);
+        let input = element(app, id);
+        let other = element(app, other_id);
+        let native = input
+            .query_descendants()
+            .match_id("ThemedLineEdit::input")
+            .find_first()
+            .unwrap();
+        let presets = input
+            .query_descendants()
+            .match_id("ThemedRamEdit::presets")
+            .find_first()
+            .unwrap();
+        let context = format!("{id} {lang} light={light} {w}x{h}");
+        assert_eq!(input.accessible_enabled(), Some(true), "{context}");
+        assert_eq!(input.accessible_read_only(), Some(false), "{context}");
+        assert_eq!(native.size().height, 34., "{context}");
+        assert_eq!(presets.size(), slint::LogicalSize::new(34., 34.));
+        inside(&native, &input);
+        inside(&presets, &input);
+        assert!(
+            native.absolute_position().x + native.size().width <= presets.absolute_position().x,
+            "native text and preset hitboxes must not overlap: {context}"
+        );
+        let check = |value: &str| {
+            assert_eq!(
+                input.accessible_value().as_deref(),
+                Some(value),
+                "{context}"
+            );
+            assert_eq!(
+                other.accessible_value().as_deref(),
+                Some(other_value),
+                "editing one RAM field must not change its peer: {context}"
+            );
+            let m = app.global::<ImportModel>();
+            let (min, max) = if minimum {
+                (value, other_value)
+            } else {
+                (other_value, value)
+            };
+            assert_eq!(m.get_min_ram(), min, "{context}");
+            assert_eq!(m.get_max_ram(), max, "{context}");
+            inside(&input, &body);
+            inside(&native, &body);
+            inside(&presets, &body);
+        };
+        let old = input.accessible_value().unwrap();
+        replace_text(app, arbitrary); // Ctrl+A and text, not an accessibility setter.
+        check(arbitrary);
+        key(app, Key::Tab); // Native text -> this field's preset arrow.
+        key(app, Key::Return);
+        turn().await;
+        assert_eq!(presets.accessible_expanded(), Some(true), "{context}");
+        key(app, Key::Home);
+        key(app, Key::DownArrow);
+        key(app, Key::Return);
+        turn().await;
+        assert_eq!(presets.accessible_expanded(), Some(false), "{context}");
+        check("1024"); // Real keyboard selection, separate from arbitrary editing.
+        key(app, Key::Backtab); // Closed popup anchor -> its prior native MB input.
+        replace_text(app, arbitrary);
+        check(arbitrary); // Presets must not make arbitrary values uneditable.
+        key(app, Key::Tab);
+        // SetValue is a distinct accessibility action, not proof of keyboard
+        // focus. Test it separately and restore the fixture before the peer.
+        input.set_accessible_value(old.clone());
+        check(old.as_str());
+        key(app, Key::Return);
+        turn().await;
+        assert_eq!(presets.accessible_expanded(), Some(true), "{context}");
+        key(app, Key::Escape);
+        turn().await;
+        assert_eq!(presets.accessible_expanded(), Some(false), "{context}");
+        check(old.as_str());
+        // Leave the preset anchor focused: the next Tab must reach the NEXT
+        // MB input (or the footer EULA after max), without a pointer shortcut.
+    }
+    key(app, Key::Tab);
+    let eula = element(app, "ImportScreen::eula");
+    inside(&eula, &element(app, "ImportScreen::footer"));
+    assert!(!app.global::<ImportModel>().get_accept_eula());
+    key(app, " ");
+    assert!(
+        app.global::<ImportModel>().get_accept_eula(),
+        "Tab from max RAM preset must reach EULA: {lang} light={light} {w}x{h}"
+    );
 }
 fn scene(app: &AppWindow, preset: &str, w: f32, h: f32) {
     let prefix = app.get_current_screen();
