@@ -38,6 +38,42 @@ pub(crate) struct Desktop {
     controller: Rc<Controller>,
     _timer: slint::Timer,
 }
+#[cfg(target_os = "linux")]
+impl Desktop {
+    /// Only an ID crosses threads. Component/controller access and the existing
+    /// tray-aware Show transition execute exclusively on the Slint UI thread.
+    pub(crate) fn ipc_show_handler(&self) -> crate::cli::ShowHandler {
+        let id = self.controller.id;
+        Arc::new(move |reply| {
+            slint::invoke_from_event_loop(move || {
+                if reply.is_closed() {
+                    return;
+                }
+                let result = CONTROLLERS.with(|map| {
+                    let controller = map
+                        .borrow()
+                        .get(&id)
+                        .and_then(std::rc::Weak::upgrade)
+                        .ok_or("window_unavailable")?;
+                    if controller.core.quitting.load(Ordering::Acquire)
+                        || controller.state.borrow().lifecycle.quitting
+                    {
+                        return Err("shutting_down");
+                    }
+                    let app = controller.weak.upgrade().ok_or("window_unavailable")?;
+                    if controller.show(&app) {
+                        Ok(())
+                    } else {
+                        Err("window_show_failed")
+                    }
+                });
+                // Ack follows successful Show/state publication, not enqueue.
+                let _ = reply.send(result);
+            })
+            .map_err(|_| "event_loop_unavailable")
+        })
+    }
+}
 impl Drop for Desktop {
     fn drop(&mut self) {
         CONTROLLERS.with(|map| {

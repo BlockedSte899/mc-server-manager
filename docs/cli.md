@@ -1,17 +1,17 @@
 # BrassMC local CLI — iteration 1 (unreleased)
 
 This is source work on `ui-motion-ci`, **not a release or version bump**. Existing
-2.1.0 release assets do not acquire these commands. Compilation/runtime verification
-is pending: Cargo builds/tests/clippy, Nix development/builds and GUI launches were
+2.1.0 release assets do not acquire these changes. This authority follow-up has
+not been compiled or runtime-verified: Cargo builds/tests/clippy, Nix development/builds and GUI launches were
 explicitly prohibited after an OOM. Do not treat source inspection as security
 certification.
 
 **Review safety gate:** CLI `restart` is **disabled**, returning `not_supported`
 before inventory IO or any Stop/Start. The current generation/reservation model
 does not atomically order restart publication against a later GUI Stop/Kill.
-There is no single-instance or cross-process server ownership guarantee.
-Use exactly one manager; this iteration is **not** a complete race-safe lifecycle
-solution. These are functionality limits, not merely untested promises.
+The Linux single-authority gate below is not a global cross-process *server*
+ownership guarantee and does not establish last-user-intent ordering. These
+remain functionality limits, not merely untested promises.
 
 ## Usage
 
@@ -28,11 +28,21 @@ brassmc --help
 brassmc --version
 ```
 
-With **no arguments**, the normal GUI opens. Any arguments enter CLI parsing
+With **no arguments**, Linux first atomically acquires its authority endpoint:
+only the winner loads settings/creates CoreState/starts the GUI and workers.
+A repeated launch authenticates the existing owner and submits internal `show`.
+It returns `0` only after a `shown` acknowledgement; failures return `1`, never
+falling through to a manager, a different endpoint, settings path or namespace.
+Windows/macOS/other platforms keep their previous GUI startup behavior.
+Any arguments enter CLI parsing
 **before** loading settings, creating CoreState/process manager, renderer, GUI,
 notifications, autostart, scheduler or backups. Invalid arguments never fall
 through to GUI startup. Compatibility launchers still only forward to adjacent
 `brassmc`; no launcher, package, lockfile or dependency changes.
+
+`--help`, `--version` and invalid arguments do not acquire ownership or create a
+GUI. Action commands remain client-only. `show` is an internal protocol action
+for a repeated no-argument launch, **not** an additional CLI command.
 
 Open a compatible GUI first. Its tray-hidden background instance remains usable.
 There is **no new daemon/start-manager command**, autolaunch, offline settings
@@ -58,8 +68,8 @@ already-stopping targets. The `restart ID` syntax remains recognized for clear
 diagnostics/JSON, but is not an executable operation, regardless of target status.
 The CLI's process-control enum cannot represent Restart and there is no CLI
 Stop → Start pipeline. Package/release version is unchanged, but IPC protocol is
-now **2**: the new client rejects a protocol-1 manager **before sending commands**,
-including an older unreleased 2.1.0 build with unsafe restart semantics.
+now **3**: the new client rejects protocol-1/2 managers **before sending commands**,
+including older unreleased 2.1.0 builds without mandatory ownership/Show.
 Successful Start/Stop mutations return
 the resulting status snapshot, not a promise that the server will stay running.
 
@@ -79,11 +89,11 @@ including usage/transport/service errors. It is not inferred from TTY detection.
 Help/version are human-only; combining them with `--json` is a usage error.
 
 ```json
-{"protocol":2,"version":"2.1.0","result":{"outcome":"success","servers":[{"id":"alpha","name":"Alpha","core":"paper","mc_version":"1.21.1","state":"stopped","pid":null,"uptime_secs":null}]}}
+{"protocol":3,"version":"2.1.0","result":{"outcome":"success","servers":[{"id":"alpha","name":"Alpha","core":"paper","mc_version":"1.21.1","state":"stopped","pid":null,"uptime_secs":null}]}}
 ```
 
 ```json
-{"protocol":2,"version":"2.1.0","result":{"outcome":"error","error":{"code":"not_running","message":"No running BrassMC instance for this user. Open the GUI first; no manager was started"}}}
+{"protocol":3,"version":"2.1.0","result":{"outcome":"error","error":{"code":"not_running","message":"No running BrassMC instance for this user. Open the GUI first; no manager was started"}}}
 ```
 
 Exit codes: `0` success/help/version, `2` argument/ID usage error, `1` other error.
@@ -91,7 +101,7 @@ Message wording is diagnostic; automation should use `result.outcome` and
 `error.code`. Codes include `not_running`, `not_supported`, `access_denied`,
 `incompatible`, `timeout`, `connection_lost`, `unavailable`, `bad_frame`,
 `not_found`, `inventory_unavailable`, `stale`, `rejected`, `shutting_down`,
-`too_large`, `internal`, `usage`. `rejected` carries the existing service error;
+`too_large`, `internal`, `usage`, `not_ready`, `show_failed`. `rejected` carries the existing service error;
 iteration 1 does not reclassify all legacy lifecycle error strings.
 
 **There are no automatic retries.** Timeout, disconnection, panic or shutdown
@@ -136,31 +146,84 @@ abstract name or flood its accept backlog, but cannot authenticate as the owner:
 CLI/server fail closed, never remove/rebind their endpoint or contact a fallback.
 Availability against local resource exhaustion is not guaranteed.
 
-The first successful GUI bind owns **only the CLI discovery endpoint**. If
-another GUI is explicitly launched, its CLI binding fails visibly on stderr;
-it neither replaces the listener nor stops either manager's servers/timers.
-**The second GUI still has its own independent ProcessManager, settings,
-scheduler/autostart and lifecycle controls. It can start another process for
-the same server tree.** Reservations/status/generations are process-local:
-`stopped` in the CLI does not prove that another GUI has no child for that ID.
-Even read-only status is an instance-local view, not a global process census.
+UID/GID and overflow-UID safety are established once at bootstrap, before the
+client runtime or primary startup. The authority and forwarded Show use that
+immutable identity; async accept/request paths never reread procfs. Cheap
+real/effective UID/GID getters recheck it before authentication and request
+admission (also after handshake waits), without weakening `SO_PEERCRED`.
+Setuid/setgid launches and any observed later identity change fail closed,
+including a change where both real and effective IDs match each other but not
+the bootstrap snapshot. An accept-side change logs the error and retires IPC
+accept while retaining authority ownership; a post-handshake change returns
+`access_denied` instead of dispatching. Neither path stops servers or reloads
+data. This process must **never change credentials**; no setuid/setgid operation
+is introduced. These checks are not an atomic sandbox against hostile
+credential-changing code, transient change-and-restore, or privileged changes to
+trusted kernel mapping metadata.
 
-The first instance does not reliably discover a second/older/different-namespace
-GUI, and **does not automatically disable CLI mutations when one exists**.
-There is no safe complete ambiguity detector in this scope: a bind failure is
-seen by the losing GUI, not proof of exclusive server ownership in the winner.
-No advisory socket probe or PID scan is presented as such proof. Preventing
-this requires an agreed mandatory cross-process server-ownership/startup design
-covering *every* GUI and background control path; it is not implemented here.
-Use exactly one manager. Do not use CLI mutations with multiple managers or rely
-on CLI status to decide that their shared tree is idle. There is no attach-by-PID
-or instance selector, and no global single-GUI-instance mechanism. Existing
-multi-GUI scenarios are unchanged, **not made safe** by this feature.
+### Linux production authority / repeated GUI launch
 
-Hello carries protocol revision, application version and a per-service random
+The fixed, unversioned abstract endpoint is acquired with a **standard-library
+listener before settings, startup environment changes, Tokio threads, CoreState,
+notifications, server-directory creation, bridge, timers or boot/autostart**.
+No GUI/platform is initialized by a secondary. Exactly one kernel bind wins
+within the current UID/network-namespace scope. Other bind failures are fatal
+startup errors, not permission-repair/rebind/fallback opportunities.
+
+The non-cloneable `Authority` capability gates the only Linux production
+`run_gui` factory. On `AddrInUse` the secondary is only an authenticated Show
+client, including when connection, hello, compatibility, readiness or ack fails.
+The primary keeps the original bound descriptor as a function-owned capability;
+a private duplicate is registered with Tokio. Registration/runtime/window failure
+unwinds ownership, never retries a manager. On normal exit the original listener
+outlives graceful server/job cleanup and local runtime destruction. Accept
+continues to reject requests during quit; explicit service close drains bounded
+connection tasks after `shutdown_all`. It never cancels an owned lifecycle job.
+
+Early bind is **not readiness**: before the accept task starts, a hello deadline
+reports `not_ready` without submission. Afterwards Hello advertises
+`starting|ready|shutting_down`; a raw client cannot bypass those checks.
+`ready` is published only by a callback queued onto the real UI loop after
+successful window.show/controller wiring. Starting/busy/unreachable may need a
+later explicit retry; there is no automatic takeover, queue of launch requests,
+or new manager on failure. A listener failure retains the original bind until
+exit rather than allowing a competing authority to start.
+
+Show uses the existing UI-thread Desktop controller: show, unminimize, existing
+presentation visibility handling, and best-effort compositor focus. It does
+not change screen selection/drafts, create another window, restart servers,
+reconfigure tray, or quit the application. Both core and desktop quitting reject
+Show, including requests already queued before quit. A canceled UI waiter is
+ignored before showing. `shown` is sent only after the controller succeeds,
+not merely after queueing; it is **not proof of compositor-granted keyboard focus**.
+Show failure/ack timeout is an error and cannot revive a quitting authority.
+
+### Limits: not a global singleton or server lock
+
+* The gate covers cooperating production entrypoints in this implementation
+  and **one UID/netns scope**, not every process capable of constructing a
+  library CoreState or running Java. Development presentation galleries do not
+  become production managers.
+* A currently bound old protocol owner causes an explicit incompatibility error
+  with **no settings load/new manager** in the new process. No commands are sent.
+  However, a pre-IPC build, an older build still starting before its late bind,
+  another user or another network/user namespace may not participate in this
+  guard at all. **Close old/nonparticipating managers before upgrading.** An old
+  process that ignores this guard cannot be retroactively constrained.
+* Separate network namespaces have separate discovery namespaces and may each
+  acquire the same numeric UID/name. There is no cross-namespace probe, fallback
+  or global protection; do not manage a shared tree from those instances.
+* A crash can leave untracked Java children; losing a socket does not prove that
+  all children exited. There is no PID scan, adoption, foreign-process kill or
+  crash recovery protocol. Do not treat CLI `stopped` as a global process census.
+* Windows/macOS and other GUI launches remain outside this single-instance
+  contract; action CLI remains `not_supported`. Shared folders across those
+  managers/users and hostile external writers are not serialized by this gate.
+
+Hello carries protocol revision, application version, availability and a per-authority random
 instance UUID. Each request repeats those plus a fresh request UUID, and every
 response echoes the identities. Exact version/protocol mismatch is rejected;
-old GUI binaries with no listener are unavailable. The connection is pinned
+old GUI binaries with no listener are undetectable by this discovery scheme. The connection is pinned
 through hello/request/response, with no reconnect/replay/failover. Restarted
 services have new instance UUIDs; stale tickets fail. A new deliberate CLI
 invocation discovers the then-current instance. Protocol revision must change
@@ -189,7 +252,12 @@ write ≤3 s; client total exchange ≤**90 s**. The conservative phase sum is
 leaving 21 s client margin, rather than the previous insufficient 65 s.
 These are timeout budgets, not hard real-time guarantees for a stalled executor
 or synchronous setup/serialization. Slow partial bytes do not reset deadlines.
-There are **8** shared connection/owned-operation permits, with no unbounded task
+Repeat-launch Show uses a shorter **15 s** client exchange budget and a **3 s**
+UI acknowledgement budget (within that total). A response with empty inventory
+success is not accepted in place of `shown`.
+There are **8 socket-task permits** and **8 connection/owned-operation permits**:
+the separate socket permit also bounds connections still sending a timeout reply
+after their owned work finishes. There is no unbounded task
 queue; overload closes the connection. Kernel backlog/resource limits are
 additional OS limits, not application request queues.
 
@@ -265,7 +333,28 @@ checks two explicit call orders and a `not_supported` admission result. The held
 configuration lock is fixture context; it does not prove cancellation, queuing,
 spawn publication ordering or a real Stop/Kill race.
 
-All **19** CLI Rust tests: **NOT RUN** (OOM safety restriction). Build/clippy/GUI:
+The authority follow-up adds **11** CLI test functions (**30** total): one-shot
+factory selection/no fallback, injected primary thread-spawn/window failure,
+registration failure/descriptor ownership, startup-before-accept not-ready,
+ready/Show/shutdown on a random abstract endpoint, delayed/canceled Show ack,
+older hello rejected before request bytes, explicit/negative/missing Show ack validation, raw
+starting/quitting rejection, and production source wiring. Injected startup
+errors are not real resource-exhaustion tests. No production discovery name,
+real configuration, Java process or third-party service is used.
+
+The existing Linux headless desktop test chain now exercises the real IPC
+UI adapter for hidden/tray Show, preservation of drafts, canceled queued Show
+and rejection during an owned-job quit. It uses the existing testing backend
+and fake native tray, not compositor/native-tray proof. No GUI test was run.
+
+The review correction adds one cached-identity predicate/source-wiring test
+(**31** CLI tests total), without changing actual process credentials. Desktop
+IPC checks explicitly await a FIFO UI queue marker with a bounded timeout and
+then the real acknowledgement with a bounded timeout. Canceled Show is checked
+while still hidden, before submitting a successful Show; timeout or missing
+sender fails the test, never fabricates success.
+
+All **31** CLI Rust tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
 **NOT RUN** for the same reason. No committed, reproducible validation log for the
 current sources is provided here; no formatter/source-check exit codes or PASS
 claims are asserted by this document. Historical ignored `.opencode/tmp/cli-*`
@@ -282,3 +371,8 @@ Context7 libc returned only general FFI docs, **not**
 the requested identity-query details; getuid/geteuid/getgid/getegid declarations
 were checked against resolved local libc **0.2.189** sources. No claim that Context7 alone
 verified every syscall or the namespace threat analysis.
+For this follow-up Context7 was also consulted for std abstract listener binding,
+Tokio `UnixListener::from_std`/nonblocking mode and Slint UI queueing. Exact
+Tokio 1.53.1 and Slint 1.18.1 docs were not indexed; current docs plus local pinned
+sources were used. The already-used desktop Show transition is reused rather
+than a second visibility/tray implementation.

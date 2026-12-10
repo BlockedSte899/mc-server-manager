@@ -49,6 +49,29 @@ async fn settle(mut condition: impl FnMut() -> bool) {
     }
 }
 
+#[cfg(target_os = "linux")]
+async fn ipc_ui_turn() {
+    // FIFO marker after the real IPC callback: explicitly yield to the testing
+    // backend's event queue, without relying on the desktop's polling timer.
+    let (sent, delivered) = tokio::sync::oneshot::channel();
+    slint::invoke_from_event_loop(move || sent.send(()).unwrap()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), delivered)
+        .await
+        .expect("IPC UI queue delivery timed out")
+        .expect("IPC UI queue marker disappeared");
+}
+
+#[cfg(target_os = "linux")]
+async fn ipc_show_ack(desktop: &Desktop) -> Result<(), &'static str> {
+    let (reply, wait) = tokio::sync::oneshot::channel();
+    desktop.ipc_show_handler()(reply).unwrap();
+    ipc_ui_turn().await;
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("IPC Show acknowledgement timed out")
+        .expect("IPC Show acknowledgement sender disappeared")
+}
+
 pub(crate) async fn connect_ready(app: &AppWindow, core: Arc<CoreState>) -> Desktop {
     let backend = Rc::new(FakeBackend::default());
     let desktop = connect_with_backend(app, core, Arc::new(StderrSink), backend.clone());
@@ -116,6 +139,22 @@ pub(crate) async fn checks() -> (AppWindow, Desktop, Arc<CoreState>) {
     assert!(!core.ui_visible.load(Ordering::Acquire));
     assert_eq!(*transitions.borrow(), [false]);
     tick().await; // hidden last window must NOT terminate the event loop.
+    #[cfg(target_os = "linux")]
+    {
+        let show = desktop.ipc_show_handler();
+        let (cancelled, wait) = tokio::sync::oneshot::channel();
+        drop(wait);
+        show(cancelled).unwrap();
+        ipc_ui_turn().await;
+        assert!(
+            !app.get_desktop_window_visible(),
+            "canceled Show must stay hidden"
+        );
+        assert!(!core.ui_visible.load(Ordering::Acquire));
+        assert_eq!(*transitions.borrow(), [false]);
+        assert_eq!(ipc_show_ack(&desktop).await, Ok(()));
+    }
+    #[cfg(not(target_os = "linux"))]
     first(Event::Show);
     settle(|| app.get_desktop_window_visible()).await;
     assert_eq!(*transitions.borrow(), [false, true]);
@@ -263,6 +302,12 @@ pub(crate) async fn checks() -> (AppWindow, Desktop, Arc<CoreState>) {
     first(Event::Show);
     tick().await;
     assert!(!app.get_desktop_tray_ready());
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(ipc_show_ack(&desktop).await, Err("shutting_down"));
+        assert!(app.get_desktop_quitting());
+        assert_eq!(core.shutdown_phase.load(Ordering::Acquire), 2);
+    }
     // Marker is set by the caller before cleanup completes and the real
     // quit_event_loop fires; no injected exit handler is used.
     release.send(()).unwrap();

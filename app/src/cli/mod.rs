@@ -6,8 +6,9 @@ mod server;
 
 use serde::{Deserialize, Serialize};
 
-// v2 refuses the unsafe v1 restart semantics; package/release version is unchanged.
-const PROTOCOL: u32 = 2;
+// v3 adds mandatory pre-core ownership and acknowledged UI Show. Never forward
+// a second launch to older protocols or silently start another manager.
+const PROTOCOL: u32 = 3;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(target_os = "linux")]
 const MAX_FRAME: usize = 256 * 1024;
@@ -20,15 +21,18 @@ Usage: brassmc [--json] list
        brassmc [--json] start|stop SERVER_ID
        brassmc [--json] restart SERVER_ID  (disabled: unsafe Stop/Kill ordering)
        brassmc --help | --version
-No arguments opens the GUI. Commands require an already-running compatible
+No arguments starts the Linux authority or shows its existing window.
+Commands require an already-running compatible
 BrassMC instance of the current user; they never start another manager.
-Use exactly one manager: there is no cross-process server lock or single-instance guarantee.
+Linux ownership is per UID/network namespace; older nonparticipating builds,
+other namespaces/users and orphaned children are not globally excluded.
 IDs are exact (not display names). No all-server mutation or automatic retry.
 Timeout/disconnection after submission means outcome unknown: check status.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Show {},
     List {},
     Status { id: Option<String> },
     Start { id: String },
@@ -38,7 +42,7 @@ enum Command {
 impl Command {
     fn id(&self) -> Option<&str> {
         match self {
-            Self::List {} => None,
+            Self::List {} | Self::Show {} => None,
             Self::Status { id } => id.as_deref(),
             Self::Start { id } | Self::Stop { id } | Self::Restart { id } => Some(id),
         }
@@ -59,12 +63,25 @@ impl Command {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Availability {
+    #[default]
+    Starting,
+    Ready,
+    ShuttingDown,
+}
+
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hello {
     protocol: u32,
     version: String,
     instance: uuid::Uuid,
+    // Decode older hellos only to report incompatible BEFORE sending anything.
+    #[serde(default)]
+    availability: Availability,
 }
 #[cfg(any(target_os = "linux", test))]
 impl Hello {
@@ -75,7 +92,17 @@ impl Hello {
                 "Incompatible BrassMC version/protocol; use a compatible CLI installation",
             ));
         }
-        Ok(())
+        match self.availability {
+            Availability::Ready => Ok(()),
+            Availability::Starting => Err(Failure::new(
+                "not_ready",
+                "BrassMC owns the endpoint but is not ready; no command was sent. Retry later",
+            )),
+            Availability::ShuttingDown => Err(Failure::new(
+                "shutting_down",
+                "BrassMC is shutting down; no command was sent",
+            )),
+        }
     }
 }
 
@@ -150,6 +177,7 @@ impl Failure {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 enum Outcome {
+    Shown {},
     Success { servers: Vec<Row> },
     Error { error: Failure },
 }
@@ -236,11 +264,7 @@ pub fn entry() -> Option<i32> {
 fn client(action: Command) -> Result<Vec<Row>, Failure> {
     #[cfg(target_os = "linux")]
     {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| Failure::new("unavailable", "Could not create local IPC runtime"))?;
-        rt.block_on(linux::client(action))
+        linux::client(action)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -337,20 +361,20 @@ fn print_result(json: bool, result: Result<Vec<Row>, Failure>) -> i32 {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn start_service(
-    core: std::sync::Arc<crate::app_core::CoreState>,
-    sink: crate::services::events::SharedSink,
-) {
-    // Kernel/procfs identity checks and listener setup stay off the UI thread.
-    tokio::spawn(async move {
-        if let Err(error) = linux::serve(core, sink) {
-            // Never stop servers, timers or a second GUI because IPC is unavailable.
-            eprintln!(
-                "BrassMC CLI unavailable [{}]: {}",
-                error.code, error.message
-            );
-        }
-    });
+pub(crate) use linux::Authority;
+
+#[cfg(target_os = "linux")]
+pub(crate) type ShowReply = tokio::sync::oneshot::Sender<Result<(), &'static str>>;
+#[cfg(target_os = "linux")]
+pub(crate) type ShowHandler =
+    std::sync::Arc<dyn Fn(ShowReply) -> Result<(), &'static str> + Send + Sync>;
+
+/// This callback is the ONLY production path to settings/CoreState on Linux.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_authority(
+    primary: impl FnOnce(Authority) -> Result<(), String>,
+) -> Result<(), String> {
+    linux::with_authority(primary)
 }
 
 #[cfg(test)]
@@ -369,6 +393,7 @@ mod tests {
             vec!["list", "--json", "--json"],
             vec!["--json"],
             vec!["--json", "--help"],
+            vec!["show"],
         ] {
             assert!(parse(&words.into_iter().map(str::to_string).collect::<Vec<_>>()).is_err());
         }
@@ -386,6 +411,7 @@ mod tests {
         for bytes in [
             br#"{"command":"start","id":"alpha","extra":1}"#.as_slice(),
             br#"{"command":"list","extra":1}"#,
+            br#"{"command":"show","id":"alpha"}"#,
             br#"{"command":"start","id":"alpha","id":"beta"}"#,
             br#"{"command":"kill","id":"alpha"}"#,
             br#"{"command":"list"} trailing"#,
@@ -410,14 +436,16 @@ mod tests {
         assert!(Hello {
             protocol: PROTOCOL,
             version: VERSION.into(),
-            instance
+            instance,
+            availability: Availability::Ready,
         }
         .validate()
         .is_ok());
         assert!(Hello {
             protocol: PROTOCOL,
             version: VERSION.into(),
-            instance: uuid::Uuid::nil()
+            instance: uuid::Uuid::nil(),
+            availability: Availability::Ready,
         }
         .validate()
         .is_err());
@@ -458,13 +486,15 @@ mod tests {
     #[test]
     fn old_restart_capable_protocol_is_refused_without_a_release_version_change() {
         let instance = uuid::Uuid::new_v4();
-        assert_eq!(PROTOCOL, 2);
-        let old = Hello {
-            protocol: 1,
-            version: VERSION.into(),
-            instance,
-        };
-        assert_eq!(old.validate().unwrap_err().code, "incompatible");
+        assert_eq!(PROTOCOL, 3);
+        for protocol in [1, 2] {
+            // Prior authority-less versions do not advertise readiness at all.
+            let old: Hello = serde_json::from_value(serde_json::json!({
+                "protocol": protocol, "version": VERSION, "instance": instance
+            }))
+            .unwrap();
+            assert_eq!(old.validate().unwrap_err().code, "incompatible");
+        }
         let request = Request {
             protocol: 1,
             version: VERSION.into(),
@@ -473,5 +503,44 @@ mod tests {
             action: Command::Restart { id: "alpha".into() },
         };
         assert_eq!(request.validate(instance).unwrap_err().code, "incompatible");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn production_bootstrap_factory_precedes_settings_and_only_ui_turn_marks_ready() {
+        // Source wiring only. No settings/runtime/window or discovery endpoint.
+        let source = include_str!("../lib.rs");
+        let entry = source
+            .split("pub fn run() {")
+            .nth(1)
+            .unwrap()
+            .split("fn run_gui(")
+            .next()
+            .unwrap();
+        assert!(entry.contains("cli::with_authority(run_gui)"));
+        assert!(!entry.contains("Settings::load"));
+        assert!(!entry.contains("CoreState::"));
+        let gui: String = source
+            .split("fn run_gui(")
+            .nth(1)
+            .unwrap()
+            .split("fn run_other_platforms(")
+            .next()
+            .unwrap()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(gui.contains("authority:cli::Authority"));
+        assert!(gui.find("Settings::load").unwrap() < gui.find("Runtime::new").unwrap());
+        assert!(gui.find("window.show()").unwrap() < gui.find("service.ready_callback()").unwrap());
+        assert!(gui.contains("slint::invoke_from_event_loop(service.ready_callback())"));
+        assert!(
+            gui.find("shutdown_all(state,sink)").unwrap()
+                < gui.rfind("service.close().await").unwrap()
+        );
+        let main = include_str!("../main.rs");
+        assert!(
+            main.find("cli::entry()").unwrap() < main.find("mc_server_manager_lib::run()").unwrap()
+        );
     }
 }

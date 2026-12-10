@@ -11,6 +11,7 @@ use std::sync::{atomic::Ordering, Arc};
 
 fn control_command(action: &Command) -> Result<Option<process::ControlAction>, Failure> {
     match action {
+        Command::Show {} => Err(Failure::new("bad_frame", "Show is handled by the UI authority")),
         Command::List {} | Command::Status { .. } => Ok(None),
         Command::Start { .. } => Ok(Some(process::ControlAction::Start)),
         Command::Stop { .. } => Ok(Some(process::ControlAction::Stop)),

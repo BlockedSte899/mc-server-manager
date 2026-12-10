@@ -1,6 +1,13 @@
 //! Linux abstract AF_UNIX only: no TCP, filesystem endpoint, token or lock file.
 use super::*;
-use std::{os::linux::net::SocketAddrExt, sync::Arc, time::Duration};
+use std::{
+    os::{linux::net::SocketAddrExt, unix::net::UnixListener as StdListener},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{unix::SocketAddr, UnixListener, UnixStream},
@@ -13,18 +20,259 @@ const HANDSHAKE: Duration = Duration::from_secs(3);
 // nominal worst case. Leave 21s margin; a stalled executor is not a hard RT clock.
 const CLIENT_BUDGET: Duration = Duration::from_secs(90);
 const RESPONSE_BUDGET: Duration = Duration::from_secs(60);
+const SHOW_CLIENT_BUDGET: Duration = Duration::from_secs(15);
 const CONNECTIONS: usize = 8;
 
-fn user() -> Result<u32, Failure> {
+/// The non-cloneable production capability is acquired BEFORE any settings,
+/// runtime threads or CoreState. A private duplicate serves IPC, but this
+/// original listener remains owned until graceful shutdown/runtime cleanup.
+pub(crate) struct Authority {
+    listener: StdListener,
+    identity: Identity,
+    instance: uuid::Uuid,
+}
+impl Authority {
+    fn bind(identity: Identity, addr: &std::os::unix::net::SocketAddr) -> std::io::Result<Self> {
+        let listener = StdListener::bind_addr(addr)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            listener,
+            identity,
+            instance: uuid::Uuid::new_v4(),
+        })
+    }
+
+    pub(crate) fn start(
+        &self,
+        core: Arc<crate::app_core::CoreState>,
+        sink: crate::services::events::SharedSink,
+        show: ShowHandler,
+    ) -> Result<Service, String> {
+        self.start_registered(core, sink, show, UnixListener::from_std)
+            .map_err(diagnostic)
+    }
+
+    fn start_registered(
+        &self,
+        core: Arc<crate::app_core::CoreState>,
+        sink: crate::services::events::SharedSink,
+        show: ShowHandler,
+        register: impl FnOnce(StdListener) -> std::io::Result<UnixListener>,
+    ) -> Result<Service, Failure> {
+        self.identity.validate_current()?;
+        // Both descriptors refer to the SAME kernel bind, never a second bind.
+        let listener = register(self.listener.try_clone().map_err(Failure::io)?).map_err(|_| {
+            Failure::new("unavailable", "Could not register the owned IPC listener")
+        })?;
+        let ready = Arc::new(AtomicBool::new(false));
+        let permits = Arc::new(Semaphore::new(CONNECTIONS));
+        // A separate socket-task limit remains held even if an operation outlives
+        // its result timeout or finishes while its error reply is still pending.
+        let connection_slots = Arc::new(Semaphore::new(CONNECTIONS));
+        let identity = self.identity;
+        let instance = self.instance;
+        let readiness = ready.clone();
+        let quitting = core.quitting.clone();
+        let (stop, mut stopping) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let mut connections: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+            loop {
+                // Keep accepting/rejecting during quit. Only Service cleanup,
+                // AFTER shutdown_all, retires this task. The original bind
+                // additionally survives until the production runtime is gone.
+                let incoming = tokio::select! {
+                    biased;
+                    _ = &mut stopping => break,
+                    incoming = listener.accept() => incoming,
+                };
+                let Ok((stream, _)) = incoming else {
+                    eprintln!("BrassMC IPC accept failed; authority ownership retained until exit");
+                    break;
+                };
+                if let Err(error) = identity.validate_current() {
+                    eprintln!(
+                        "{}; IPC admission disabled; authority ownership retained until exit",
+                        diagnostic(error)
+                    );
+                    break;
+                }
+                if authenticate(&stream, identity).is_err() {
+                    continue;
+                }
+                let Ok(connection_slot) = connection_slots.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let Ok(permit) = permits.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let core = core.clone();
+                let sink = sink.clone();
+                let ready = ready.clone();
+                let show = show.clone();
+                connections.retain(|task| !task.is_finished());
+                connections.push(tokio::spawn(async move {
+                    let _connection_slot = connection_slot;
+                    if let Err(error) = connection(
+                        stream,
+                        (instance, identity),
+                        core,
+                        sink,
+                        permit,
+                        ready,
+                        show,
+                    )
+                    .await
+                    {
+                        eprintln!("{}", diagnostic(error));
+                    }
+                }));
+            }
+            // Never abort a connection containing an admitted lifecycle job.
+            // Production closes after shutdown_all; handshake/reply waits have
+            // their own bounds. No unbounded history of finished task handles.
+            for connection in connections {
+                let _ = connection.await;
+            }
+        });
+        Ok(Service {
+            task: Some(task),
+            stop: Some(stop),
+            ready: readiness,
+            quitting,
+        })
+    }
+}
+
+pub(crate) struct Service {
+    task: Option<tokio::task::JoinHandle<()>>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    ready: Arc<AtomicBool>,
+    quitting: Arc<AtomicBool>,
+}
+impl Service {
+    /// Must be queued by the production UI owner AFTER window.show succeeds.
+    /// Ownership of a listening socket alone must never imply UI readiness.
+    pub(crate) fn ready_callback(&self) -> impl FnOnce() + Send + 'static {
+        let ready = self.ready.clone();
+        let quitting = self.quitting.clone();
+        move || {
+            if !quitting.load(Ordering::Acquire) {
+                ready.store(true, Ordering::Release);
+            }
+        }
+    }
+    pub(crate) async fn close(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+impl Drop for Service {
+    fn drop(&mut self) {
+        // Unexpected bootstrap unwind also asks accept to stop. Dropping a
+        // JoinHandle only detaches: owned jobs are not asynchronously aborted.
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+fn diagnostic(error: Failure) -> String {
+    format!(
+        "BrassMC [{}]: {}",
+        terminal(&error.code),
+        terminal(&error.message)
+    )
+}
+
+/// Selection is deliberately one-shot: a forwarding/startup error cannot fall
+/// through to primary. Also used with injected failures by synthetic tests.
+fn select_authority(
+    acquired: std::io::Result<Authority>,
+    forward: impl FnOnce() -> Result<(), String>,
+    primary: impl FnOnce(Authority) -> Result<(), String>,
+) -> Result<(), String> {
+    match acquired {
+        Ok(authority) => primary(authority),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => forward().map_err(|error| {
+            format!(
+                "{error}; endpoint already owned: no second manager or settings load was attempted"
+            )
+        }),
+        Err(error) => Err(format!(
+            "Cannot acquire the Linux authority endpoint ({}); no manager was started",
+            terminal(&error.to_string())
+        )),
+    }
+}
+
+pub(super) fn with_authority(
+    primary: impl FnOnce(Authority) -> Result<(), String>,
+) -> Result<(), String> {
+    let identity = user().map_err(diagnostic)?;
+    let addr: std::os::unix::net::SocketAddr = address(identity.uid).map_err(diagnostic)?.into();
+    select_authority(
+        Authority::bind(identity, &addr),
+        || {
+            client_with_identity(Command::Show {}, identity)
+                .map(|_| ())
+                .map_err(diagnostic)
+        },
+        primary,
+    )
+}
+
+fn availability(quitting: bool, ready: bool) -> Availability {
+    if quitting {
+        Availability::ShuttingDown
+    } else if ready {
+        Availability::Ready
+    } else {
+        Availability::Starting
+    }
+}
+
+/// Immutable bootstrap identity. Credential-changing code is unsupported: the
+/// process must never call set*uid/set*gid. Rechecking uses only identity getters,
+/// not procfs/IO, and also rejects a switch where real and effective IDs match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Identity {
+    uid: u32,
+    gid: u32,
+}
+impl Identity {
+    fn validate(self, current: (u32, u32, u32, u32)) -> Result<(), Failure> {
+        if current != (self.uid, self.uid, self.gid, self.gid) {
+            return Err(Failure::new(
+                "access_denied",
+                "Process UID/GID changed; local IPC requires its unchanged bootstrap identity",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_current(self) -> Result<(), Failure> {
+        self.validate(current_identity())
+    }
+}
+
+fn current_identity() -> (u32, u32, u32, u32) {
     // SAFETY: these identity queries take no pointers and cannot fail.
-    let (uid, euid, gid, egid) = unsafe {
+    unsafe {
         (
             libc::getuid(),
             libc::geteuid(),
             libc::getgid(),
             libc::getegid(),
         )
-    };
+    }
+}
+
+fn user() -> Result<Identity, Failure> {
+    let (uid, euid, gid, egid) = current_identity();
     if uid != euid || gid != egid {
         return Err(Failure::new(
             "access_denied",
@@ -56,7 +304,9 @@ fn user() -> Result<u32, Failure> {
             "Overflow/unmapped UID cannot authenticate local IPC",
         ));
     }
-    Ok(uid)
+    let identity = Identity { uid, gid };
+    identity.validate_current()?;
+    Ok(identity)
 }
 fn address(uid: u32) -> Result<SocketAddr, Failure> {
     // Intentionally independent of version: incompatible/racing instances cannot
@@ -74,12 +324,13 @@ fn check_identity(own: u32, uid: u32, pid: Option<i32>) -> Result<(), Failure> {
     }
     Ok(())
 }
-fn authenticate(stream: &UnixStream, uid: u32) -> Result<(), Failure> {
+fn authenticate(stream: &UnixStream, identity: Identity) -> Result<(), Failure> {
+    identity.validate_current()?;
     // Linux Tokio uses SO_PEERCRED; no protocol-supplied identity is trusted.
     let cred = stream
         .peer_cred()
         .map_err(|_| Failure::new("access_denied", "Could not verify local peer credentials"))?;
-    check_identity(uid, cred.uid(), cred.pid())
+    check_identity(identity.uid, cred.uid(), cred.pid())
 }
 
 struct Bounded(Vec<u8>);
@@ -136,11 +387,34 @@ async fn write_frame<S: AsyncWrite + Unpin>(
     stream.write_all(&bytes).await.map_err(Failure::io)
 }
 
-pub(super) async fn client(action: Command) -> Result<Vec<Row>, Failure> {
-    let uid = user()?;
-    let addr = address(uid)?;
-    timeout(CLIENT_BUDGET, async {
-        let mut stream = timeout(HANDSHAKE, UnixStream::connect_addr(&addr))
+pub(super) fn client(action: Command) -> Result<Vec<Row>, Failure> {
+    let identity = user()?;
+    client_with_identity(action, identity)
+}
+
+fn client_with_identity(action: Command, identity: Identity) -> Result<Vec<Row>, Failure> {
+    identity.validate_current()?;
+    let addr = address(identity.uid)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Failure::new("unavailable", "Could not create local IPC runtime"))?;
+    rt.block_on(client_at(action, identity, &addr))
+}
+
+async fn client_at(
+    action: Command,
+    identity: Identity,
+    addr: &SocketAddr,
+) -> Result<Vec<Row>, Failure> {
+    let show = matches!(action, Command::Show {});
+    let budget = if show {
+        SHOW_CLIENT_BUDGET
+    } else {
+        CLIENT_BUDGET
+    };
+    timeout(budget, async {
+        let mut stream = timeout(HANDSHAKE, UnixStream::connect_addr(addr))
             .await.map_err(|_| Failure::timeout())?
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => Failure::new(
@@ -149,10 +423,14 @@ pub(super) async fn client(action: Command) -> Result<Vec<Row>, Failure> {
                 ),
                 _ => Failure::io(e),
             })?;
-        authenticate(&stream, uid)?;
+        authenticate(&stream, identity)?;
         let hello: Hello = timeout(HANDSHAKE, read_frame(&mut stream, MAX_REQUEST))
-            .await.map_err(|_| Failure::timeout())??;
+            .await.map_err(|_| Failure::new(
+                "not_ready",
+                "BrassMC endpoint did not answer its hello (starting, busy or unavailable); no command was sent",
+            ))??;
         hello.validate()?;
+        identity.validate_current()?;
         let request = Request {
             protocol: PROTOCOL,
             version: VERSION.into(),
@@ -169,52 +447,12 @@ pub(super) async fn client(action: Command) -> Result<Vec<Row>, Failure> {
             return Err(Failure::new("incompatible", "Local response identity mismatch; outcome unknown"));
         }
         match reply.outcome {
-            Outcome::Success { servers } => Ok(servers),
+            Outcome::Shown {} if show => Ok(Vec::new()),
+            Outcome::Success { servers } if !show => Ok(servers),
             Outcome::Error { error } => Err(error),
+            _ => Err(Failure::new("bad_frame", "Response did not acknowledge the requested action")),
         }
     }).await.map_err(|_| Failure::timeout())?
-}
-
-pub(super) fn serve(
-    core: Arc<crate::app_core::CoreState>,
-    sink: crate::services::events::SharedSink,
-) -> Result<(), Failure> {
-    let uid = user()?;
-    let listener = UnixListener::bind_addr(&address(uid)?).map_err(|_| Failure::new(
-        "unavailable",
-        "Cannot acquire local CLI endpoint (another instance or namespace collision); existing servers are untouched",
-    ))?;
-    let instance = uuid::Uuid::new_v4();
-    let permits = Arc::new(Semaphore::new(CONNECTIONS));
-    let mut shutdown = core.shutdown_signal.subscribe();
-    tokio::spawn(async move {
-        loop {
-            if *shutdown.borrow() {
-                break;
-            }
-            let incoming = tokio::select! {
-                biased;
-                _ = shutdown.changed() => break,
-                incoming = listener.accept() => incoming,
-            };
-            let Ok((stream, _)) = incoming else { break };
-            // Authenticate BEFORE hello, parsing, allocating a task or touching core.
-            if authenticate(&stream, uid).is_err() {
-                continue;
-            }
-            let Ok(permit) = permits.clone().try_acquire_owned() else {
-                continue;
-            };
-            let core = core.clone();
-            let sink = sink.clone();
-            tokio::spawn(async move {
-                // Drop on all errors. No retry, no forwarding to another instance.
-                let _ = connection(stream, instance, core, sink, permit).await;
-            });
-        }
-        // Abstract name vanishes on close: never unlink someone else's endpoint.
-    });
-    Ok(())
 }
 
 /// Timeout/cancellation drops only the waiter, NEVER admitted work. Its guard
@@ -231,17 +469,23 @@ async fn await_owned<T: Send + 'static>(
 
 async fn connection(
     mut stream: UnixStream,
-    instance: uuid::Uuid,
+    (instance, identity): (uuid::Uuid, Identity),
     core: Arc<crate::app_core::CoreState>,
     sink: crate::services::events::SharedSink,
     permit: tokio::sync::OwnedSemaphorePermit,
+    ready: Arc<AtomicBool>,
+    show: ShowHandler,
 ) -> Result<(), Failure> {
-    authenticate(&stream, user()?)?;
+    authenticate(&stream, identity)?;
     let deadline = Instant::now() + HANDSHAKE;
     let hello = Hello {
         protocol: PROTOCOL,
         version: VERSION.into(),
         instance,
+        availability: availability(
+            core.quitting.load(Ordering::Acquire),
+            ready.load(Ordering::Acquire),
+        ),
     };
     let request: Request = timeout_at(deadline, async {
         write_frame(&mut stream, &hello, MAX_REQUEST).await?;
@@ -260,11 +504,22 @@ async fn connection(
     .await
     .map_err(|_| Failure::timeout())??;
     let mut _response_permit = None;
-    let result = match request.validate(instance) {
+    let is_show = matches!(request.action, Command::Show {});
+    let result = match identity
+        .validate_current()
+        .and_then(|()| request.validate(instance))
+    {
         Err(error) => Err(error),
+        Ok(()) if core.quitting.load(Ordering::Acquire) => {
+            Err(Failure::new("shutting_down", "BrassMC is shutting down"))
+        }
+        Ok(()) if !ready.load(Ordering::Acquire) => {
+            Err(Failure::new("not_ready", "BrassMC UI is not ready"))
+        }
+        Ok(()) if is_show => request_show(&show).await.map(|()| Vec::new()),
         Ok(()) => {
             // An admitted operation is owned by a task, NOT the socket/client.
-            // No timeout/select may drop server control during a restart or reap.
+            // No timeout/select may drop server control during Start/Stop/reap.
             // Quit waits for the existing Jobs guard; process admission still
             // checks quitting. Cancel before admission is safe; after it is not
             // a rollback. The finite connection permit also bounds admitted work.
@@ -294,6 +549,7 @@ async fn connection(
         }
     };
     let outcome = match result {
+        Ok(_) if is_show => Outcome::Shown {},
         Ok(servers) => Outcome::Success { servers },
         Err(error) => Outcome::Error { error },
     };
@@ -319,10 +575,457 @@ async fn connection(
         .map_err(|_| Failure::timeout())?
 }
 
+async fn request_show(show: &ShowHandler) -> Result<(), Failure> {
+    let (reply, received) = tokio::sync::oneshot::channel();
+    show(reply).map_err(|reason| Failure::new("show_failed", reason))?;
+    timeout(HANDSHAKE, received)
+        .await
+        .map_err(|_| Failure::new("show_failed", "The UI did not acknowledge Show in time"))?
+        .map_err(|_| {
+            Failure::new(
+                "show_failed",
+                "The UI owner disappeared before acknowledging Show",
+            )
+        })?
+        .map_err(|reason| {
+            Failure::new(
+                if reason == "shutting_down" {
+                    "shutting_down"
+                } else {
+                    "show_failed"
+                },
+                reason,
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::duplex;
+
+    fn random_addr() -> std::os::unix::net::SocketAddr {
+        std::os::unix::net::SocketAddr::from_abstract_name(format!(
+            "brassmc-authority-test-{}",
+            uuid::Uuid::new_v4()
+        ))
+        .unwrap()
+    }
+    fn core_fixture() -> (tempfile::TempDir, Arc<crate::app_core::CoreState>) {
+        let root = tempfile::tempdir().unwrap();
+        let core = Arc::new(crate::app_core::CoreState::new(
+            crate::services::settings::Settings {
+                servers_dir: root.path().to_string_lossy().into(),
+                notify_desktop: false,
+                ..Default::default()
+            },
+        ));
+        (root, core)
+    }
+    fn sink() -> crate::services::events::SharedSink {
+        Arc::new(crate::services::events::StderrSink::new())
+    }
+    fn no_show() -> ShowHandler {
+        Arc::new(|_| Err("unexpected_show"))
+    }
+    fn synthetic_identity() -> Identity {
+        Identity {
+            uid: 1000,
+            gid: 1000,
+        }
+    }
+
+    #[test]
+    fn contention_and_failed_forwarding_never_enter_the_primary_factory() {
+        use std::cell::Cell;
+        let addr = random_addr();
+        let primary = Authority::bind(synthetic_identity(), &addr).unwrap();
+        let factories = Cell::new(0);
+        let forwarded = Cell::new(0);
+        for error in [
+            None,
+            Some("not_ready"),
+            Some("incompatible"),
+            Some("access_denied"),
+            Some("show_failed"),
+        ] {
+            let result = select_authority(
+                Authority::bind(synthetic_identity(), &addr),
+                || {
+                    forwarded.set(forwarded.get() + 1);
+                    error.map_or(Ok(()), |error| Err(error.into()))
+                },
+                |_| {
+                    factories.set(factories.get() + 1);
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_err(), error.is_some());
+        }
+        assert_eq!(factories.get(), 0);
+        assert_eq!(forwarded.get(), 5);
+        drop(primary);
+        select_authority(
+            Authority::bind(synthetic_identity(), &addr),
+            || panic!("must not forward a successful bind"),
+            |_| {
+                factories.set(factories.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(factories.get(), 1);
+        drop(StdListener::bind_addr(&addr).unwrap());
+    }
+
+    #[test]
+    fn injected_primary_spawn_or_window_failure_drops_ownership_without_fallback() {
+        let addr = random_addr();
+        for message in [
+            "injected runtime thread spawn failure",
+            "injected window creation failure",
+        ] {
+            let error = select_authority(
+                Authority::bind(synthetic_identity(), &addr),
+                || panic!("startup failure must not forward/rebind"),
+                |_authority| {
+                    assert_eq!(
+                        StdListener::bind_addr(&addr).unwrap_err().kind(),
+                        std::io::ErrorKind::AddrInUse
+                    );
+                    Err(message.into())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error, message);
+            drop(StdListener::bind_addr(&addr).unwrap());
+        }
+        let error = select_authority(
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            || panic!("must not forward non-contention errors"),
+            |_| panic!("must not create a manager after bind failure"),
+        )
+        .unwrap_err();
+        assert!(error.contains("no manager"));
+    }
+
+    #[tokio::test]
+    async fn registration_failure_keeps_the_original_bind_until_its_owner_unwinds() {
+        let addr = random_addr();
+        let authority = Authority::bind(user().unwrap(), &addr).unwrap();
+        let (_root, core) = core_fixture();
+        let failed = authority.start_registered(core, sink(), no_show(), |_| {
+            Err(std::io::Error::other("injected registration failure"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            StdListener::bind_addr(&addr).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        drop(authority);
+        drop(StdListener::bind_addr(&addr).unwrap());
+    }
+
+    #[tokio::test]
+    async fn authority_stays_bound_through_not_ready_show_ack_and_graceful_shutdown() {
+        use std::sync::atomic::AtomicUsize;
+        let addr = random_addr();
+        let uid = user().unwrap();
+        let authority = Authority::bind(uid, &addr).unwrap();
+        let (_root, core) = core_fixture();
+        let shows = Arc::new(AtomicUsize::new(0));
+        let observed = shows.clone();
+        let show: ShowHandler = Arc::new(move |reply| {
+            observed.fetch_add(1, Ordering::AcqRel);
+            let _ = reply.send(Ok(()));
+            Ok(())
+        });
+        let service = authority.start(core.clone(), sink(), show).unwrap();
+        let address: SocketAddr = addr.clone().into();
+        assert_eq!(
+            client_at(Command::Show {}, uid, &address)
+                .await
+                .unwrap_err()
+                .code,
+            "not_ready"
+        );
+        assert_eq!(shows.load(Ordering::Acquire), 0);
+        // Pure readiness callback, NOT a claim that this test runs a GUI.
+        // The desktop headless chain separately exercises the real UI adapter.
+        service.ready_callback()();
+        assert!(client_at(Command::Show {}, uid, &address)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(shows.load(Ordering::Acquire), 1);
+        assert!(client_at(Command::List {}, uid, &address)
+            .await
+            .unwrap()
+            .is_empty());
+        let ownership = core
+            .jobs
+            .register(Arc::new(AtomicBool::new(false)))
+            .unwrap();
+        core.begin_quit();
+        assert_eq!(
+            client_at(Command::Show {}, uid, &address)
+                .await
+                .unwrap_err()
+                .code,
+            "shutting_down"
+        );
+        assert_eq!(shows.load(Ordering::Acquire), 1);
+        assert!(!core.jobs.is_empty());
+        assert_eq!(
+            StdListener::bind_addr(&addr).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        drop(ownership);
+        crate::app_core::shutdown_all(core.clone(), sink()).await;
+        assert_eq!(core.shutdown_phase.load(Ordering::Acquire), 3);
+        service.close().await;
+        assert_eq!(
+            StdListener::bind_addr(&addr).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        drop(authority);
+        drop(StdListener::bind_addr(&addr).unwrap());
+    }
+
+    #[tokio::test]
+    async fn show_waits_for_ui_ack_and_dropped_waiter_closes_the_queued_reply() {
+        for cancel in [false, true] {
+            let (queued, received) = tokio::sync::oneshot::channel::<ShowReply>();
+            let queued = std::sync::Mutex::new(Some(queued));
+            let show: ShowHandler = Arc::new(move |reply| {
+                queued.lock().unwrap().take().unwrap().send(reply).unwrap();
+                Ok(())
+            });
+            let waiter = tokio::spawn(async move { request_show(&show).await });
+            let reply = received.await.unwrap();
+            assert!(
+                !waiter.is_finished(),
+                "enqueue alone is not acknowledgement"
+            );
+            if cancel {
+                waiter.abort();
+                assert!(waiter.await.unwrap_err().is_cancelled());
+                assert!(reply.is_closed());
+            } else {
+                reply.send(Ok(())).unwrap();
+                waiter.await.unwrap().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn show_queue_failure_negative_ack_and_missing_ui_owner_are_errors() {
+        let unavailable: ShowHandler = Arc::new(|_| Err("event_loop_unavailable"));
+        assert_eq!(
+            request_show(&unavailable).await.unwrap_err().code,
+            "show_failed"
+        );
+        let quitting: ShowHandler = Arc::new(|reply| {
+            let _ = reply.send(Err("shutting_down"));
+            Ok(())
+        });
+        assert_eq!(
+            request_show(&quitting).await.unwrap_err().code,
+            "shutting_down"
+        );
+        let disappeared: ShowHandler = Arc::new(|reply| {
+            drop(reply);
+            Ok(())
+        });
+        assert_eq!(
+            request_show(&disappeared).await.unwrap_err().code,
+            "show_failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn older_owner_is_rejected_before_any_show_request_bytes_are_sent() {
+        let addr: SocketAddr = random_addr().into();
+        let listener = UnixListener::bind_addr(&addr).unwrap();
+        let owner = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let old = serde_json::json!({
+                "protocol": 2, "version": VERSION, "instance": uuid::Uuid::new_v4()
+            });
+            write_frame(&mut stream, &old, MAX_REQUEST).await.unwrap();
+            let mut byte = [0];
+            assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+        });
+        let error = client_at(Command::Show {}, user().unwrap(), &addr)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "incompatible");
+        owner.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bound_but_unserved_startup_reports_not_ready_without_creating_a_core() {
+        let addr = random_addr();
+        let uid = user().unwrap();
+        let authority = Authority::bind(uid, &addr).unwrap();
+        // No CoreState, UI, worker or accept task: this is the actual early
+        // bootstrap gap, not a listening endpoint falsely treated as ready.
+        let error = client_at(Command::Show {}, uid, &addr.clone().into())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "not_ready");
+        assert_eq!(
+            StdListener::bind_addr(&addr).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        drop(authority);
+        drop(StdListener::bind_addr(&addr).unwrap());
+    }
+
+    #[tokio::test]
+    async fn show_client_requires_explicit_shown_ack_not_empty_inventory_success() {
+        let addr: SocketAddr = random_addr().into();
+        let listener = UnixListener::bind_addr(&addr).unwrap();
+        let owner = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let instance = uuid::Uuid::new_v4();
+            write_frame(
+                &mut stream,
+                &Hello {
+                    protocol: PROTOCOL,
+                    version: VERSION.into(),
+                    instance,
+                    availability: Availability::Ready,
+                },
+                MAX_REQUEST,
+            )
+            .await
+            .unwrap();
+            let request: Request = read_frame(&mut stream, MAX_REQUEST).await.unwrap();
+            assert_eq!(request.action, Command::Show {});
+            let mut byte = [0];
+            assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+            write_frame(
+                &mut stream,
+                &Response {
+                    protocol: PROTOCOL,
+                    version: VERSION.into(),
+                    instance,
+                    request: request.request,
+                    outcome: Outcome::Success {
+                        servers: Vec::new(),
+                    },
+                },
+                MAX_FRAME,
+            )
+            .await
+            .unwrap();
+        });
+        assert_eq!(
+            client_at(Command::Show {}, user().unwrap(), &addr)
+                .await
+                .unwrap_err()
+                .code,
+            "bad_frame"
+        );
+        owner.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn raw_show_cannot_bypass_starting_or_quitting_admission() {
+        for quitting in [false, true] {
+            let (_root, core) = core_fixture();
+            if quitting {
+                core.begin_quit();
+            }
+            let (mut client, peer) = UnixStream::pair().unwrap();
+            let instance = uuid::Uuid::new_v4();
+            let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+            let task = tokio::spawn(connection(
+                peer,
+                (instance, user().unwrap()),
+                core.clone(),
+                sink(),
+                permit,
+                Arc::new(AtomicBool::new(false)),
+                no_show(),
+            ));
+            let hello: Hello = read_frame(&mut client, MAX_REQUEST).await.unwrap();
+            assert!(hello.validate().is_err());
+            let request = Request {
+                protocol: PROTOCOL,
+                version: VERSION.into(),
+                instance,
+                request: uuid::Uuid::new_v4(),
+                action: Command::Show {},
+            };
+            write_frame(&mut client, &request, MAX_REQUEST)
+                .await
+                .unwrap();
+            client.shutdown().await.unwrap();
+            let reply: Response = read_frame(&mut client, MAX_FRAME).await.unwrap();
+            match reply.outcome {
+                Outcome::Error { error } => assert_eq!(
+                    error.code,
+                    if quitting {
+                        "shutting_down"
+                    } else {
+                        "not_ready"
+                    }
+                ),
+                _ => panic!("Show must not dispatch while starting/quitting"),
+            }
+            task.await.unwrap().unwrap();
+            assert!(core.jobs.is_empty());
+        }
+    }
+
+    #[test]
+    fn cached_identity_rejects_effective_and_matching_real_identity_changes() {
+        // Predicate injection only: never change the test process credentials.
+        let identity = synthetic_identity();
+        assert!(identity.validate((1000, 1000, 1000, 1000)).is_ok());
+        for current in [
+            (1001, 1000, 1000, 1000),
+            (1000, 1001, 1000, 1000),
+            (1000, 1000, 1001, 1000),
+            (1000, 1000, 1000, 1001),
+            (1001, 1001, 1000, 1000),
+            (1000, 1000, 1001, 1001),
+            (0, 0, 0, 0),
+        ] {
+            assert_eq!(
+                identity.validate(current).unwrap_err().code,
+                "access_denied"
+            );
+        }
+        // Source wiring only: the bootstrap metadata read must not migrate
+        // back to any async request/accept path.
+        let source = include_str!("linux.rs");
+        let service = source
+            .split("fn start_registered(")
+            .nth(1)
+            .unwrap()
+            .split("pub(crate) struct Service")
+            .next()
+            .unwrap();
+        assert!(service.contains("let identity = self.identity;"));
+        assert!(!service.contains("user()"));
+        let connection: String = source
+            .split("async fn connection(")
+            .nth(1)
+            .unwrap()
+            .split("async fn request_show(")
+            .next()
+            .unwrap()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(!connection.contains("user()"));
+        assert!(!connection.contains("std::fs"));
+        assert!(connection.contains("authenticate(&stream,identity)?"));
+        assert!(connection.contains("identity.validate_current()"));
+    }
 
     #[test]
     fn credentials_fail_closed_and_endpoint_has_no_filesystem_path() {
@@ -347,10 +1050,25 @@ mod tests {
     async fn real_kernel_credentials_on_unnamed_socket_pair() {
         // No discovery socket, server, process, filesystem or identity changes.
         let (a, b) = UnixStream::pair().unwrap();
-        let uid = user().unwrap();
-        authenticate(&a, uid).unwrap();
-        authenticate(&b, uid).unwrap();
-        assert!(authenticate(&a, uid.wrapping_add(1)).is_err());
+        let identity = user().unwrap();
+        authenticate(&a, identity).unwrap();
+        authenticate(&b, identity).unwrap();
+        assert!(authenticate(
+            &a,
+            Identity {
+                uid: identity.uid.wrapping_add(1),
+                ..identity
+            }
+        )
+        .is_err());
+        // Peer verification still rejects a foreign UID, independently of the
+        // current-identity guard above (which rejects the forged snapshot).
+        assert_eq!(
+            check_identity(identity.uid.wrapping_add(1), identity.uid, Some(1))
+                .unwrap_err()
+                .code,
+            "access_denied"
+        );
     }
 
     #[tokio::test]
@@ -390,13 +1108,19 @@ mod tests {
             let permit = gate.clone().try_acquire_owned().unwrap();
             let task = tokio::spawn(connection(
                 server,
-                instance,
+                (instance, user().unwrap()),
                 core.clone(),
                 Arc::new(crate::services::events::StderrSink::new()),
                 permit,
+                Arc::new(AtomicBool::new(true)),
+                Arc::new(|_| Err("unexpected_show")),
             ));
             let hello: Hello = read_frame(&mut client, MAX_REQUEST).await.unwrap();
-            hello.validate().unwrap();
+            if mode == 4 {
+                assert_eq!(hello.validate().unwrap_err().code, "shutting_down");
+            } else {
+                hello.validate().unwrap();
+            }
             let req = Request {
                 protocol: if mode == 0 { PROTOCOL + 1 } else { PROTOCOL },
                 version: VERSION.into(),

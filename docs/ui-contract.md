@@ -2925,6 +2925,32 @@ network and real Java coverage must be recorded separately; see
 the implementation agent.
 ## 17. Desktop lifecycle, tray and notifications (stage 6)
 
+### Linux authority Show (unreleased, source-only follow-up)
+
+Linux production bootstrap now owns the local UID/netns abstract endpoint before
+loading settings or creating CoreState. A repeated no-argument launch sends
+authenticated protocol-3 `show`, never creates another manager, and requires
+`shown` acknowledgement. Startup/quit/incompatible/unreachable owners fail closed;
+scope and old-build/namespace/crash limitations are in [CLI](cli.md).
+
+`Desktop::ipc_show_handler` transports only the existing controller ID and a
+one-shot acknowledgement through `slint::invoke_from_event_loop`. The UI thread
+looks up that exact controller, rejects core/desktop quitting and canceled
+waiters, and calls the same `Controller::show` as tray Show. Ack follows Show,
+unminimize and visibility publication; compositor focus remains best effort.
+No route/draft/reset or new Slint callback/property is added. Readiness is a
+queued UI-turn marker after successful initial window.show, not socket readiness.
+The listener ownership survives server/job shutdown; it is not a global server
+lock and does not change CLI Restart's fail-closed status or non-Linux startup.
+
+Existing `desktop-window-visible`, `desktop-quitting`, `desktop-tray-ready`
+root mirrors/TestProbes and `CoreState.ui_visible` remain the observation points;
+no `@testable` is introduced. The existing headless desktop chain adds Show/quit
+adapter checks with fake tray, bounded FIFO event-loop delivery and actual
+acknowledgement waits; canceled Show is observed hidden before the next Show.
+Build/tests/native GUI verification for this
+follow-up are **NOT RUN** locally after OOM; no visual PASS is asserted.
+
 `DesktopModel` is re-exported from `desktop-model.slint` through AppWindow.
 Its `in-out` properties are **controller-owned presentation outputs**, not
 editable Settings drafts. Changing a presentation property cannot acknowledge

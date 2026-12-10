@@ -75,10 +75,15 @@ limits](docs/cli.md) (`list`, `status`, `start`, `stop`, `--json`).
 Linux-only IPC requires an already-running GUI/tray instance; no manager
 autolaunch or direct CLI access to application settings/data. Existing release
 assets/version are unchanged; this implementation is not yet compiled/tested.
-**CLI `restart` is disabled (fail closed): ordering against a later GUI Stop/Kill
-is not implemented. Use exactly one manager.** IPC endpoint ownership is not a
-single-instance/server lock: multiple GUIs can independently launch/manage the same
-server tree. This is not a complete multi-process or last-intent-wins solution.
+**Linux now acquires one production authority per UID/network namespace before
+loading settings or creating a manager.** A repeat GUI launch requests Show of
+the existing window and exits only after acknowledgement; unavailable, starting,
+quitting or incompatible owners produce an error, never another manager.
+Windows/macOS GUI behavior is unchanged; their CLI remains unsupported.
+**CLI `restart` remains disabled.** Older nonparticipating builds, other
+namespaces/users, shared trees and orphaned Java processes are not globally
+excluded. Close old builds before upgrading; this is not a global server lock
+or a complete last-intent-wins solution. See the scope and tests in the CLI docs.
 
 ### Linux renderer default / override
 
