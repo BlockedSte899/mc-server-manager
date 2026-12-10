@@ -2,7 +2,7 @@
 
 This is source work on `ui-motion-ci`, **not a release or version bump**. Existing
 2.1.0 release assets do not acquire these changes. This authority follow-up has
-not been compiled or runtime-verified: Cargo builds/tests/clippy, Nix development/builds and GUI launches were
+not been compiled or runtime-verified locally: Cargo builds/tests/clippy, Nix development/builds and GUI launches were
 explicitly prohibited after an OOM. Do not treat source inspection as security
 certification.
 
@@ -13,6 +13,12 @@ The Linux single-authority gate below is not a global cross-process *server*
 ownership guarantee and does not establish last-user-intent ordering. These
 remain functionality limits, not merely untested promises.
 
+Reassessment after user-reported successful CI `72b2e93`: Restart still cannot
+be enabled as an isolated CLI action. See the [concrete gaps, automation-policy
+decisions and gated implementation/test plan](cli-restart-safety.md).
+That CI result was not fetched or rerun here and does not cover the new
+reassessment regression or prove the proposed lifecycle guarantees.
+
 ## Usage
 
 ```sh
@@ -21,7 +27,7 @@ brassmc status
 brassmc status my-server
 brassmc start my-server
 brassmc stop my-server
-brassmc restart my-server   # not_supported (fail closed; use the GUI)
+brassmc restart my-server   # not_supported (fail closed; no Stop/Start attempted)
 brassmc --json status my-server
 brassmc list --json
 brassmc --help
@@ -126,7 +132,7 @@ receipts**. Ctrl+C/client death is not a rollback/cancel-server command.
   it never reads application settings. Kernel/procfs and the launch environment
   must be trusted. Platforms/sandboxes blocking these facilities are unsupported.
 * Kernel abstract-socket and peer-credential APIs are implemented but **not
-  executed/compiled in this iteration**. Native/cross-user/namespace tests and
+  executed/compiled locally in this iteration**. Native/cross-user/namespace tests and
   supported architecture certification remain outstanding.
 
 ## IPC security boundary and lifecycle limitations
@@ -294,6 +300,9 @@ there may be no `RunningServer` to receive that intent; Java discovery and the
 spawn-to-publication interval also need an atomic shared intent fence. Since
 that fence is not implemented, CLI Restart is rejected unconditionally rather
 than claiming to solve the race with a status/generation check.
+The existing GUI Restart is not a safe workaround for the stronger shared
+intent guarantee; it still sequences Stop and ordinary Start. No automation
+or console acceptance policy has been silently changed to enable the CLI.
 
 Standalone Start retains the existing service's admission semantics; a Stop
 while a Start is still unpublished is not a universal cancellation of that Start.
@@ -354,7 +363,13 @@ then the real acknowledgement with a bounded timeout. Canceled Show is checked
 while still hidden, before submitting a successful Show; timeout or missing
 sender fails the test, never fabricates success.
 
-All **31** CLI Rust tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
+The Restart reassessment adds one rejection-only regression (**32** CLI tests
+total): valid fixture inventory under held Settings/configuration locks and an
+exact reservation, injected obsolete root/epoch, quitting and invalid ID.
+It does not test an enabled Restart or actual spawn interleavings; the future
+matrix and blocking lifecycle changes are in [Restart safety](cli-restart-safety.md).
+
+All **32** CLI Rust tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
 **NOT RUN** for the same reason. No committed, reproducible validation log for the
 current sources is provided here; no formatter/source-check exit codes or PASS
 claims are asserted by this document. Historical ignored `.opencode/tmp/cli-*`

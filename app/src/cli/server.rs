@@ -15,12 +15,14 @@ fn control_command(action: &Command) -> Result<Option<process::ControlAction>, F
         Command::List {} | Command::Status { .. } => Ok(None),
         Command::Start { .. } => Ok(Some(process::ControlAction::Start)),
         Command::Stop { .. } => Ok(Some(process::ControlAction::Stop)),
-        // Reservations exclude other Starts, but GUI Stop/Kill do not reserve.
-        // No atomic intent fence exists across Stop -> discovery -> spawn/
-        // publication. Fail closed BEFORE inventory IO or any lifecycle action.
+        // Reservations exclude other Starts, not a plain GUI Stop. GUI Kill
+        // currently needs its own reservation and may be rejected while busy;
+        // it is not an independent interrupt-admission path. Neither supplies a
+        // pre-child intent fence across discovery/spawn/publication.
+        // See docs/cli-restart-safety.md. Reject BEFORE inventory/lifecycle IO.
         Command::Restart { .. } => Err(Failure::new(
             "not_supported",
-            "CLI restart is disabled: safe ordering against GUI Stop/Kill is not implemented. Use the GUI",
+            "CLI restart is disabled: shared Stop/Kill intent ordering and spawn ownership are not implemented; no Stop or Start was attempted",
         )),
     }
 }
@@ -296,6 +298,92 @@ mod tests {
             assert!(core.process.running.lock().await.is_empty());
             assert!(!core.process.has_operations());
         }
+    }
+
+    #[tokio::test]
+    async fn restart_rejects_valid_reserved_and_stale_targets_without_waiting_for_locks() {
+        // Safety-gate regression only, NOT a test of enabled Restart or a
+        // simulated spawn race. Everything is under one disposable root.
+        let root = tempfile::tempdir().unwrap();
+        let settings = crate::services::settings::Settings {
+            servers_dir: root.path().to_string_lossy().into(),
+            notify_desktop: false,
+            ..Default::default()
+        };
+        let alpha = settings.server_folder("alpha");
+        std::fs::create_dir(&alpha).unwrap();
+        let metadata = serde_json::to_vec(&serde_json::json!({
+            "id": "alpha", "name": "Alpha", "core": "vanilla", "java": 21,
+            "mc_version": "fixture", "jar": "missing.jar",
+            // Even a broken gate must not discover or execute a real Java.
+            "java_path": root.path().join("never-execute"),
+            "min_ram": 512, "max_ram": 1024, "created_at": "fixture",
+            "is_proxy": false
+        }))
+        .unwrap();
+        std::fs::write(alpha.join("server.json"), &metadata).unwrap();
+        assert_eq!(manager::inventory(&settings).len(), 1);
+        let core = Arc::new(CoreState::new(settings.clone()));
+        let (channel, mut events) = crate::services::events::ChannelSink::channel();
+        let sink: SharedSink = Arc::new(channel);
+        let lease = runtime::reserve(&core.process, &settings, "alpha", false)
+            .await
+            .unwrap();
+        let mut locked_settings = core.settings.lock().await;
+        let configuration = core.process.configuration.lock().await;
+        for phase in 0..3 {
+            if phase == 1 {
+                // Inject an obsolete snapshot, not a real Settings Save/root
+                // transaction. Rejection must not consult either locked value.
+                locked_settings.servers_dir =
+                    root.path().join("replacement").to_string_lossy().into();
+                core.directory_epoch.fetch_add(1, Ordering::AcqRel);
+            } else if phase == 2 {
+                core.begin_quit();
+            }
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                execute(
+                    &core,
+                    sink.clone(),
+                    &Command::Restart { id: "alpha".into() },
+                ),
+            )
+            .await
+            .expect("disabled Restart must not wait for settings/configuration locks")
+            .unwrap_err();
+            assert_eq!(error.code, "not_supported");
+            assert!(error.message.contains("no Stop or Start was attempted"));
+            assert!(lease.authorizes_control(&core.process, "alpha"));
+            assert!(core.process.busy("alpha"));
+            assert!(core.process.running.try_lock().unwrap().is_empty());
+            assert!(core.process.expected_stops.lock().unwrap().is_empty());
+            assert!(core.jobs.is_empty());
+            assert!(
+                events.try_recv().is_err(),
+                "disabled Restart emitted an event"
+            );
+            assert_eq!(std::fs::read(alpha.join("server.json")).unwrap(), metadata);
+        }
+        let malformed = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            execute(
+                &core,
+                sink,
+                &Command::Restart {
+                    id: "../alpha".into(),
+                },
+            ),
+        )
+        .await
+        .expect("invalid Restart must not wait for lifecycle locks")
+        .unwrap_err();
+        assert_eq!(malformed.code, "usage");
+        assert_eq!(configuration.as_ref(), Some(&settings.servers_dir()));
+        drop(configuration);
+        drop(locked_settings);
+        drop(lease);
+        assert!(!core.process.has_operations());
     }
 
     #[tokio::test]
