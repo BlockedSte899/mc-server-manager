@@ -3,6 +3,9 @@
 mod linux;
 #[cfg(target_os = "linux")]
 mod server;
+// Portable policy fixtures only: no Windows transport or command enablement.
+#[cfg(test)]
+mod windows_policy_model;
 
 use serde::{Deserialize, Serialize};
 

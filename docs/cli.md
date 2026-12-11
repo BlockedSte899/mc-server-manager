@@ -125,6 +125,11 @@ receipts**. Ctrl+C/client death is not a rollback/cancel-server command.
 * Windows, macOS, Android, BSD and other targets return explicit `not_supported`
   for action commands. No guessed Windows named-pipe ACLs or insecure pathname/
   TCP fallback. Normal GUI behavior on those platforms is unchanged.
+  The [Windows security/protocol gate](windows-cli-security.md) records the
+  current docs/pinned-source assessment, a portable test-only policy matrix
+  and required native CI. No Windows IPC or console-output fix is enabled.
+  Release GUI-subsystem stdout/stderr and launcher redirection remain unverified,
+  including delivery of `not_supported`, help and version output.
 * Setuid/setgid real/effective-ID mismatches are refused. Unavailable peer
   credentials, missing/nonpositive peer PID, overflow/unmapped UID or inability
   to read/parse the kernel overflow-UID sentinel fail closed. Authentication
@@ -413,7 +418,16 @@ pre-snapshot barrier changes required before replacing production spawn.
 User-reported green CI `a39af35` was not fetched/rerun and does not cover these
 new tests or enable Restart.
 
-All **32** CLI Rust tests and **19** prototype tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
+The Windows assessment adds **7 portable policy/protocol/output fixtures** and
+**1 non-Linux production-rejection regression**, under `cfg(test)` only.
+These are synthetic expectations, not a native pipe/ACL/console test or Windows
+command enablement; see [their scope and native CI gates](windows-cli-security.md).
+Four tests are self-referential executable specs of test-local helpers, not
+protection for any production Windows adapter; bind their cases to the actual
+adapter when one exists. `request_fixture` does not test Linux `read_frame`.
+
+The preceding **32** CLI tests, the new Windows policy fixtures and **19**
+intent prototype tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
 **NOT RUN** for the same reason. No committed, reproducible validation log for the
 current sources is provided here; no formatter/source-check exit codes or PASS
 claims are asserted by this document. Historical ignored `.opencode/tmp/cli-*`
