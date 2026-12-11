@@ -473,3 +473,110 @@ this is a global cross-process server lock.
 Context7 returned current Tokio documentation, not an indexed 1.53.1 version,
 for spawn/runtime context and kill/reap. The relevant pinned-source descriptions
 were also inspected. No new native API is used in the implemented test seam.
+
+## Ownership-only recheck at `2a3641e`: no safe spawn-wrapper patch delivered
+
+The user reports completely successful CI for `2a3641e` and `86a1512`.
+Those runs were not fetched or rerun here. This recheck adds **documentation
+only**, no production helper, another executable-spec model, tests or Restart
+enablement. The decision is not based solely on the prohibition on local builds.
+
+### Newly identified boundary: native creation precedes Tokio's returned Child
+
+A wrapper which captures **only a successful `cmd.spawn()` return value** has
+a narrower guarantee than ownership from the irreversible spawn onward.
+Pinned Tokio **1.53.1** source shows:
+
+* `src/process/mod.rs:863–867`: `Command::spawn` first calls
+  `self.std.spawn()?`, then `self.build_child(child)`.
+* `src/process/mod.rs:950–960`: `imp::build_child(child)?` runs **before**
+  construction of the public Child and its `ChildDropGuard`, where
+  `kill_on_drop` is installed.
+* `src/process/unix/mod.rs:118–121`: the already-created StdChild's three
+  pipes undergo `map(stdio).transpose()?` conversions.
+  `stdio` at lines 365–373 performs fallible nonblocking setup and IO-driver
+  registration. These are not the app's later `child.stdin.take().ok_or(...)`
+  checks.
+* The Linux pidfd registration error path at
+  `src/process/unix/mod.rs:124–137` can also return an error without returning
+  the native child to the application. In particular, the pidfd constructor
+  returns the child with its error, but `build_child` returns only the error.
+
+Thus a **source-derived, not executed** failure trace is:
+
+1. `start_admitted` holds configuration and calls `cmd.spawn()`.
+2. Native creation succeeds inside Tokio; pipe registration fails before a
+   public Tokio Child is returned.
+3. The app receives only `Err`, so a post-return ChildSlot/RAII wrapper or
+   catch-unwind around the call has no child handle to retain or explicitly
+   kill/reap. The inspected early-error path supplies no app-owned reap receipt.
+4. The existing `map_err(...)?` releases configuration. Shutdown may then pass
+   its admission barrier and see no running entry. A separately registered
+   Jobs guard cannot recreate the missing child handle.
+
+This is not a claim that such a failure occurred in the reported CI, or that
+every spawn error leaves a live process. It is a missing ownership proof on a
+specific post-native-create error path. Enabling `kill_on_drop` would neither
+install the public guard before that conversion nor supply a successful reap
+receipt. Runtime best-effort orphan handling is not this application's drain
+protocol.
+
+An owner restricted to successful Tokio spawn returns could still be useful,
+but must be explicitly scoped as such; it cannot honestly meet the requested
+full spawn/failure guarantee.
+
+### The remaining successful-return handoff is also wider than a Child Drop fix
+
+At this baseline, `start_admitted` holds a **borrowed** configuration guard;
+`control_reserved` owns a Reservation and passes only `Some(&lease)`.
+Reservation Drop removes its operations entry. A detached worker must receive
+the actual protecting lifetimes before spawn, not just cloned Settings, PM or
+an Arc to the configuration mutex. An owned mutex guard can be moved, but that
+fact alone does not transfer the reservation or define publication success.
+
+The current publication sequence is lifecycle insertion, then running/player
+lock waits, player/console activation, RunningMap insertion, and **then**
+reader/monitor/metrics task setup. Disarming cleanup at map insertion does not
+prove monitor handoff on an unexpected unwind in that following setup.
+Disarming later instead requires coordinated rollback of already visible
+session state, while real Stop/Kill/retirement can observe that same child.
+A catch-unwind around a future which itself owns the sole child drops that
+child while unwinding; catching the error afterwards is too late to retain it.
+
+Consequently, the localized alternatives were rejected: async cleanup spawned
+from Drop while releasing admission; a Jobs-only detached task; a post-return
+Child wrapper advertised as covering all native spawn errors; or cleanup which
+abandons a failed reap after the existing 10s Stop budget. None supplies both
+the required ownership and the unchanged pre-snapshot shutdown barrier.
+
+The next real implementation needs a native owner that captures the native
+child **before fallible async-stdio conversion**, plus an explicit transfer of
+configuration/reservation and a publication/monitor commit protocol. Using
+the underlying standard command is a candidate, not an implemented solution:
+it requires a compatible child backend for the current
+`RunningServer.child: Arc<Mutex<tokio::process::Child>>`, short kill/try-wait
+access, all platforms and the existing pipe readers. It is not safe to silently
+replace those OS/lifecycle semantics within a small `cmd.spawn()` wrapper.
+This does **not** mean ownership-only work requires enabling Restart or
+migrating every intent ingress first; those remain separate later gates.
+
+### Verification needed before accepting that implementation
+
+Tests must call the **same service helper and publication/cleanup code used
+in production**, not a copy of its state machine. In addition to the existing
+matrix, inject native-create-success followed by each stdio-conversion failure
+and panic, alongside the later missing-stdio cases. Gate running/player locks,
+drop the waiter, issue existing Stop/Kill, and begin quit before publication.
+Assert exact-child ownership and retained admission/reservation through actual
+reap; no replacement touched, no false Start/Crash or completed shutdown.
+Include panic at each partial publication/monitor-transfer boundary, failed
+kill/reap retries, reader drain/EOF and unrelated-target responsiveness.
+Stop on an unpublished ordinary Start must not silently acquire the new
+pending-intent cancellation semantics in this ownership-only increment.
+
+No new synthetic tests were added merely to restate those requirements.
+All Rust/native tests, build, clippy and GUI checks for this recheck are
+**NOT RUN**. Context7 again served current rather than indexed 1.53.1 docs;
+the new internal-spawn finding comes from the pinned local source above.
+Production process, guards, UI contract, Windows CLI, Wayland DnD,
+dependencies/lockfile and release/version remain unchanged.
