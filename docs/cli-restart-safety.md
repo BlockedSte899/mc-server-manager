@@ -300,8 +300,8 @@ Prototype boundaries (source implementation, tests **NOT RUN**):
    Old automation must inherit its accepted ticket, never remint Start on
    wakeup after a later Stop. No existing automation producer is migrated here.
 
-There are **16 prototype tests**, not 16 worker proofs: 12 contain at least one
-owned worker start with fake resources, three are model/cancellation tests
+There are **19 prototype tests**, not 19 worker proofs: 14 contain at least one
+owned worker start with fake resources, four are model/admission tests
 (including concurrently released Rust actors), and one directly tests ChildSlot
 without the owned worker. The original 11 did not all run an owned worker either.
 All are **NOT RUN** locally. Across the suite, cases cover queued cancellation/new independent
@@ -323,10 +323,153 @@ check actual counters/receipts, not assumed success.
 
 Where concurrency is exercised, these tests use Rust threads only: **no OS
 child, Java, shell, settings, files, GUI, production IPC or network**.
-All **16 prototype tests and the unchanged
+All **19 prototype tests and the unchanged
 32 CLI tests are NOT RUN locally**, as are build/clippy/native checks.
 Formatting/source checks cannot establish compilation or functional safety.
 During the earlier increment, std thread/mpsc/unwind APIs were consulted through Context7; its recv_timeout
 excerpt partly described a different oneshot API, so existing project mpsc
 usage was retained (no unstable oneshot API used).
 No network or runtime testing was used for this review correction.
+
+## Native handoff assessment at `a39af35`: production remains blocked
+
+The user reported green CI for `a39af35`; it was not fetched or rerun here.
+It validates that baseline, not the new tests below or a native Restart.
+This increment changes **only test fixtures and documentation**, not the
+production spawn, guards, behavior, module gating or CLI Restart rejection.
+
+### Minimal plan and the isolated adapter delivered now
+
+There are two different migration sizes; they must not be conflated:
+
+1. An **ownership-only** native refactor could retain the current configuration
+   admission guard through discovery and publication/cleanup, while moving the
+   irreversible spawn and its child/stdio into an anchored owner. This need
+   not change existing Stop/Kill/automation semantics. It would still NOT make
+   Restart safe. Before replacing `start_admitted`'s local child, test the same
+   prospective service helper with an injected child/publisher and then validate
+   its native implementation in an authorized isolated CI job. No production
+   helper or native adapter is introduced in this increment.
+2. An **intent-aware** handoff with shorter configuration locking requires an
+   atomic migration of pending-owner admission/drain, publication, Stop/Kill
+   acceptance and every producer. The current test prototype is not that
+   migration and cannot simply be enabled in production.
+
+The small implemented test seam is `start_registered` in
+`process/intent/tests.rs`: a real `services::lifecycle::Jobs::register` guard
+is acquired before prototype acceptance and moved into the existing
+`start_owned` worker alongside the fake resource guard. No Jobs implementation
+or lifecycle state machine is copied into the fixture. Rejection releases
+the provisional Jobs guard without starting a worker. This tests a necessary
+ownership obligation, **not native child publication**.
+
+Three deterministic tests are added:
+
+* Quit during a gated spawn: the real Jobs cancellation flag is set and new
+  registration rejects; the test **explicitly** calls prototype shutdown.
+  A returned fake child and real Jobs guard remain owned through a gated reap,
+  and the drained receipt follows their release.
+* Dropping the reply receiver after fake-child capture: the real Jobs guard
+  survives cancellation/failed reap until the actual fake reap succeeds.
+* Both Jobs-level and prototype-level admission rejection leave no provisional
+  Jobs entry, accepted worker or child.
+
+Only fake child handles are created. These tests do not construct CoreState,
+load Settings, call the real `shutdown_all`, publish a RunningServer, or start
+Java/shell/OS children. The explicit prototype shutdown call is a test bridge:
+`Jobs::cancel_all` alone is not wired to the prototype's intent revocation.
+All three tests are **NOT RUN** locally.
+
+### Why a direct native Backend implementation is not yet a safe handoff
+
+| Existing boundary at this baseline | Required change / consequence |
+|---|---|
+| `process.rs::start_admitted`: `cmd.spawn`, pipe extraction, local RunningServer, then async running/player publication and reader/monitor setup | Capture a native handle before any fallible setup or await. Preserve one child identity from unpublished ownership through the shared running-map view, then acknowledge monitor/owner handoff. The prototype ChildSlot has no extraction API and Ready is only local ownership; neither is a RunningMap commit. |
+| `intent.rs::run_owned`: Backend.setup is outside the intent lock; final Ready validation happens afterwards | Publishing inside Backend.setup would expose a child before the final cancellation check. A later failed Ready check cannot undo an already externally visible running publication. Do not call the real map publisher from this callback and present it as an atomic intent fence. |
+| `process.rs`: running -> player-session -> player locks, retained console scope, lifecycle payload, status/notification delivery | Prepare the necessary async guards and data before a short publication decision; no IO, callback or awaited lock may run under an intent mutex. Commit exact ticket/root/epoch/child identity and visibility together with Stop/quit ordering. Start events follow successful commit; rollback and retirement retain existing session/Arc-identity deduplication. |
+| `RunningServer`, `spawn_monitor`, `request_stop`, `retire_instance`, pipe readers | A published entry must reference the same owned child/stdio, not a second manager or a detached copy. Pending cancellation needs cleanup; published Stop must retain existing graceful IO/budgets and Kill overtaking. The test prototype's identical Stop/Kill kill/reap path is unsuitable for live published servers. |
+| Native process IO and runtime lifetime versus the prototype's detached std worker | Runtime context, pipe readers, monitoring and reaping must outlive the native child. A detached thread or captured handle alone does not keep application/runtime shutdown safe. Native kill success is not a reap receipt. No untested Tokio-on-std-thread adapter is added merely to compile. |
+| `java.rs::probe_version`: timeout around `Command.output()` | Own each discovery probe independently from its response/timeout. Timeout/cancellation must kill and reap that exact probe before declaring it drained. The existing prototype prepare contract forbids hidden child/probe ownership, so it cannot be used unchanged as a native discovery adapter. |
+
+The ownership-only candidate must initially **keep** the current admission
+barrier and exact-directory checks. It must cover every exit after spawn
+(missing pipe, setup failure, caller drop, publication failure and unwind),
+and keep readers draining while cleanup waits. Only after that candidate is
+both shared by service tests and validated natively should a Linux production
+spawn replacement be considered. Synthetic counters alone do not verify
+actual process/pipe/reaper behavior.
+
+Keeping configuration during failed-launch cleanup is a conservative candidate,
+not a liveness proof: an unreapable unpublished child could retain that global
+barrier and delay unrelated Starts/settings. Independent-target responsiveness
+must be tested as well. Releasing it to avoid that delay requires equivalent
+pending-owner/root protection, not a bare Jobs guard. Neither choice is deployed
+here without resolving those consequences.
+
+### Jobs is necessary, but does not replace the pre-snapshot shutdown barrier
+
+Current `app_core.rs::shutdown_all` first closes quit admission, drains
+`process.configuration`, stops all observed children, and **then** waits for
+Jobs/operations in phase 2. `start_admitted` currently retains configuration
+through publication. These two facts form the current pre-snapshot proof.
+
+A naive refactor that releases configuration early and merely retains a Jobs
+guard would break it:
+
+1. Start passes its last quit check and begins an owned spawn without holding
+   the old admission barrier.
+2. Quit observes an empty running map, completes StopAll and enters phase 2.
+3. The late owner publishes its returned child and drops its Jobs guard.
+4. Phase 2 sees no remaining job and can reach phase 3 without another
+   running-map stop pass.
+
+This is a **hypothetical broken replacement**, not a claim that the current
+held-configuration code exhibits this trace. A second boolean check alone is
+not an atomic handoff against quit. A future pending-launch ledger must close
+registration on quit and settle each in-flight result before the child-stop
+snapshot: either commit before that snapshot or refuse publication and reap.
+Do not simply wait for every generic Jobs entry before StopAll; existing job
+dependencies and shutdown phase ordering must be preserved. A dedicated
+pending-launch drain and the later general Jobs drain have different roles.
+The new Jobs tests prove neither the real CoreState barrier nor this proposed
+publication protocol.
+
+### Required coherent ingress changes before enabling Restart
+
+* GUI Start/Stop and confirmed Restart (`bridge.rs`) must share accepted
+  target/ticket semantics; Restart must not turn its Stop -> fresh Start
+  continuation into a newly accepted launch after cancellation.
+* GUI Kill (`server_view.rs::kill`) and Players command reservations must keep
+  root/epoch/origin validation. A narrowly authorized interrupt path must not
+  acquire a conflicting second filesystem lease or bypass `runtime::reserve`.
+* Watchdog (`process.rs::spawn_monitor`) must retain the original accepted
+  intent across crash/delay/discovery, alongside its existing session/root/
+  epoch ticket. It must not remint a later Start after a user Stop.
+* Boot and scheduler (`app_core.rs`) must retain tickets for already accepted
+  queued work. Scheduler currently awaits operations serially and skips Stop
+  unless status is running; pending-launch cancellation needs a defined
+  admission point without rewriting the saved schedule or banning independent
+  future occurrences. Preserve minute/rule deduplication explicitly.
+* Console Stop/end and Players (`send_input_session`, `players_view.rs`) need
+  a defined accepted-write boundary. Their per-attempt failed-write rollback
+  must never clear a distinct accepted lifecycle cancellation.
+* CLI `connection` already retains an owned Jobs guard/permit independently
+  of its response waiter. Preserve that ownership while binding native work
+  to exact reservations and sessions. Jobs cancellation is not itself the
+  generation-bound Stop contract.
+* Quit, pending publication, settings-root switching, delete/restore and
+  notification/console/player retirement must be audited in the same migration.
+  Shortening configuration without equivalent pending ownership/root leases
+  would also weaken settings and filesystem exclusion, not just shutdown.
+
+Native integration and Restart enablement remain **BLOCKED** on these changes,
+the production interleaving matrix and native adapter verification. Native
+validation should use an authorized isolated helper process in CI, not real
+Java/Minecraft or user data, and must cover pipes, actual reap, cancellation,
+EOF/readers and runtime teardown. No such native test, local compilation or
+GUI was run here. Windows and other action CLI remain unsupported; none of
+this is a global cross-process server lock.
+
+Context7 returned current Tokio documentation, not an indexed 1.53.1 version,
+for spawn/runtime context and kill/reap. The relevant pinned-source descriptions
+were also inspected. No new native API is used in the implemented test seam.

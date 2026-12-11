@@ -397,7 +397,7 @@ These are extensions of existing tests; still **32** CLI tests, all NOT RUN
 locally. Lifecycle/intent work is paused; no production behavior changed.
 
 The [experimental test-only intent/owned-resource prototype](cli-restart-safety.md#experimental-test-only-prototype-after-611e03b-not-run)
-now has **16** tests, with no native backend, production module or ingress.
+now has **19** tests, with no native backend, production module or ingress.
 It separates generation-bound deferred cancellation from one-use current-user
 authorization snapshots. The latter do not implement real authorization.
 Not every test starts an owned worker, and Stop/Kill behavior is not differentiated;
@@ -405,7 +405,15 @@ Not every test starts an owned worker, and Stop/Kill behavior is not differentia
 active CLI guarantees. Synthetic scopes/children are not native root/session/
 process or graceful-shutdown verification.
 
-All **32** CLI Rust tests and **16** prototype tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
+The subsequent [native handoff assessment](cli-restart-safety.md#native-handoff-assessment-at-a39af35-production-remains-blocked)
+adds a test-only real Jobs-guard/fake-child adapter and three tests. They check
+guard retention/admission rejection, not actual RunningMap publication or
+CoreState shutdown. The assessment identifies the atomic handoff and
+pre-snapshot barrier changes required before replacing production spawn.
+User-reported green CI `a39af35` was not fetched/rerun and does not cover these
+new tests or enable Restart.
+
+All **32** CLI Rust tests and **19** prototype tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
 **NOT RUN** for the same reason. No committed, reproducible validation log for the
 current sources is provided here; no formatter/source-check exit codes or PASS
 claims are asserted by this document. Historical ignored `.opencode/tmp/cli-*`

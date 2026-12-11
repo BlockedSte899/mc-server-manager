@@ -3,7 +3,7 @@
 use super::*;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 const BOUND: Duration = Duration::from_secs(5);
@@ -188,6 +188,31 @@ fn start(owner: &Coordinator<Fake>, fake: &Arc<Fake>) -> Waiters {
     owner
         .start_owned(ticket, Guard(fake.counts.clone()))
         .unwrap()
+}
+
+struct RegisteredLaunch {
+    ticket: Ticket,
+    cancel: Arc<AtomicBool>,
+    waiters: Waiters,
+}
+
+// Test seam only: real Jobs ownership + fake child. This is NOT the native
+// publisher, a reservation/root check, or a CoreState shutdown integration.
+fn start_registered(
+    owner: &Coordinator<Fake>,
+    fake: &Arc<Fake>,
+    jobs: &crate::services::lifecycle::Jobs,
+) -> Result<RegisteredLaunch, Error> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let job = jobs.register(cancel.clone()).map_err(|_| Error::Quitting)?;
+    // If model acceptance rejects, the provisional real Jobs guard drops here.
+    let ticket = owner.accept(&owner.scope())?;
+    let waiters = owner.start_owned(ticket.clone(), (Guard(fake.counts.clone()), job))?;
+    Ok(RegisteredLaunch {
+        ticket,
+        cancel,
+        waiters,
+    })
 }
 
 // Simulates a NEW currently validated user request, not OS/user authorization.
@@ -722,4 +747,111 @@ fn concurrent_new_accept_and_delayed_user_permit_cannot_revoke_new_generation() 
     );
     user_interrupt(&owner, &scope, Interrupt::Stop).unwrap();
     assert_eq!(fake.counts.spawned.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn registered_spawn_quit_keeps_real_jobs_guard_until_fake_child_reap() {
+    let quitting = Arc::new(AtomicBool::new(false));
+    let jobs = crate::services::lifecycle::Jobs::new(quitting.clone());
+    let fake = Arc::new(Fake::default());
+    let spawn = fake.gate(Point::Spawn);
+    let reap = fake.gate(Point::Reap);
+    let owner = Coordinator::new(fake.clone());
+    let launch = start_registered(&owner, &fake, &jobs).unwrap();
+    spawn.entered();
+    assert!(!jobs.is_empty());
+    assert_eq!(owner.snapshot().phase, Phase::Spawning);
+    assert!(!launch.cancel.load(Ordering::Acquire));
+    // Explicit test bridge, NOT a call to production begin_quit/shutdown_all.
+    quitting.store(true, Ordering::Release);
+    jobs.cancel_all();
+    assert!(launch.cancel.load(Ordering::Acquire));
+    let rejected = Arc::new(AtomicBool::new(false));
+    assert!(jobs.register(rejected.clone()).is_err());
+    assert!(rejected.load(Ordering::Acquire));
+    owner.shutdown();
+    spawn.release();
+    reap.entered();
+    assert_eq!(owner.snapshot().phase, Phase::Reaping);
+    assert!(!jobs.is_empty());
+    assert_eq!(fake.counts.live.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.counts.guards.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        launch.waiters.drained.recv_timeout(Duration::ZERO),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    reap.release();
+    assert_eq!(
+        launch.waiters.ready.recv_timeout(BOUND).unwrap(),
+        Err(Error::Cancelled)
+    );
+    fake.drained(&launch.waiters, &owner);
+    assert!(jobs.is_empty());
+    assert_eq!(fake.counts.reaped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn disconnected_reply_keeps_registered_job_through_failed_reap() {
+    let jobs = crate::services::lifecycle::Jobs::new(Arc::new(AtomicBool::new(false)));
+    let fake = Arc::new(Fake::default());
+    fake.reap_errors.store(1, Ordering::SeqCst);
+    let setup = fake.gate(Point::Setup);
+    let first_reap = fake.gate(Point::Reap);
+    let second_reap = fake.gate(Point::Reap);
+    let owner = Coordinator::new(fake.clone());
+    let RegisteredLaunch {
+        ticket,
+        cancel,
+        waiters,
+    } = start_registered(&owner, &fake, &jobs).unwrap();
+    setup.entered();
+    drop(waiters.ready);
+    assert!(!jobs.is_empty());
+    assert!(!cancel.load(Ordering::Acquire));
+    owner.interrupt_ticket(&ticket, Interrupt::Stop).unwrap();
+    setup.release();
+    first_reap.entered();
+    first_reap.release();
+    second_reap.entered(); // previous failure was recorded before this gate
+    assert_eq!(
+        owner.snapshot().cleanup_error.as_deref(),
+        Some("reap failed")
+    );
+    assert!(!jobs.is_empty());
+    assert_eq!(fake.counts.live.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.counts.guards.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        waiters.drained.recv_timeout(Duration::ZERO),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    second_reap.release();
+    waiters.drained.recv_timeout(BOUND).unwrap();
+    assert!(jobs.is_empty());
+    assert_eq!(owner.snapshot().phase, Phase::Idle);
+    assert_eq!(fake.counts.guards.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.counts.live.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.counts.bad_drop.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.counts.reaped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn registered_admission_rejection_releases_provisional_job_without_worker() {
+    for reject_in_jobs in [false, true] {
+        let jobs = crate::services::lifecycle::Jobs::new(Arc::new(AtomicBool::new(reject_in_jobs)));
+        let fake = Arc::new(Fake::default());
+        let owner = Coordinator::new(fake.clone());
+        if !reject_in_jobs {
+            owner.shutdown();
+        }
+        assert!(matches!(
+            start_registered(&owner, &fake, &jobs),
+            Err(Error::Quitting)
+        ));
+        assert!(jobs.is_empty());
+        assert_eq!(owner.snapshot().phase, Phase::Idle);
+        assert_eq!(owner.snapshot().generation, None);
+        assert_eq!(fake.counts.guards.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.counts.spawned.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.counts.live.load(Ordering::SeqCst), 0);
+    }
 }
