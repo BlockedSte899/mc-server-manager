@@ -7,8 +7,9 @@ CI was reported by the user, not fetched or rerun here. It does not establish
 the stronger Restart guarantees below. Current local Rust tests, build,
 clippy and native GUI checks are **NOT RUN** after OOM.
 
-This is a source-based gap analysis and proposed design, **not an implemented
-intent model or a process-race/security PASS**. Windows and all other non-Linux
+The production gaps below remain; an experimental test-only prototype is described
+at the end of this document. It is **not integrated lifecycle protection or a
+process-race/security PASS**. Windows and all other non-Linux
 action CLI remain unsupported. Linux UID/netns authority is not a global
 server/process lock, crash recovery, or protection against an old manager.
 
@@ -73,14 +74,17 @@ silently retaining all of these old behaviors. Recommended policy below is a
    stale/rejected confirmations are not acceptance. Define whether a
    childless Stop on a valid pending target is successful cancellation and
    expose that result, rather than falsely claiming a running child stopped.
-2. **Automation**: retain the intent captured when work was selected, so
+2. **Automation** (conservative planning policy accepted by the user): retain
+   the intent captured when work was selected, so
    queued boot/watchdog/scheduled launch work cannot mint a newer Start after
    a user Stop. A genuinely later scheduled occurrence or explicit Start may
    request a new ticket; no permanent manual-stop latch is proposed. A matching
    scheduled Stop should cancel a pending launch, and same-tick actions must
    be admitted without waiting for an earlier long launch. This changes the
-   current serial scheduler/skip semantics and needs an explicit policy,
-   including same-minute rules and the existing `fired` deduplication.
+   current serial scheduler/skip semantics; same-minute rule ordering and
+   existing `fired` deduplication still need concrete ingress integration.
+   Stop does not rewrite the saved schedule or prohibit independent future
+   occurrences. This policy is not yet applied to live automation.
 3. **Console**: preserve session validation and failed-write rollback. Decide
    the exact successful-write/acceptance point and partial-write behavior
    before coupling console Stop/end to a sticky restart cancellation. A
@@ -140,7 +144,7 @@ manager or a test-only state machine as the production fix.
    wire compatibility deliberately; do not change the release version/tag.
    Windows/native portability remains a separate unsupported CLI effort.
 
-## Required future interleaving matrix (NOT IMPLEMENTED / NOT RUN)
+## Required production interleaving matrix (NOT IMPLEMENTED / NOT RUN)
 
 Use oneshot/barrier-driven fake resolver, spawner and child, not sleeps,
 Minecraft, Java, shell children, network, or user settings. Timeouts bound a
@@ -183,3 +187,146 @@ Tokio child-drop/spawn/reaping documentation was checked via Context7 for
 relevant defaults/descriptions were cross-checked in local pinned 1.53.1
 sources. A `kill_on_drop` flag alone is not the proposed explicit reaping/
 ownership protocol.
+
+## Experimental test-only prototype after `611e03b` (NOT RUN)
+
+Files: `process/intent.rs`, `process/intent/tests.rs`; `process.rs` adds only
+the declaration `#[cfg(all(test, target_os = "linux"))] mod intent;`.
+There is **no production module or production `allow(dead_code)`**. The
+prototype has no real consumer and is not integrated lifecycle protection.
+It is NOT a replacement for ProcessManager or proof of the production
+matrix above. CLI Restart stays fail-closed. No runtime fields,
+auth, existing generation/root/reservation guards, automation or shutdown
+semantics were changed.
+
+Review found a real flaw in the earlier prototype: scope-only
+`interrupt(&Scope, ...)` could revoke a newer generation without any scope
+change. The previous broad old-ticket/replacement claim was not justified.
+That API has been removed, not merely renamed into a scope-wide cancellation.
+
+Prototype boundaries (source implementation, tests **NOT RUN**):
+
+* A single-target model has opaque non-reused Scope tokens, checked
+  monotonically increasing launch generations, queued/preparing/spawning/
+  owned/ready/reaping phases and sticky revocation. Generation exhaustion
+  fails without wrapping. Scope replacement cannot overtake an owned worker.
+  There are now two deliberately separate interruption paths:
+  1. `interrupt_ticket(&Ticket, ...)` for deferred/async old actions checks
+     **both scope and active generation** under the model lock. A ticket
+     cannot revoke a replacement in the same scope, nor a changed scope.
+     Old work must retain its original ticket, never turn its continuation
+     into a newly authorized user request.
+     After shutdown this path does not itself reject `quitting`: it can still
+     return `Ok(())` while that exact active generation is retained, repeating
+     its revocation without clearing `quitting` or authorizing another launch.
+     Once the active ticket is retired it returns `Stale`. Shutdown retires a
+     queued ticket immediately; an owned worker retains its ticket until drain.
+  2. A **new** user request explicitly calls `authorize_user_interrupt(&Scope)`
+     after the caller's current validation. This issues a non-clone, one-use
+     UserInterruptPermit capturing scope and the accepted-generation sequence.
+     `interrupt_user(permit, ...)` consumes and rechecks it under the lock.
+     An intervening **successful new accept** or scope rebind makes it stale,
+     even if that newer generation has already returned to Idle. Returning to
+     Idle **without** a new accept or rebind does not invalidate the permit:
+     with unchanged scope/sequence and no shutdown, applying it can return
+     `Ok(())` as a no-op when there is no active ticket. A failed accept does
+     not advance the sequence. Stale authorization is rejected, never refreshed.
+     Shutdown alone does not change scope/sequence: a matching permit instead
+     returns `Quitting`, as does a new authorization request for that scope.
+     Scope/sequence mismatch is checked first and still returns `Stale`.
+     This is an authorization-snapshot model, **not actual OS/user/root
+     authorization**. A real ingress must supply that validation; no production
+     enforcement that an old producer cannot ask for fresh authorization is
+     claimed by this test prototype.
+* An interruption of its own generation revokes that old ticket. A queued ticket with no worker
+  can be retired immediately; an independently accepted future event gets a
+  new generation. Stop/Kill labels do not resurrect a revoked generation.
+  `kill_recorded` is monotonic bookkeeping only: **different graceful/force
+  behavior is NOT implemented**. Both labels use the same backend kill/reap
+  cleanup. Recording Kill does not prove escalation or overtaking a graceful Stop.
+* Acceptance and the pre-spawn claim are short mutex transitions in this model. Backend
+  prepare/spawn/setup/kill/reap run on a private worker **outside** that mutex.
+  Revocation before the claim suppresses spawn; after the claim an in-flight
+  backend may return a child, which remains owned through kill/reap instead
+  of becoming ready. No claim of preventing already-entered OS execution.
+* ChildSlot captures the backend handle immediately, with no extraction API.
+  A second capture is rejected before its spawning closure runs. Spawn/setup
+  errors and ordinary backend unwinds after capture retain that child for
+  cleanup. Cleanup failure keeps the worker, child and generic guard alive
+  in Reaping and refuses replacement/admission. Retry has no abandonment
+  deadline. Only actual successful reap permits child/guard drop and Idle.
+* Ready and drained are separate receipts. Ready means owned by this component,
+  **not published in RunningMap**, not native server readiness. It records a
+  transition, not a promise against a later accepted Stop. Drained follows
+  child reap, guard release and terminal model transition. Before Ready, an
+  error/cancellation receipt is also withheld until owned cleanup completes.
+* Dropping/timing out a response receiver cannot abort the private worker.
+  Shutdown and last Coordinator drop revoke/wake cleanup; neither synchronously
+  waits for a backend on the caller/UI thread. The one-slot nonblocking wake
+  channel coalesces duplicate requests. Thread creation failure drops the
+  unstarted guard and rolls back the worker admission.
+
+**Important incomplete contracts / next gate:**
+
+1. Scope is an opaque in-memory validation capability, **not** a path, epoch,
+   inventory check or authorization implementation. The generic guard is a
+   retained resource, not yet a real Reservation/Jobs integration. Future
+   native ingress must validate existing exact-directory/root/epoch/origin
+   and generation requirements before issuing/using scopes and tickets.
+2. There is **no native backend**, Java discovery/probe adapter, actual child
+   publication, graceful published-server Stop, event/notification adapter or
+   watchdog/scheduler/console integration. Component revocation cleanup uses
+   backend kill/reap; it must not be substituted for the existing graceful
+   server Stop. Native Tokio runtime context/ownership and probe reaping must
+   be designed explicitly before introducing any real backend.
+3. A native coordinator must be anchored in CoreState and awaited by graceful
+   shutdown. Detached worker ownership does not prevent the host process from
+   exiting. This increment does not replace the current shutdown admission
+   barrier or provide crash recovery. A stalled backend or unreapable child
+   deliberately remains owned; admission/exit must not pretend it drained.
+4. Backend contracts are trusted: child creation must return/capture its
+   handle immediately, errors must not hide children, prepare must not start
+   unowned probes, `try_reap == true` must mean real reap, and resource
+   destructors must not panic. Ordinary unwinds of backend operations are
+   handled; abort/OOM, malicious panic-payload destructors and foreign unwind
+   are not claimed recoverable.
+5. Console successful-write acceptance/rollback, same-tick schedule ordering,
+   validated Kill interruption versus filesystem reservations, native process
+   sessions and atomic RunningMap publication remain gated future work.
+   This coordinator owns one candidate launch, not the complete Restart
+   stop-old-child → spawn-replacement transaction. Accepted intent generation
+   is not a substitute for native child/session identity; a future Restart
+   must preserve one revocable intent across both phases without reminting it.
+   Old automation must inherit its accepted ticket, never remint Start on
+   wakeup after a later Stop. No existing automation producer is migrated here.
+
+There are **16 prototype tests**, not 16 worker proofs: 12 contain at least one
+owned worker start with fake resources, three are model/cancellation tests
+(including concurrently released Rust actors), and one directly tests ChildSlot
+without the owned worker. The original 11 did not all run an owned worker either.
+All are **NOT RUN** locally. Across the suite, cases cover queued cancellation/new independent
+event; Stop/Kill during preparation, spawn and owned setup; timed-out and
+disconnected receivers; kill/reap failures retaining child/guard/generation;
+prepare/spawn/setup errors and post-capture unwind; shutdown/controller drop;
+shutdown after Ready; duplicate child capture; stale Scope/ABA; generation
+exhaustion, injected worker creation failure and cancellation during worker
+handoff; and independent-target
+progress. Review regressions add same-scope old-ticket/old-permit versus queued
+and Ready replacements after drain; repeated scope changes; stale cancellation
+versus a fresh user Stop in both explicit orders and concurrently; and concurrent
+accept versus a delayed user permit. Assertions of the concurrent case permit
+either lock order but never revocation of the new generation.
+Gates select interleavings; 5s receive bounds fail a broken test,
+not choose the ordering. Cleanup retry's 20ms interval is not used as an
+assertion clock. Fake child Drop records any unreaped disposal, and tests
+check actual counters/receipts, not assumed success.
+
+Where concurrency is exercised, these tests use Rust threads only: **no OS
+child, Java, shell, settings, files, GUI, production IPC or network**.
+All **16 prototype tests and the unchanged
+32 CLI tests are NOT RUN locally**, as are build/clippy/native checks.
+Formatting/source checks cannot establish compilation or functional safety.
+During the earlier increment, std thread/mpsc/unwind APIs were consulted through Context7; its recv_timeout
+excerpt partly described a different oneshot API, so existing project mpsc
+usage was retained (no unstable oneshot API used).
+No network or runtime testing was used for this review correction.

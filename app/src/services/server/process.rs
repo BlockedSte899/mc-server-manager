@@ -12,6 +12,11 @@ use crate::services::server::manager::ServerMeta;
 use crate::services::settings::Settings;
 use crate::services::utils::RingBuffer;
 
+// Experimental test-only prototype, not production lifecycle protection.
+// Keep Restart disabled until native ownership and every ingress are migrated.
+#[cfg(all(test, target_os = "linux"))]
+mod intent;
+
 pub type RunningMap = Arc<tokio::sync::Mutex<HashMap<String, RunningServer>>>;
 pub type PlayersCache = Arc<tokio::sync::Mutex<HashMap<String, (Vec<String>, i32)>>>;
 pub type ConsoleBuffers = Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::Mutex<RingBuffer>>>>>;

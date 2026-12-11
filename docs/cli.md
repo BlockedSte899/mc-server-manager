@@ -396,7 +396,16 @@ must fail at an expired deadline, and must rebind after its final drop.
 These are extensions of existing tests; still **32** CLI tests, all NOT RUN
 locally. Lifecycle/intent work is paused; no production behavior changed.
 
-All **32** CLI Rust tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
+The [experimental test-only intent/owned-resource prototype](cli-restart-safety.md#experimental-test-only-prototype-after-611e03b-not-run)
+now has **16** tests, with no native backend, production module or ingress.
+It separates generation-bound deferred cancellation from one-use current-user
+authorization snapshots. The latter do not implement real authorization.
+Not every test starts an owned worker, and Stop/Kill behavior is not differentiated;
+`kill_recorded` is bookkeeping only. This does not enable Restart or extend the
+active CLI guarantees. Synthetic scopes/children are not native root/session/
+process or graceful-shutdown verification.
+
+All **32** CLI Rust tests and **16** prototype tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
 **NOT RUN** for the same reason. No committed, reproducible validation log for the
 current sources is provided here; no formatter/source-check exit codes or PASS
 claims are asserted by this document. Historical ignored `.opencode/tmp/cli-*`
