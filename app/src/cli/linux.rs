@@ -604,12 +604,93 @@ mod tests {
     use super::*;
     use tokio::io::duplex;
 
-    fn random_addr() -> std::os::unix::net::SocketAddr {
+    const TEST_RELEASE_BUDGET: Duration = Duration::from_secs(5);
+    const TEST_RELEASE_POLL: Duration = Duration::from_millis(10);
+
+    fn test_addr(label: &str) -> std::os::unix::net::SocketAddr {
+        // Counter: no reuse within this test process, even for identical labels.
+        // PID + fresh UUID: isolate concurrent binaries/processes/PID namespaces.
+        // Maximum name: 13 + 10 + 1 + 20 + 1 + 32 + 1 + 24 = 102 bytes.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        assert!(label.len() <= 24 && label.is_ascii());
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert_ne!(serial, u64::MAX, "synthetic endpoint counter exhausted");
         std::os::unix::net::SocketAddr::from_abstract_name(format!(
-            "brassmc-authority-test-{}",
-            uuid::Uuid::new_v4()
+            "brassmc-test-{}-{serial}-{}-{label}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
         ))
         .unwrap()
+    }
+
+    fn rebind_released(
+        addr: &std::os::unix::net::SocketAddr,
+        deadline: std::time::Instant,
+    ) -> bool {
+        assert!(
+            addr.as_abstract_name()
+                .is_some_and(|name| name.starts_with(b"brassmc-test-")),
+            "cleanup must never bind the production endpoint"
+        );
+        match StdListener::bind_addr(addr) {
+            Ok(rebound) => {
+                drop(rebound);
+                true
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AddrInUse
+                    && std::time::Instant::now() < deadline =>
+            {
+                false
+            }
+            Err(error) => panic!("synthetic endpoint {addr:?} was not released: {error}"),
+        }
+    }
+
+    // Only AFTER all known owners/peers are dropped. Never use these helpers
+    // for initial acquisition or for the immediate single-owner assertion.
+    // Parallel fork/exec fixtures can briefly inherit a CLOEXEC listener FD;
+    // closing this process's last owner alone need not release the kernel name.
+    fn assert_released(addr: &std::os::unix::net::SocketAddr) {
+        let deadline = std::time::Instant::now() + TEST_RELEASE_BUDGET;
+        while !rebind_released(addr, deadline) {
+            std::thread::sleep(TEST_RELEASE_POLL);
+        }
+    }
+
+    async fn assert_released_async(addr: &std::os::unix::net::SocketAddr) {
+        let deadline = std::time::Instant::now() + TEST_RELEASE_BUDGET;
+        while !rebind_released(addr, deadline) {
+            tokio::time::sleep(TEST_RELEASE_POLL).await;
+        }
+    }
+
+    fn drain_test_backlog(listener: &StdListener) {
+        // Authority binds nonblocking. Cleanup only; never accepts during the
+        // actual unserved-readiness assertion. Bound the number of peer drops.
+        for _ in 0..CONNECTIONS {
+            match listener.accept() {
+                Ok((peer, _)) => drop(peer),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
+                Err(error) => panic!("cannot drain synthetic listener backlog: {error}"),
+            }
+        }
+        panic!("unexpected synthetic listener backlog exceeded the cleanup bound");
+    }
+
+    async fn finish_test_peer(mut peer: tokio::task::JoinHandle<()>) {
+        match timeout(TEST_RELEASE_BUDGET, &mut peer).await {
+            Ok(result) => result.unwrap(),
+            Err(_) => {
+                // Only synthetic handshake peers, NEVER production lifecycle
+                // jobs. Await cancellation so their sockets are actually closed.
+                peer.abort();
+                let _ = timeout(TEST_RELEASE_BUDGET, peer)
+                    .await
+                    .expect("canceled synthetic peer did not release its task");
+                panic!("synthetic IPC peer did not finish within the cleanup budget");
+            }
+        }
     }
     fn core_fixture() -> (tempfile::TempDir, Arc<crate::app_core::CoreState>) {
         let root = tempfile::tempdir().unwrap();
@@ -638,7 +719,7 @@ mod tests {
     #[test]
     fn contention_and_failed_forwarding_never_enter_the_primary_factory() {
         use std::cell::Cell;
-        let addr = random_addr();
+        let addr = test_addr("contention");
         let primary = Authority::bind(synthetic_identity(), &addr).unwrap();
         let factories = Cell::new(0);
         let forwarded = Cell::new(0);
@@ -665,6 +746,10 @@ mod tests {
         assert_eq!(factories.get(), 0);
         assert_eq!(forwarded.get(), 5);
         drop(primary);
+        assert_released(&addr);
+        // A distinct factory-selection case must not recycle a cleanup probe's
+        // descriptor/name (which another parallel fork may briefly inherit).
+        let addr = test_addr("new_primary");
         select_authority(
             Authority::bind(synthetic_identity(), &addr),
             || panic!("must not forward a successful bind"),
@@ -675,16 +760,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(factories.get(), 1);
-        drop(StdListener::bind_addr(&addr).unwrap());
+        assert_released(&addr);
     }
 
     #[test]
     fn injected_primary_spawn_or_window_failure_drops_ownership_without_fallback() {
-        let addr = random_addr();
         for message in [
             "injected runtime thread spawn failure",
             "injected window creation failure",
         ] {
+            let addr = test_addr("bootstrap_failure");
             let error = select_authority(
                 Authority::bind(synthetic_identity(), &addr),
                 || panic!("startup failure must not forward/rebind"),
@@ -698,7 +783,7 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(error, message);
-            drop(StdListener::bind_addr(&addr).unwrap());
+            assert_released(&addr);
         }
         let error = select_authority(
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
@@ -711,7 +796,7 @@ mod tests {
 
     #[tokio::test]
     async fn registration_failure_keeps_the_original_bind_until_its_owner_unwinds() {
-        let addr = random_addr();
+        let addr = test_addr("registration_failure");
         let authority = Authority::bind(user().unwrap(), &addr).unwrap();
         let (_root, core) = core_fixture();
         let failed = authority.start_registered(core, sink(), no_show(), |_| {
@@ -723,13 +808,13 @@ mod tests {
             std::io::ErrorKind::AddrInUse
         );
         drop(authority);
-        drop(StdListener::bind_addr(&addr).unwrap());
+        assert_released_async(&addr).await;
     }
 
     #[tokio::test]
     async fn authority_stays_bound_through_not_ready_show_ack_and_graceful_shutdown() {
         use std::sync::atomic::AtomicUsize;
-        let addr = random_addr();
+        let addr = test_addr("authority_shutdown");
         let uid = user().unwrap();
         let authority = Authority::bind(uid, &addr).unwrap();
         let (_root, core) = core_fixture();
@@ -789,7 +874,7 @@ mod tests {
             std::io::ErrorKind::AddrInUse
         );
         drop(authority);
-        drop(StdListener::bind_addr(&addr).unwrap());
+        assert_released_async(&addr).await;
     }
 
     #[tokio::test]
@@ -845,8 +930,9 @@ mod tests {
 
     #[tokio::test]
     async fn older_owner_is_rejected_before_any_show_request_bytes_are_sent() {
-        let addr: SocketAddr = random_addr().into();
-        let listener = UnixListener::bind_addr(&addr).unwrap();
+        let addr = test_addr("older_owner");
+        let address: SocketAddr = addr.clone().into();
+        let listener = UnixListener::bind_addr(&address).unwrap();
         let owner = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let old = serde_json::json!({
@@ -856,16 +942,15 @@ mod tests {
             let mut byte = [0];
             assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
         });
-        let error = client_at(Command::Show {}, user().unwrap(), &addr)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, "incompatible");
-        owner.await.unwrap();
+        let result = client_at(Command::Show {}, user().unwrap(), &address).await;
+        finish_test_peer(owner).await;
+        assert_released_async(&addr).await;
+        assert_eq!(result.unwrap_err().code, "incompatible");
     }
 
     #[tokio::test]
     async fn bound_but_unserved_startup_reports_not_ready_without_creating_a_core() {
-        let addr = random_addr();
+        let addr = test_addr("bound_unserved");
         let uid = user().unwrap();
         let authority = Authority::bind(uid, &addr).unwrap();
         // No CoreState, UI, worker or accept task: this is the actual early
@@ -878,14 +963,18 @@ mod tests {
             StdListener::bind_addr(&addr).unwrap_err().kind(),
             std::io::ErrorKind::AddrInUse
         );
+        // The readiness assertion above had no accept task. Only now dispose
+        // of the timed-out client's queued connection before retiring the owner.
+        drain_test_backlog(&authority.listener);
         drop(authority);
-        drop(StdListener::bind_addr(&addr).unwrap());
+        assert_released_async(&addr).await;
     }
 
     #[tokio::test]
     async fn show_client_requires_explicit_shown_ack_not_empty_inventory_success() {
-        let addr: SocketAddr = random_addr().into();
-        let listener = UnixListener::bind_addr(&addr).unwrap();
+        let addr = test_addr("explicit_show_ack");
+        let address: SocketAddr = addr.clone().into();
+        let listener = UnixListener::bind_addr(&address).unwrap();
         let owner = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let instance = uuid::Uuid::new_v4();
@@ -921,14 +1010,10 @@ mod tests {
             .await
             .unwrap();
         });
-        assert_eq!(
-            client_at(Command::Show {}, user().unwrap(), &addr)
-                .await
-                .unwrap_err()
-                .code,
-            "bad_frame"
-        );
-        owner.await.unwrap();
+        let result = client_at(Command::Show {}, user().unwrap(), &address).await;
+        finish_test_peer(owner).await;
+        assert_released_async(&addr).await;
+        assert_eq!(result.unwrap_err().code, "bad_frame");
     }
 
     #[tokio::test]
@@ -1073,19 +1158,52 @@ mod tests {
 
     #[tokio::test]
     async fn synthetic_abstract_name_has_atomic_single_owner_and_no_stale_path() {
-        let name = format!("brassmc-test-{}", uuid::Uuid::new_v4());
-        let addr: SocketAddr = std::os::unix::net::SocketAddr::from_abstract_name(name)
-            .unwrap()
-            .into();
-        let first = UnixListener::bind_addr(&addr).unwrap();
+        let mut names = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let candidate = test_addr("repeated_label");
+            let name = candidate.as_abstract_name().unwrap();
+            assert!(name.starts_with(b"brassmc-test-"));
+            assert!(name.len() <= 102);
+            assert!(names.insert(name.to_vec()), "test endpoint was reused");
+        }
+        let addr = test_addr("single_owner");
+        let independent = test_addr("independent_owner");
+        assert_ne!(addr.as_abstract_name(), independent.as_abstract_name());
+        let address: SocketAddr = addr.clone().into();
+        let first = UnixListener::bind_addr(&address).unwrap();
+        let second = StdListener::bind_addr(&independent).unwrap();
+        // No retry/backoff while an owner is alive: this real kernel check
+        // must fail immediately. Distinct test names remain concurrently bound.
         assert_eq!(
-            UnixListener::bind_addr(&addr).unwrap_err().kind(),
+            UnixListener::bind_addr(&address).unwrap_err().kind(),
             std::io::ErrorKind::AddrInUse
         );
         drop(first);
         // No unlink, lock file, directory permissions, runtime-path fallback or
-        // stale pathname cleanup. This is a test-only random abstract name.
-        drop(UnixListener::bind_addr(&addr).unwrap());
+        // fresh-name fallback. Reacquire the EXACT name after bounded cleanup.
+        assert_released_async(&addr).await;
+        assert_eq!(
+            StdListener::bind_addr(&independent).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse,
+            "releasing one test endpoint must not disturb another owner"
+        );
+        // Model an inherited/duplicated FD without a real fork or subprocess.
+        // Cleanup must not claim success while the duplicate still owns bind.
+        let duplicate = second.try_clone().unwrap();
+        drop(second);
+        assert!(!rebind_released(
+            &independent,
+            std::time::Instant::now() + TEST_RELEASE_BUDGET
+        ));
+        assert!(
+            std::panic::catch_unwind(|| {
+                rebind_released(&independent, std::time::Instant::now());
+            })
+            .is_err(),
+            "expired cleanup must fail, never silently accept a retained bind"
+        );
+        drop(duplicate);
+        assert_released_async(&independent).await;
     }
 
     #[tokio::test]

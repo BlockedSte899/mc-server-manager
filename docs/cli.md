@@ -369,6 +369,33 @@ exact reservation, injected obsolete root/epoch, quitting and invalid ID.
 It does not test an enabled Restart or actual spawn interleavings; the future
 matrix and blocking lifecycle changes are in [Restart safety](cli-restart-safety.md).
 
+CI socket-fixture correction (user-reported run `48527377824`, `18fd4cc`):
+the failure at the old `cli/linux.rs:882` was the **final rebind of the same
+address after dropping Authority**, not initial acquisition of another test's
+UUID name. The test assumed that local owner drop meant immediate last kernel
+reference release. Parallel fork/exec fixtures elsewhere in the suite can
+briefly inherit CLOEXEC descriptors until exec; the unserved fixture also had
+a timed-out client in its backlog. The excerpt alone does not identify the
+specific remaining reference, and no local reproduction was run.
+
+All abstract IPC fixtures now use one labeled PID + process-local atomic
+sequence + fresh UUID name generator (≤102 bytes), never the production
+endpoint. Independent failure cases use distinct names. After readiness/real
+contention checks, the unserved fixture drains its nonblocking backlog with a
+finite bound. Only post-owner-drop cleanup retries **the exact same address**,
+for at most 5s nominally, on `AddrInUse` only; other errors or expiry fail.
+No first-bind retries, fresh-name fallback, test serialization or softened
+live-owner contention assertion is introduced. Synthetic handshake peers are
+awaited with a deadline and aborted/awaited on cleanup timeout; production
+lifecycle tasks are not involved or aborted.
+
+The existing atomic-owner test additionally keeps two distinct endpoints
+bound concurrently, checks repeated-label name uniqueness, and retains a
+duplicated descriptor: cleanup must remain unsuccessful while it is alive,
+must fail at an expired deadline, and must rebind after its final drop.
+These are extensions of existing tests; still **32** CLI tests, all NOT RUN
+locally. Lifecycle/intent work is paused; no production behavior changed.
+
 All **32** CLI Rust tests: **NOT RUN** locally (OOM safety restriction). Build/clippy/GUI:
 **NOT RUN** for the same reason. No committed, reproducible validation log for the
 current sources is provided here; no formatter/source-check exit codes or PASS
